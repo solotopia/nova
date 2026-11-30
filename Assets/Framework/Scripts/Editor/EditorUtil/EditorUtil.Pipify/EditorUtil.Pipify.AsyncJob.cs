@@ -140,7 +140,12 @@ namespace NovaFramework.Editor
 
                 try
                 {
-                    scheduler(() => ExecuteBatchJobAsync(snapshot, batch, overrides, runner, leaseFactory).Forget());
+                    var origin = NovaIssues.CurrentUsageOrigin;
+                    scheduler(() =>
+                    {
+                        using var scope = origin.Enter();
+                        ExecuteBatchJobAsync(snapshot, batch, overrides, runner, leaseFactory).Forget();
+                    });
                 }
                 catch (Exception ex)
                 {

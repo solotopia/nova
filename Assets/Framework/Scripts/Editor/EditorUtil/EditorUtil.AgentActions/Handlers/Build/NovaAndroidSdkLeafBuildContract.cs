@@ -18,6 +18,7 @@ using Newtonsoft.Json;
 using NovaFramework.Runtime;
 using UnityEditor;
 using Path = System.IO.Path;
+using Parent = NovaFramework.Editor.NovaAndroidParentBuildContract;
 
 namespace NovaFramework.Editor
 {
@@ -32,6 +33,8 @@ namespace NovaFramework.Editor
         internal const string Google = "NovaFramework.SDK.GoogleSignIn.Editor.GoogleSignInPluginBuildProcessor";
         internal const string Apple = "NovaFramework.SDK.AppleSignIn.Editor.AppleSignInPluginBuildProcessor";
         internal const string Firebase = "NovaFramework.SDK.FirebasePlugin.Editor.FirebasePluginBuildProcessor";
+        private const string AdMobConfigSource = "9ac6d4a44ebc5f0d128af9bae30ebeb3fcfc2383384a80d52abc9fd3773516b6";
+        private const string AdMobFixedPathConfigSource = "15d83b5e44b5e05fe44340d6641d4e707e6ffa4e4f99396b1e4704fce0a18d72";
         private const string AppLovinSettingsSource = "Library/PackageCache/com.applovin.mediation.ads@6c8fcb4e757f/Scripts/IntegrationManager/Editor/AppLovinSettings.cs";
         private static readonly string[] Roster = { Native, AppsFlyer, AdMob, Facebook, Max, Google, Apple, Firebase };
         private static readonly string[] ConfigurationTypes = {
@@ -39,7 +42,8 @@ namespace NovaFramework.Editor
             "NovaFramework.SDK.Facebook.FacebookPluginConfig", "NovaFramework.SDK.GoogleSignIn.GoogleSignInPluginConfig" };
         private static readonly string[][] Sources = {
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateAppsFlyerScope.cs", "02629620daf25554a947a7b68f25117859f2764cff73043d57d64e78a630a05a" },
-            new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Generate/AndroidResolveRefreshContract.cs", "060f6a4f9c92eaa5eed6512d95b761a38afff68f8d2a40f5a6139e0f3adf5260" },             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateNativePreviewContract.cs", "8e11903e2c65d52bead5f5a5244ef58e38fd9ef1bd93396984184d2be87e9452" },
+            new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Generate/AndroidResolveRefreshContract.cs", "060f6a4f9c92eaa5eed6512d95b761a38afff68f8d2a40f5a6139e0f3adf5260" },
+            new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateNativePreviewContract.cs", Parent.NativePreviewSource },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateNativePreviewScope.cs", "936bf38c0186ea6d6043e9128dd087ef698958a2bd520fb38493a5ec2cae19c0" },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateToolchainContract.cs", "88c0f84f19003a7bb1752880feba534302bfeebc4199c23ea8c077c546de0a78" },
 new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPreviewObservers.cs", "4094febb68b8dade04c9158afee5a77ea196ffd9165d0576b775d7aec9c135cd" }, new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Core/NovaBuildShared.cs", "4024f716e33ea5eacb06e02c04624a4ffdc4c9716aeae5b88273ef6303690e78" },
@@ -51,11 +55,12 @@ new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPrevie
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Tools/CustomAndroidManifest.cs", "55f1914bae236b964517c4c4c7ab953334115113d05bfb3b0fc6546e1d63efdc" },
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Tools/NovaManifestBootstrapper.cs", "b670e6afe203897396e330954a14425c3f100e2d7097ec2b0e9144e8f5c46e12" },
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Tools/NovaProguardBootstrapper.cs", "128e904b4d39ba511a4bf5029335ba233bcd7cef21ea6925b7e2b495c7bafc89" },
-            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs", "d39e80105ff80fda84e02263524b940d1185204fbb1a674e0831add27611ae01" },
+            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeQueryBuildSettings.cs", "b512de003d34afb1f4e08c5dd18b9b2a95d3f7df266e709e5b30396a42634659" },
+            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs", "e0fc638f00c79df294cae9a3ea4314cdb433845245d5c7b751eaacce86bdaea3" },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.appsflyer/Nova/Scripts/Editor/BuildProcessor/AppsFlyerPluginBuildProcessor.cs", "7be334cf69d3787ad1f56e0527e7da4a9319d240b2cf05f966e061cf228d6ad2" },
-            new[] { "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Editor/AdMobAdPluginBuildProcessor.cs", "d1c3ff26598aae688413f612d4367138e55b3bc29ead804ca1cd174bafd672ba" },
+            new[] { "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Editor/AdMobAdPluginBuildProcessor.cs", Parent.AdMobSharedAppIdSource },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.facebook/Nova/Scripts/Editor/BuildProcessor/FacebookPluginBuildProcessor.cs", "794683c034f6e057180c9f8560d68cb6a4a9238d9690a43540ddf58335535f73" },
-            new[] { "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Editor/BuildProcessor/MaxAdPluginBuildProcessor.cs", "3cef928bd4342b5590fbfed242390af089a900ea12750138b0744f332bf4bee7" },
+            new[] { "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Editor/BuildProcessor/MaxAdPluginBuildProcessor.cs", Parent.MaxEnabledChannelSource },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.googlesignin/Nova/Scripts/Editor/BuildProcessor/GoogleSignInPluginBuildProcessor.cs", "0ccdcd9877faed9a5d04cadcd4fd6889a997855a692ae136809100646b1e22db" },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.applesignin/Nova/Scripts/Editor/BuildProcessor/AppleSignInPluginBuildProcessor.cs", "6787a735ea8d39d7d11376717e929cfe6f314c1b7312e6ec44878228949b8bb2" },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.firebase/Nova/Scripts/Editor/BuildProcessor/FirebasePluginBuildProcessor.cs", "17365decefedbeadc9174f99a836a8006f672a84194cee228459d3d7ab8393a1" },
@@ -67,7 +72,7 @@ new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPrevie
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.facebook/Nova/Scripts/Runtime/FacebookPluginConfig.cs", "e73ebdf590863ac0c08820f24a941fa14369521a47c9faa3ce3e5621fe91892d" },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.googlesignin/Nova/Scripts/Runtime/GoogleSignInPluginConfig.cs", "5d7ef0e0ba8ced2398e53c5954c887bc0f59cf9bacabaebbde0e2f6a0b0b9f51" },
             new[] { "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdChannelConfig.cs", "572b5df8c8e98f5c266b5415a4ec18a8b1e78f8cc13ad09bcff5ad73eb801f2b" },
-            new[] { "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdChannelConfig.cs", "15d83b5e44b5e05fe44340d6641d4e707e6ffa4e4f99396b1e4704fce0a18d72" },
+            new[] { "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdChannelConfig.cs", AdMobConfigSource },
             new[] { AppLovinSettingsSource, "7da9b18781e7fd124684493a9ebcc5bd01c2e598fc9136d20103081c05d75492" },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/NovaAndroidParentBuildObserverScope.cs", "665aaa6fe55e9059919e8cc8ec79862d08659ce0f83fcd859073d552f2236df4" },
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Core/NovaBuildParentObservers.cs", "72ba83a02e00894526b59b0001c77e925295e51b30dac7add00ce58d0fa76051" } };
@@ -248,7 +253,8 @@ new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPrevie
                     if (!string.IsNullOrEmpty(host) || !string.IsNullOrEmpty(scheme)) effect.manifestRules = new[] { InvokeRules(type, new[] { activity, host, prefix, scheme }) };
                 }
                 if (!registered && !string.IsNullOrEmpty(effect.registeredActivity)) { activity = effect.registeredActivity; registered = true; }
-                models.Add(new LeafModel { type = name, effect = effect, contextComplete = complete, requiredContracts = RequiredContracts(name, present).Concat(new[] { "ConfigRuntime.active-provider-natural-capture-observation" }).ToArray(), sideEffects = WriteSet(name, present) });
+                string sourceHash = factory.discovered.Single(row => row.type == name).sourceSha256;
+                models.Add(new LeafModel { type = name, effect = effect, contextComplete = complete, requiredContracts = RequiredContracts(name, present, sourceHash).Concat(new[] { "ConfigRuntime.active-provider-natural-capture-observation" }).ToArray(), sideEffects = WriteSet(name, present, sourceHash) });
             }
             configs.Verify(factory); return models.ToArray();
         }
@@ -259,7 +265,10 @@ new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPrevie
             AndroidGenerateNativePreviewContract.VerifyPlan(native, CancellationToken.None);
             LeafModel[] models = Predict(factory, configs, selectedLauncher); LeafModel model = models.Single(value => value.type == Native);
             if (native.predictedAppInstaller) throw new InvalidOperationException("Native当前源码合同只审明确false预测。");
-            model.effect.manifestRules = new[] { new ManifestRuleSet { Permissions = new[] { new PermissionRule("android.permission.POST_NOTIFICATIONS") } } };
+            var rules = new List<ManifestRuleSet> { new ManifestRuleSet { Permissions = new[] { new PermissionRule("android.permission.POST_NOTIFICATIONS") } } };
+            if (native.predictedVpnQuery) rules.Add(new ManifestRuleSet { Permissions = new[] { new PermissionRule("android.permission.ACCESS_NETWORK_STATE") } });
+            model.effect.manifestRules = rules.ToArray();
+            model.effect.queryPackages = native.predictedQueryPackages;
             model.contextComplete = true;
             model.requiredContracts = model.requiredContracts.Where(value => value != "Native.enabled-scenes.preview-open-close-and-AppInstaller").ToArray();
             return models;
@@ -299,26 +308,28 @@ new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPrevie
 
         /// <summary>准确列出本批仍未绑定的独立效果；配置存在只说明需证明自然分支，不能声称必定写或已完成。</summary>
         /// <param name="type">完整八型之一。</param><param name="configPresent">原Runtime选中相关配置非null。</param><returns>独立合同名称；无通用receipt或布尔豁免入口。</returns>
-        internal static string[] RequiredContracts(string type, bool configPresent)
+        internal static string[] RequiredContracts(string type, bool configPresent, string sourceHash = null)
         {
             if (!Roster.Contains(type)) throw new InvalidOperationException("未知Android叶子。");
             if (type == Native) return new[] { "Native.enabled-scenes.preview-open-close-and-AppInstaller" };
             if (type == AppsFlyer) return new[] { "AppsFlyer.existing-properties-transform-and-normal-ImportAsset" };
             if (type == AdMob && configPresent) return new[] { "AdMob.natural-channel-selection-and-settings-save-or-proven-noop" };
-            if (type == Max && configPresent) return new[] { "MAX.first-channel-including-disabled-and-selected-settings-save-or-proven-noop" };
+            if (type == Max && configPresent) return new[] { sourceHash == Parent.MaxFirstChannelSource ? "MAX.first-channel-including-disabled-and-selected-settings-save-or-proven-noop" : "MAX.first-enabled-channel-and-selected-settings-save-or-proven-noop" };
             if (type == Facebook && configPresent) return new[] { "Facebook.same-instance-settings-flag-and-global-SaveAssets-Refresh", "Facebook.AfterNova-official-Manifest-or-proven-noop" };
             return Array.Empty<string>();
         }
 
         /// <summary>写域逐源说明，未解析的原选择/全局dirty集合明确保留，不能误作任意目录写许可。</summary>
         /// <param name="type">完整叶子。</param><param name="configPresent">原配置是否存在。</param><returns>本分支可能效果；不消费或授予任何写权限。</returns>
-        internal static SideEffect[] WriteSet(string type, bool configPresent)
+        internal static SideEffect[] WriteSet(string type, bool configPresent, string sourceHash = null)
         {
-            RequiredContracts(type, configPresent);
+            RequiredContracts(type, configPresent, sourceHash);
             if (type == Native) return new[] { new SideEffect { phase = "pre", operation = "OpenPreviewScene/ClosePreviewScene; context rules", unresolvedBinding = "actual enabled scene topology and NativeComponent activation/config" } };
             if (type == AppsFlyer) return new[] { new SideEffect { phase = "pre-before-config", operation = "Directory.CreateDirectory + File.WriteAllLines + ImportAsset even identical bytes", fixedPath = "Assets/Plugins/Android/gradleTemplate.properties", unresolvedBinding = "existing file/meta/DefaultImporter normal tail; no generic new GUID grant" } };
-            if (type == AdMob && configPresent) return new[] { new SideEffect { phase = "pre", operation = "natural unique-enabled AdMob selection; optional CreateFolder/CreateAsset; ApplyModifiedPropertiesWithoutUndo/SetDirty/SaveAssetIfDirty", fixedPath = "Assets/GoogleMobileAds/Resources/GoogleMobileAdsSettings.asset", unresolvedBinding = "exact two folders+meta, asset+meta, target adMobAndroidAppId; other fields preserved; SDK/versiondefine and valid ID proof" } };
-            if (type == Max && configPresent) return new[] { new SideEffect { phase = "pre", operation = "original Instance lookup/possible create; sdkKey+adMobAndroidAppId; SaveAsync(SetDirty)+SaveAssetIfDirty", unresolvedBinding = "first Max channel regardless Enabled; actual existing first FindAssets result OR original package-layout creation path, never blanket Assets/MaxSdk allowlist" } };
+            if (type == AdMob && configPresent && sourceHash == Parent.AdMobFixedPathSource)
+                return new[] { new SideEffect { phase = "pre", operation = "select the enabled channel and update or create the fixed GoogleMobileAdsSettings asset", fixedPath = "Assets/GoogleMobileAds/Resources/GoogleMobileAdsSettings.asset", unresolvedBinding = "bind the SDK compile branch, selected channel, settings asset and exact creation folders/metas before saving" } };
+            if (type == AdMob && configPresent) return new[] { new SideEffect { phase = "pre", operation = "resolve the enabled channel and official GoogleMobileAdsSettings.LoadInstance, then apply adMobAndroidAppId and SaveAssetIfDirty", unresolvedBinding = "bind the unique project Resources asset and actual SDK loader. For first creation also bind its default asset/folders/metas and global AssetDatabase.SaveAssets dirty set. Duplicate Resources settings fail before invoking the loader." } };
+            if (type == Max && configPresent) return new[] { new SideEffect { phase = "pre", operation = "original Instance lookup/possible create; sdkKey+adMobAndroidAppId; SaveAsync(SetDirty)+SaveAssetIfDirty", unresolvedBinding = (sourceHash == Parent.MaxFirstChannelSource ? "first Max channel regardless Enabled" : "first enabled Max channel") + "; bind the original Instance selection or creation path and save effects" } };
             if (type == Facebook && configPresent) return new[] { new SideEffect { phase = "pre", operation = "original Instance and AppIds/AppLabels/ClientTokens lists; SetDirty+global SaveAssets+Refresh", unresolvedBinding = "actual selected resource/settings, entire original dirty save set and import effects; no credential body in contract" }, new SideEffect { phase = "AfterNova-pre", operation = "same instance m_AndroidSettingsApplied && official IsValidAppId then ManifestMod.GenerateManifest", fixedPath = "Assets/Plugins/Android/AndroidManifest.xml", unresolvedBinding = "official complete generator write set + original selected settings; no flag fabrication" } };
             return Array.Empty<SideEffect>();
         }
@@ -415,7 +426,17 @@ new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPrevie
                 if (reviewed && !NovaAndroidParentBuildContract.HasReviewedSourcePackage(factory.packageRoster, source[0])) continue;
                 if (!includesAppsFlyer && NovaAndroidParentBuildContract.IsAppsFlyerSupportSource(source[0])) continue;
                 if (!includesMax && source[0] == AppLovinSettingsSource) continue;
-                yield return source;
+                // 配套 SDK 的行为与当前父工厂冻结的实际处理器一致，不能在同一计划内更换版本。
+                if (source[1] == Parent.MaxEnabledChannelSource || source[1] == Parent.AdMobSharedAppIdSource)
+                {
+                    string type = source[1] == Parent.MaxEnabledChannelSource ? Max : AdMob;
+                    string hash = factory.discovered.Single(row => row.type == type).sourceSha256;
+                    if (!Parent.MatchesReviewedSource(source[1], hash)) throw new InvalidOperationException("叶子缺少已审处理器身份：" + type);
+                    yield return new[] { source[0], hash };
+                }
+                else if (source[1] == AdMobConfigSource && factory.discovered.Any(row => row.type == AdMob && row.sourceSha256 == Parent.AdMobFixedPathSource))
+                    yield return new[] { source[0], AdMobFixedPathConfigSource };
+                else yield return source;
             }
         }
         /// <summary>仅SHA计算，不输出原数据。</summary>

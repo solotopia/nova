@@ -4,7 +4,7 @@
 **命名空间**：`NovaFramework.Editor`  
 **目标组件**：`NovaFramework.Runtime.NativeComponent`
 
-Native Inspector 只管理 Manager 实现选择与模块边界说明；它不查询、不请求通知权限，也不触发系统设置跳转。`NativeManagerConfig.EnableAndroidAppInstall` 默认关闭；Inspector 暴露显式 APK 安装总门，不自动修改项目现有配置。
+Native Inspector 用于选择 Manager 并设置按需构建的系统能力。`NativeManagerConfig.EnableAndroidAppInstall` 默认关闭；Inspector 暴露显式 APK 安装总门，不自动修改项目现有配置。
 
 ## 文件
 
@@ -20,8 +20,13 @@ Native Inspector 只管理 Manager 实现选择与模块边界说明；它不查
 |---|---|---|
 | `m_CurNativeManagerTypeName` | `m_CurNativeManagerTypeName` | `EditorUtil.Draw.TypesSelector`，枚举 `INativeManager` 实现类型 |
 | `m_NativeManagerConfig.EnableAndroidAppInstall` | `m_EnableAndroidAppInstall` | `EditorUtil.Draw.PropertyField`，“允许 Android APK 安装”，默认关闭 |
+| `m_NativeManagerConfig.EnableAndroidVpnQuery` | `m_EnableAndroidVpnQuery` | “允许查询 Android VPN 状态”，默认关闭 |
+| `m_NativeManagerConfig.AndroidQueryPackages` | `m_AndroidQueryPackages` | “Android 包可见性声明”，默认空 |
+| `m_NativeManagerConfig.IOSQuerySchemes` | `m_IOSQuerySchemes` | “允许查询的 iOS URL scheme”，默认空 |
 
-`BaseComponentInspector` 先负责 `serializedObject.Update()` 和只读 DevelopMode 头部；子类随后依次绘制 Manager 类型、安装开关、三条编号 HelpBox，最后调用 `FinalRefreshInspectorGUI()`。
+Android VPN 查询开关，以及指定 Android 包名和 iOS URL scheme 的列表，对应 [NativeManagerConfig](../../../Runtime/Modules/Native/Managers/Definitions/NativeManagerConfig.md#地区与外部应用查询)。Android 允许直接输入合法包名查询。需要扩大指定包的可见范围或要查询新的 iOS scheme 时，填写对应列表再构建。地区和时区无需配置。
+
+`BaseComponentInspector` 先负责 `serializedObject.Update()` 和只读 DevelopMode 头部；子类绘制 Manager 类型、安装开关、地区查询配置和用途说明，最后调用 `FinalRefreshInspectorGUI()`。
 
 HelpBox 说明通知与 Token 边界、Android 9+ 来源许可和系统用户确认，以及下载/安装分离与当前 signer/递增版本限制。开启安装总门后，实际 Build Scene 的生效 Native 配置使构建声明来源安装权限；关闭时不声明此权限。它不获得静默安装能力。
 

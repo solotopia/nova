@@ -32,7 +32,7 @@ AdPlugin 配置，由 SDKManager 注入 AdPlugin 初始化；持有所有渠道�
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `m_Items` | `List<IAdChannelConfig>` | `[]` | 渠道配置实例，SerializeReference 多态存储 |
-| `m_EnableBidding` | `bool` | `true` | 是否启用多渠道比价 |
+| `m_EnableBidding` | `bool` | `true` | 启用时在已就绪渠道间比较当前可播广告的加载报价，关闭时使用首个就绪渠道。上一条展示的实收金额单独通过 `RevenuePaid` 通知 |
 | `m_BannerIlrdInterval` | `int` | `5` | 面板显示“Banner收益累计次数”；MAX 的 ad_ilrd 与后台收益协议共用一份渠道累计及存档。1 为逐次，0 或负数停止并清理对应批次；非 Banner 不受该阈值影响，ad_impression 仍逐次派发。MAX 后台请求随 ad_ilrd 派发；AdMob 尚无分析 ad_ilrd，显式复用渠道累计入口 |
 | `m_MuteAd` | `bool` | `false` | 是否全局静音广告 |
 | `m_GroupRetryIntervalsSeconds` | `float[]` | `[2, 4, 8, 16, 32]` | 所有渠道和广告组共用的重试间隔序列（秒）；仅整组失败推进，下标按组独立，末尾循环，成功归零；空或任意非法项整体回退默认序列 |
@@ -79,13 +79,13 @@ MAX.InterPlacementGroups: ["I1|I2", "J1"]
 MAX.AppOpenPlacementGroups: ["O1,O2"]
 ~~~
 
-广告收益上报建议将 `RevenueReportCmdName` 配置为 `AdRevenueReport`。渠道在自身收益派发入口调用 `StartRevenueReport`：MAX 放在 `TrackMaxAdIlrd` 已派发分支，Banner 直接传入同一批累计金额；AdMob 在 `Paid` 中显式接入。基类在 Unity 主线程交由 `AdRevenueReportNetService` 构造 `PbNetIAAReportReq`（`ad_channel` + `iaa`），并调用 `NetService.SendAsync`。`RaiseRevenue` / `RaiseRevenueImmediately` 只通知业务，不自动发送协议。旧资产未配置该字段时不上报，不会自动猜测 URL。
+广告收益上报建议将 `RevenueReportCmdName` 配置为 `AdRevenueReport`。MAX 在 `TrackMaxAdIlrd` 已派发时调用 `StartRevenueReport`，Banner 使用同一批累计金额。独立 AdMob 处理 Google `OnAdPaid` 回调时，对有效 USD 收益按配置派发。基类在 Unity 主线程交由 `AdRevenueReportNetService` 构造 `PbNetIAAReportReq`（`ad_channel` + `iaa`），并调用 `NetService.SendAsync`。`RaiseRevenue` / `RaiseRevenueImmediately` 逐笔通知业务。旧资产未配置该字段时跳过协议上报。
 
 序列化字段改为 `m_RevenueReportCmdName`，使用 `FormerlySerializedAs("m_IaaReportCmdName")` 读取已有资产，Unity 保存后写入新名称。旧 public 属性 `IaaReportCmdName` 已移除，业务引用应改为 `RevenueReportCmdName`。初始化会记录实际生效的路由或未启用状态；修改配置后须正式导出 Runtime 并更新对应配置 Bundle，不能仅以本地资产有值判断 APK 已获得新配置。发送还依赖应用配置中的 `AppAesKey / AppAesIV`（UTF-8 各 16 字节）、有效 NetCmd / Host 和业务登录身份；不得拿隐私 AES 配置代替。协议与日志见[收益上报入口](./INDEX.md#广告收益上报-proto-协议层)。
 
 List每项是一组，英文逗号和竖线是同义组内分隔符，可混用。每组从首ID开始，失败立即尝试下一项，成功停止本组并将间隔下标归零。仅末项失败时取本组当前间隔，推进一次下标并等待后回组首；默认连续整组失败等待2、4、8、16、32、2秒，持续循环。旧单ID列表自然为多个单ID组，首次并发保持。Banner 每项填写单个真实 ID，多项并行；主动加载失败使用组间隔，原厂自动刷新间隔独立。
 
-广告组字段改名仍用 FormerlySerializedAs 保留 Unity 旧资产，MAX / AdMob 的旧 *PlacementIds 属性返回解析后的真实 ID 快照。MAX 初始化按表达式注册有序组；当前 AdMob 已实现官方 SDK 的四格式与 UMP，但初始化通过这些真实 ID 访问器展开后调用 RegisterAdUnits，因此每个 ID 是独立单 ID 组，不保留源表达式的组内串行拓扑。AdMob 还需官方依赖、平台 App ID 与 Android / iOS Player，详情见 [AdMobAdPlugin.md](../../README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.admob` 包内 `Nova/Doc/AdMobAdPlugin.md`）。
+广告组通过 `FormerlySerializedAs` 兼容旧资产，MAX 和 AdMob 的旧 `*PlacementIds` 属性返回展开后的真实 ID。MAX 按表达式注册有序组，AdMob 调用 `RegisterAdUnits` 为每个 ID 单独建组。AdMob 在 Android 或 iOS Player 中用目标平台 App ID 初始化 Google SDK，不主动请求 UMP。插屏和激励的加载价来自本次广告对象，此配置无需提供默认价格。[AdMob 运行与取价说明](../../README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.admob` 包内 `Nova/Doc/AdMobAdPlugin.md`）
 
 旧逐 ID 重试次数、单值间隔、兼容访问器与槽位重试字段已删除，不将旧单值迁移为新序列；旧配置缺少新数组时使用默认序列。外部渠道若引用被删除成员，需要同步源码。配置编辑不缓存解析，MAX 初始化物化运行计划；ApplyGlobalConfig 复制有效间隔序列，后续配置数组修改不会改变渠道已注入值。
 

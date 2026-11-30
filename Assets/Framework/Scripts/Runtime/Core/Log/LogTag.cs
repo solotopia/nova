@@ -148,6 +148,12 @@ namespace NovaFramework.Runtime
         public const string Max = "[SDK][AD][Max]";
 
         /// <summary>
+        /// 独立 AdMob 渠道日志标签。
+        /// </summary>
+        [LogTagDescription("AdMob 插件")]
+        public const string AdMob = "[SDK][AD][AdMob]";
+
+        /// <summary>
         /// IAP 插件日志标签。
         /// </summary>
         [LogTagDescription("支付插件")]

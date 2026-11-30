@@ -38,7 +38,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
 
         /// <summary>
         /// 广告展示成功事件，由渠道 SDK displayed 回调触发；不表示广告已关闭或激励已完成。
-        /// MAX 插屏在此时返回 RewardGranted=true，表示符合本项目的插屏奖励条件。
+        /// MAX 和 AdMob 的插屏、开屏在此时返回 RewardGranted=true，激励视频返回 false。
         /// Replay 模式（cap=32）：每条展示成功记录独立有意义，不可被后续事件覆盖。
         /// </summary>
         public readonly ReplayEvent<AdResult> ShowCompleted = new ReplayEvent<AdResult>(32);
@@ -57,7 +57,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
 
         /// <summary>
         /// 广告关闭回调事件。
-        /// RewardGranted 保留渠道设置的奖励资格；MAX 激励取官方奖励回调状态，插屏为 true，开屏为 false。
+        /// MAX 和 AdMob 的插屏、开屏关闭时 RewardGranted 为 true，激励视频取本次官方奖励回调状态。
         /// Replay 模式（cap=32）：每条关闭记录独立有意义，业务层需逐条响应。
         /// </summary>
         public readonly ReplayEvent<AdResult> AdClosed = new ReplayEvent<AdResult>(32);

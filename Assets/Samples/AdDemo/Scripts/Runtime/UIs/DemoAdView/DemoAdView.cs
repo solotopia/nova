@@ -30,6 +30,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
             base.OnOpen(userData);
 
             BindLoginButton();
+            if (m_DebuggerDropdown != null) m_DebuggerDropdown.SetValueWithoutNotify(0);
 
             m_AdViewCts?.Cancel();
             m_AdViewCts?.Dispose();
@@ -61,12 +62,48 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
 
         /// <summary>
         /// 广告渠道下拉框值变更回调，由 prefab 中 TMP_Dropdown.onValueChanged 持久化绑定。
-        /// 当前 Demo 只提供 MAX 渠道选项，因此不依赖 value 做枚举映射。
+        /// 选项顺序为 MAX、AdMob；后续广告操作仅使用所选渠道，切换前结束旧 Banner 控制周期。
         /// </summary>
         /// <param name="value">下拉框选项索引。</param>
         public void OnAdChannelChanged(int value)
         {
-            m_SelectedAdChannel = AdChannelType.MAX;
+            AdChannelType selected;
+            switch (value)
+            {
+                case 0: selected = AdChannelType.MAX; break;
+                case 1: selected = AdChannelType.AdMob; break;
+                default:
+                    AppendFeedback("无法识别所选广告渠道。", FeedbackLevel.Warn);
+                    return;
+            }
+            if (selected != m_SelectedAdChannel && TryGetAdPlugin(out AdPlugin adPlugin))
+                adPlugin.DestroyChannelBanner(m_SelectedAdChannel);
+            m_SelectedAdChannel = selected;
+            AppendFeedback("广告渠道已切换为 " + selected + "，请求、检查与播放仅使用此渠道，不会回退到其他渠道。");
+        }
+
+        /// <summary>打开所选广告调试器，并让下拉框恢复「无」。原厂迟到的错误只反馈给发起请求的页面。</summary>
+        /// <param name="value">0 为无，1 为 AdMob，2 为 MAX。</param>
+        public void OnDebuggerChanged(int value)
+        {
+            if (m_DebuggerDropdown != null) m_DebuggerDropdown.SetValueWithoutNotify(0);
+            if ((value != 1 && value != 2) || !EnsureLoggedIn()) return;
+            if (!UnityEngine.Application.isMobilePlatform)
+            {
+                AppendFeedback("请在 Android 或 iOS 真机上打开广告调试器。", FeedbackLevel.Warn);
+                return;
+            }
+            if (!TryGetAdPlugin(out AdPlugin adPlugin)) return;
+
+            AdChannelType channel = value == 1 ? AdChannelType.AdMob : AdChannelType.MAX;
+            var session = m_AdViewCts;
+            bool dispatched = adPlugin.TryOpenChannelDebugger(channel, error =>
+            {
+                if (this != null && session != null && session == m_AdViewCts)
+                    AppendFeedback(channel + " 调试器打开失败：" + error, FeedbackLevel.Error);
+            });
+            if (dispatched) AppendFeedback("已请求打开 " + channel + " 调试器。");
+            else AppendFeedback("无法打开 " + channel + " 调试器，请确认该渠道已启用并初始化成功。详情见渠道日志。", FeedbackLevel.Warn);
         }
 
         /// <summary>
@@ -118,7 +155,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
         }
 
         /// <summary>
-        /// 请求 Banner 广告按钮回调，由 prefab 中 Button.onClick 持久化绑定。
+        /// 请求所选渠道的 Banner 并在就绪后自动显示。Prefab 按钮绑定此回调。
         /// </summary>
         public void OnRequestBannerClicked()
         {

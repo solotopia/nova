@@ -13,15 +13,15 @@
     "TestAssemblies"
   ],
   "autoReferenced": false,
-  "defineConstraints": [
-    "UNITY_INCLUDE_TESTS",
-    "NOVA_GOOGLE_MOBILE_ADS"
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll",
+    "GoogleMobileAds.dll",
+    "GoogleMobileAds.Common.dll",
+    "GoogleMobileAds.Core.dll"
   ],
-  "versionDefines": [
-    {
-      "name": "com.google.ads.mobile",
-      "expression": "[11.5.0,12.0.0)",
-      "define": "NOVA_GOOGLE_MOBILE_ADS"
-    }
-  ]
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": []
 }

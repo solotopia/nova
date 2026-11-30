@@ -302,11 +302,13 @@ public enum FeedbackLevel { Info, Success, Warn, Error }
 - 资源：无
 
 #### 2.17 DemoNativeView ｜ I
-- API 副标题：`Nova.Native.GetNotificationPermissionStatusAsync / RequestNotificationPermissionAsync / OpenAppSettingsAsync / OpenNotificationSettingsAsync / RequestInAppReviewAsync`
-- 主题：通知权限状态查询、显式请求、应用设置根页与精准通知设置跳转，以及 Android / iOS 原生应用内评价测试
-- InteractionArea：通知权限状态卡 + 应用内评价状态卡 +「查询通知权限」「请求 Alert | Sound | Badge」「请求 iOS Provisional」「打开当前应用设置」「打开当前应用通知设置（精准）」5 个按钮，以及「Android 应用内评价测试」「iOS 应用内评价测试」2 个按钮；每个按钮直属展示实际调用的 API Hint
+
+- 手机测试入口和示例目标见 [MainDemo 的 Native 操作说明](README.md#在手机上测试-native)。
+- 设备读取按钮调用 `Nova.Native.ReadDeviceRegionInfo`。滚动区内先显示九个字段勾选项，再逐行显示这次读取的值或原因。
+- 指定目标查询支持输入框与示例切换。Android 可输入任意合法包名，`Nova.Native.QueryPackageAvailability` 读取当前应用可见的结果。第三个样例使用当前包名，说明本应用默认可见。iOS 通过 `Nova.Native.CanOpenUrl` 检查已登记 Scheme 的完整 URL，第三个样例展示未登记状态。
+- 通知权限状态卡、应用内评价状态卡及原有七个按钮继续展示 `GetNotificationPermissionStatusAsync`、`RequestNotificationPermissionAsync`、`OpenAppSettingsAsync`、`OpenNotificationSettingsAsync`、`RequestInAppReviewAsync`。
 - 反馈样例：通知请求结果同时展示 `IsOperationSuccessful`、`Status`、`ErrorCode`、`ErrorDomain`、`ErrorMessage`；两种设置页结果仅表示是否成功发起跳转，精准通知设置返回 `false` 时不会回退到应用设置；应用内评价展示 `Status`、`IsRequestDispatched`、`ErrorMessage`，其中 `RequestDispatched` 只表示已交给系统流程，不表示提示已展示、用户已评价或提交成功
-- Editor 行为：通知查询与请求、两个应用内评价按钮均显示真实 `Unsupported`，两种打开设置操作均返回 `false`；页面不会自动请求权限或应用内评价
+- Editor 中勾选的设备字段与指定目标查询均显示“当前平台不支持”，未勾选的字段显示“未勾选”。通知与评价沿用 `Unsupported`，设置跳转返回 `false`。进入页面只准备控件。
 - 生命周期：页面关闭仅取消本页等待，不取消已经发起的系统权限或应用内评价请求
 - 资源：无；系统弹窗、Provisional、设置页跳转和应用内评价均需 Android / iOS（评价为 iOS 16+）真机验证，系统是否展示评价提示及用户交互结果由平台控制
 
@@ -414,7 +416,7 @@ public enum FeedbackLevel { Info, Success, Warn, Error }
 | `DemoPrefabBlock.prefab` | `Prefabs/DemoPrefabView/` | DemoPrefab 实例化目标（UI 绿块 + 自旋，私有依赖） |
 | `DemoToastView.prefab` | `Prefabs/DemoToastView/` | DemoUI 子页面 + Localization 演示 |
 | `DemoDialogView.prefab` | `Prefabs/DemoDialogView/` | DemoUI 子页面（带按钮） |
-| `DemoNativeView.prefab` | `Prefabs/DemoNativeView/` | Native 通知权限交互页面 |
+| `DemoNativeView.prefab` | [Prefabs/UIs/DemoNativeView/](Prefabs/UIs/DemoNativeView/) | 设备信息与指定目标查询、通知权限、设置及应用内评价 |
 
 > 34 个 DemoXxxView.prefab 由 BaseDemoView clone 派生，UnityMCP 串行落地。
 

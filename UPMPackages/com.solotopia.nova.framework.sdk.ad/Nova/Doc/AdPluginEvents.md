@@ -27,7 +27,7 @@ AdPlugin 事件容器，持有 7 个 ObservableEvent 字段，汇聚当前聚合
 | `InitResult` | `StickyEvent<bool>` | Sticky | — | 单个渠道初始化结果；订阅时补发最近一次通知，不表示所有渠道成功 |
 | `AdLoaded` | `StickyEvent<AdLoadResult>` | Sticky | — | 单个广告ID加载成功；`Success=true`，订阅时补发最近一次结果，不代表整次Request批次状态 |
 | `AdLoadFailed` | `StickyEvent<AdLoadResult>` | Sticky | — | 单个广告ID加载失败；`Success=false`，组内后项或其他组仍可能成功，不代表整次Request最终失败 |
-| `ShowCompleted` | `ReplayEvent<AdResult>` | Replay | 32 | 广告展示成功（SDK displayed）；MAX 插屏此时 RewardGranted=true。每条记录独立有意义，不可被后续事件覆盖，不表示广告已关闭或激励已完成 |
+| `ShowCompleted` | `ReplayEvent<AdResult>` | Replay | 32 | 原厂确认广告已展示。MAX 和 AdMob 的插屏、开屏在此时返回 `RewardGranted=true`，激励视频返回 `false`。每次展示保留独立记录 |
 | `ShowFailed` | `ReplayEvent<AdResult>` | Replay | 32 | 原厂展示失败，或聚合层因已有全屏占用拒绝新Show的Busy失败；每条记录独立有意义 |
 | `RevenuePaid` | `ReplayEvent<AdEvent>` | Replay | 32 | Unity主线程收益业务通知；补收最近32条，纯收益即时上报由渠道层处理 |
 | `AdClosed` | `ReplayEvent<AdResult>` | Replay | 32 | 广告关闭；每条关闭记录独立有意义，业务层需逐条响应 |
@@ -50,24 +50,23 @@ AdLoaded和AdLoadFailed描述已接受的单个广告ID加载结果。A1失败�
 
 ### 奖励资格与回调时点
 
-`Success` 表示当前回调对应的操作结果，`UserCompleted` 表示激励广告的官方奖励条件已经满足，`RewardGranted` 表示渠道给出的奖励资格。`RewardGranted` 不是“已发奖”的回执，也不是“已收到收益回调”的替代字段。
+`Success` 表示当前操作是否成功，`UserCompleted` 表示本次激励视频是否满足渠道的奖励条件，`RewardGranted` 表示本次展示是否具备发奖资格。实际发奖由业务记录，广告展示收入通过 `RevenuePaid` 获取。
 
-当前 MAX 渠道的取值如下；其他渠道须按其实现判断：
+MAX 和 AdMob 对全屏广告使用以下业务规则。自定义渠道按自身实现填写结果。
 
-| 广告格式与回调 | Success | UserCompleted | RewardGranted | 关闭埋点 nova_can_get_reward |
+| 广告格式与回调 | `Success` | `UserCompleted` | `RewardGranted` | 关闭埋点 `nova_can_get_reward` |
 |---|---|---|---|---|
 | 激励展示成功 `ShowCompleted` | true | false | false | 不上报关闭事件 |
 | 激励关闭 `AdClosed` | true | 取官方奖励回调状态 | 同 UserCompleted | 同 UserCompleted |
 | 插屏展示成功 `ShowCompleted` | true | false | true | 不上报关闭事件 |
-| 插屏关闭 `AdClosed` | true | false | true | true |
-| 开屏展示成功 / 关闭 | true | false | false | 仅关闭时为 false |
+| 插屏关闭 `AdClosed` | true | false | true | MAX 为 true，AdMob 为 false |
+| 开屏展示成功 `ShowCompleted` | true | false | true | 不上报关闭事件 |
+| 开屏关闭 `AdClosed` | true | false | true | false |
 | 任一全屏展示失败 `ShowFailed` | false | false | false | 不上报关闭事件 |
 
-基类关闭入口保留渠道传入的 `AdResult.RewardGranted`；`RaiseAdClosed` 的 `rewarded` 参数只写入埋点属性 `nova_can_get_reward`。MAX 激励通过 `OnAdReceivedRewardEvent` 设置奖励状态，单独收到 `OnAdRevenuePaidEvent` 不会把激励奖励资格改为 true。
+基类将渠道传入的 `AdResult.RewardGranted` 转发给业务。`RaiseAdClosed` 的 `rewarded` 参数单独写入关闭埋点的 `nova_can_get_reward`。激励视频只在本次展示收到 MAX 或 AdMob 的奖励回调后取得奖励资格，关闭时发布结果。广告收益由 `RevenuePaid` 独立通知。
 
-插屏展示成功和关闭都携带奖励资格，业务应选定其中一个入口发奖。Replay 会向新订阅者补发近期记录，业务发奖应使用自己的展示请求标识防止重复处理。它是容量为 32 的内存缓冲，不保证超出容量或进程退出后的交付。
-
-独立 AdMob 与 MAX 的插屏奖励约定不同：AdMob 全屏打开时只设置 `Success=true`，`UserCompleted` / `RewardGranted` 均为 false；激励官方奖励回调只记录本次资格，到关闭时两个字段才一同取该状态。AdMob 插屏、开屏关闭时不授予奖励资格。聚合会选择不同渠道，业务不能把 MAX 插屏的 `RewardGranted=true` 约定泛化到所有渠道。
+插屏和开屏的展示成功与关闭都携带奖励资格。业务如需发奖，应选定一个入口，并使用自己的展示请求标识防止重复处理。Replay 会向新订阅者补发近期记录。它是容量为 32 的内存缓冲，不保证超出容量或进程退出后的交付。
 
 `nova_ad_impression_id` 是埋点属性，不是 `AdResult` 字段；当前 MAX 会将它传到全屏关闭埋点，供分析平台串联同次展示。
 
@@ -78,14 +77,14 @@ AdLoaded和AdLoadFailed描述已接受的单个广告ID加载结果。A1失败�
 | `AdResult` 字段 | 类型 | 含义 |
 |---|---|---|
 | `Success` | `bool` | 当前 displayed、失败或关闭回调的结果，不是所有展示阶段的汇总 |
-| `UserCompleted` | `bool` | 激励完成资格；MAX 在激励关闭时取官方奖励回调状态 |
+| `UserCompleted` | `bool` | 激励视频关闭时取本次渠道奖励回调状态，其他格式为 false |
 | `PlacementId` | `string` | 本次广告 ID |
 | `Format` | `AdFormat` | 广告格式 |
 | `ErrorMessage` | `string` | 失败原因；数据类不保证失败时一定非空 |
 | `Network` | `string` | 投放网络，渠道未填时为 null |
 | `Revenue` | `double` | 渠道填入的收益；MAX 使用 USD，不由 DTO 强制非负 |
 | `Currency` | `string` | 货币代码；MAX 填 USD，数据类本身默认 null |
-| `RewardGranted` | `bool` | 奖励资格，不表示业务已发奖，时点见上表 |
+| `RewardGranted` | `bool` | 渠道给出的奖励资格，取值见[奖励资格与回调时点](#奖励资格与回调时点) |
 
 | `AdEvent` 字段 | 类型 | 含义 |
 |---|---|---|
@@ -94,9 +93,11 @@ AdLoaded和AdLoadFailed描述已接受的单个广告ID加载结果。A1失败�
 | `PlacementId` / `Network` | `string` | 真实 ID / 投放网络 |
 | `Revenue` / `Currency` | `double` / `string` | 收益和货币；当前 MAX 填原厂收益与 USD |
 | `Precision` | `string` | 原厂收益精度，如 exact、estimated、publisher_defined |
-| `Timestamp` | `DateTime` | 事件时间字段；当前 MAX 未赋值，保持默认值，不能当作自动生成的 UTC 曝光时间 |
+| `Timestamp` | `DateTime` | AdMob 填入收到 Google 收益回调的 UTC 时间。MAX 原始业务通知使用默认值 |
 
-上表描述 `RevenuePaid` 的原始业务载荷。AdMob 在 `Paid` 中填写 `DateTime.UtcNow`；MAX 原始通知不填时间戳，但为收益协议新建的内部载荷会填写当前 UTC 时间。这两种载荷不能混为同一对象，而且收益 Proto 本身不传 `Timestamp`、`Precision` 或 `Network`，协议接收日期以响应 `utc_day` 为准。
+AdMob 在 `OnAdPaid` 到达时记录金额、币种、精度和 UTC 时间，再切到 Unity 主线程发布 `RevenuePaid`。渠道仍运行时，已经接收的收益可在同一广告位换新或 Banner 销毁后送达。MAX 为收益协议另建载荷并填写当时的 UTC 时间。收益协议本身省略 `Timestamp`、`Precision` 和 `Network`，服务端接收日期看响应的 `utc_day`。
+
+对于独立 AdMob，`AdLoaded` 中的 `AdLoadResult.Revenue` 表示插屏或激励本次加载时读出的单次美元价格。读取失败、Banner 和开屏均填 0。`RevenuePaid` 中的 `AdEvent.Revenue` 来自 Google 的 `OnAdPaid`，以其回传金额及精度为准。加载时的价格用于比价，展示收益用于通知与上报。[收益协议](INDEX.md#广告收益上报-proto-协议层)
 
 `AdEventType` 为 `Revenue=0`、`Loaded=1`、`LoadFailed=2`、`Displayed=3`、`Clicked=4`、`Closed=5`。它不对应七个事件字段的一一映射，当前 `AdPluginEvents` 没有独立点击业务事件；点击由渠道埋点入口处理。默认数值、布尔字段为 0 / false，引用字段为 null，未填的 `Format` 默认为 Rewarded。
 

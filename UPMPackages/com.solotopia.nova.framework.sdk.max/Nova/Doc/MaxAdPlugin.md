@@ -44,11 +44,11 @@ AppLovin MAX 广告渠道插件，负责 MAX SDK 初始化、激励视频/插屏
 
 `MaxSdk`、`MaxSdkBase`、`MaxSdkCallbacks`、`MaxSdkUtils` 均来自官方 AppLovin UPM 包 `com.applovin.mediation.ads`。`com.solotopia.nova.framework.sdk.max` 的 [package.json](../../package.json) 必须声明该依赖，Runtime 程序集引用 `MaxSdk.Scripts`，Editor 程序集引用 `MaxSdk.Scripts.IntegrationManager.Editor`。
 
-Mediation adapters 也由 [package.json](../../package.json) 固定版本声明为 AppLovin 官方 UPM 包，按平台拆为 `.android` / `.ios` 依赖。当前声明 BidMachine、ByteDance、Chartboost、Facebook、Fyber、Google、Google Ad Manager、InMobi、IronSource、Mintegral、Moloco、UnityAds、Vungle、Line 的双平台包，以及 Yandex Android 包；未声明 Yandex iOS。旧 `Core/MaxSdk/Mediation/**/Dependencies.xml` 不再作为依赖来源。Google / Google Ad Manager 当前固定 Android `25050000.0.0`、iOS `13110000.0.0`；Unity Ads 双平台为 `4210001.0.0`，不表示安装时自动追踪最新版。
+本包按平台固定 AppLovin 官方 adapter 的 UPM 版本。BidMachine、ByteDance、Chartboost、Facebook、Fyber、Google、Google Ad Manager、InMobi、IronSource、Mintegral、Moloco、Unity Ads、Vungle、LINE 同时支持 Android 和 iOS，Yandex 提供 Android 包。Google 与 Google Ad Manager 在 Android 为 `25050000.0.0`，在 iOS 为 `13120000.0.0`。两个 iOS 原生 adapter 均为 `13.12.0.0`，要求 `Google-Mobile-Ads-SDK` `13.12.0`。Unity Ads 双平台 UPM 版本为 `4210001.0.0`。[包清单](../../package.json)
 
 iOS 依赖归属处理器不再要求固定 adapter 版本，按当前已安装包的官方 XML 读取 Pod/SPM 版本；仍检查依赖身份、结构及工程引用，详见[iOS 原生依赖归属](./MaxAdPluginBuildProcessor.md#ios-原生依赖归属)。
 
-本包依赖 Ad 基础包 `1.2.3`、Framework `0.7.3`、MAX SDK `8.6.6`，支持 Unity `6000.4.x`（最低 `6000.4.2f1`）。官方 SDK 还传递依赖 EDM4U；消费工程必须同时提供 AppLovin 与 EDM4U registry，安装示例见 [README](../../README.md#安装)。Nova PlugPals 会处理本包 `nova.scopedRegistries` 元数据；Unity 原生 Package Manager 不会自动把该元数据写入工程 manifest。
+当前源码声明 Ad 基础包 `1.2.5`、Framework `0.7.3` 和 MAX SDK `8.6.6`，最低 Unity 为 `6000.4.2f1`。官方 SDK 还传递依赖 EDM4U。通过 Nova PlugPals 安装时会处理 `nova.scopedRegistries`。使用 Unity 原生 Package Manager 时，按安装说明将 AppLovin 和 EDM4U registry 配入项目 manifest。[安装说明](../../README.md#安装)
 
 两个 asmdef 均通过官方包版本定义生成 `NOVA_APPLOVIN_MAX`（表达式 `8.5.0`）；Runtime 不限制平台，MAX 门面在 Android/iOS 使用 native SDK，在 Editor 和其他平台使用原厂 Editor 实现，不能据此视为桌面或 WebGL 真广告支持。Editor 门面不提供真实 ILRD 收益，MAX 返回的未知/负收益占位值在 Nova MAX 边界统一转换为 `0`；Player 收到的正常正收益不改写。Editor 程序集仅在 Editor 且非 `UNITY_WEBGL` 时参与编译。宏缺失时渠道初始化报告失败，广告能力不可用。
 
@@ -86,8 +86,7 @@ IAdChannelConfig  <── MaxAdChannelConfig  (配置值对象，非插件本体
 | `m_AppOpenTcs` | `UniTaskCompletionSource<AdResult>` | `null` | 开屏展示挂起句柄；`ShowAppOpenAsync` 创建，`OnAppOpenHidden`/`OnAppOpenDisplayFailed` 完成 |
 | `m_RVRewarded` | `bool` | `false` | 激励视频奖励标记；`OnRVReceivedReward` 置 `true`，`OnRVHidden` 读取后清零 |
 | `m_BannerPosition` | `MaxSdkBase.AdViewPosition` | `BottomCenter` | Banner 当前位置；`UpdateBannerPosition` 同步更新 |
-| `m_CreatedBannerViews` | `ConcurrentDictionary<string, object>` | 空字典 | 广告位与当前 native Banner 身份标识，避免重复创建并过滤已入队的旧实例回调 |
-| `m_BannerDesiredVisible` | `bool` | `false` | 业务是否期望 Banner 可见；加载恢复后据此决定是否重新显示 |
+| `m_CreatedBannerViews` | `ConcurrentDictionary<string, object>` | 空字典 | 按广告位保存当前视图的身份。加载回调记住此对象，在主线程处理时再次核对 |
 | `m_CountryCode` | `string` | `null` | MAX SDK 初始化完成后由 `SdkConfiguration.CountryCode` 返回的国家代码；`GetCountryCode()` 对外返回该缓存值 |
 | `m_IsUserConsentSet` | `bool` | `false` | MAX SDK 初始化完成时缓存用户是否已明确作出广告隐私授权决定 |
 | `m_HasUserConsent` | `bool` | `false` | MAX SDK 初始化完成时缓存授权结果；仅在 `m_IsUserConsentSet` 为 `true` 时表示明确同意或拒绝 |
@@ -98,7 +97,7 @@ IAdChannelConfig  <── MaxAdChannelConfig  (配置值对象，非插件本体
 | `m_RevenueEventTracker` | `ITrackPlugin` | `null` | 通用埋点插件缓存；通过 GetRevenueEventTracker 按需获取，有值直接返回 |
 | `m_RevenueTrackingSession` | `object` | `null` | 当前收益派发会话；释放时置空，派发前核对会话 |
 | `m_FullscreenImpressionLock` | `object` | 新建锁对象 | 保护全屏曝光关联状态；收益回调可能来自 SDK 后台线程 |
-| `m_FullscreenImpressions` | `Dictionary<AdFormat, FullscreenImpressionContext>` | 空字典 | 当前进程内各全屏格式的本地曝光关联状态，用于连接展示与收益回调 |
+| `m_FullscreenImpressions` | 按 `(AdFormat, PlacementId)` 索引的字典 | 空字典 | 每个已注册全屏广告位保留最近一次曝光，以便区分不同广告位交错到达的收益和关闭回调 |
 | `BannerIlrdInterval` | `int` | `5` | 继承自广告全局配置；Banner ILRD 聚合由 `AdChannelPluginBase` 统一处理，MAX 在满间隔时构造并上传自己的 `ad_ilrd` payload |
 
 ### MaxAdChannelConfig 配置字段
@@ -235,7 +234,7 @@ protected override UniTask OnRequestAsync(AdFormat format, string placementId, C
 // format == AdFormat.AppOpen 时路由至此路径
 ```
 
-三个全屏格式的 `OnIsReady(AdFormat format, string placementId)` 分别调用 `MaxSdk.IsRewardedAdReady`、`MaxSdk.IsInterstitialReady`、`MaxSdk.IsAppOpenAdReady`。基类在本地缓存复用、收益比较与展示前复查这些真实 ID；本地加载成功不代表缓存以后一直可播放。Banner 只沿用本地视图状态。
+三个全屏格式的 `OnIsReady(AdFormat format, string placementId)` 分别调用 `MaxSdk.IsRewardedAdReady`、`MaxSdk.IsInterstitialReady`、`MaxSdk.IsAppOpenAdReady`。基类在本地缓存复用、收益比较与展示前复查这些真实 ID；本地加载成功不代表缓存以后一直可播放。Banner 就绪需要该广告位已加载，且这条原厂视图的登记仍然有效。
 
 ### 加载（Banner）
 
@@ -249,9 +248,9 @@ protected override UniTask OnRequestAsync(AdFormat format, string placementId, C
 
 ### 展示（Rewarded / Interstitial / AppOpen）
 
-MAX 插屏收到 displayed 回调即表示满足本项目的插屏奖励条件，`OnShowCompleted` 的结果同时携带 `Success=true` 和 `RewardGranted=true`，不等待收益回调。插屏关闭结果继续保持 `RewardGranted=true`；展示失败时 `Success`、`RewardGranted` 均为 false。激励关闭时 `UserCompleted` 和 `RewardGranted` 都取 `m_RVRewarded`，开屏为 false。基类关闭入口不会用收益到达状态重新计算奖励资格，实际发奖由业务处理。
+MAX 插屏和开屏在展示成功与正常关闭时都返回 `Success=true`、`RewardGranted=true` 和 `UserCompleted=false`。激励视频展示时的奖励资格为 `false`，关闭时 `UserCompleted` 和 `RewardGranted` 都取本次官方奖励回调记录。任何全屏广告展示失败时，`Success` 和 `RewardGranted` 均为 `false`。展示收益单独上报，实际发奖由业务处理。
 
-`Events.ShowCompleted` 在广告展示成功时通知；业务接口 `ShowAsync` 返回 `UniTask`，只在关闭或展示失败时结束等待，结果从事件读取。插屏 displayed 与 AdClosed 两个时点都可带有奖励资格，业务应选定一个入口处理同次展示的奖励。
+`Events.ShowCompleted` 在广告展示成功时通知。业务接口 `ShowAsync` 返回 `UniTask`，在关闭或展示失败时结束等待，结果从事件读取。插屏或开屏如需发奖，业务应选定一个事件处理同次展示的奖励。
 
 ```csharp
 // 展示全屏广告并挂起等待关闭结果
@@ -264,19 +263,9 @@ protected override UniTask<AdResult> OnShowAsync(AdFormat format, string placeme
 
 ### Banner 专属控制
 
+`ShowBanner()`、`TryShowBanner()`、`HideBanner()` 和 `DestroyBanner()` 继承自 `AdChannelPluginBase`。MAX 另外实现位置、自动刷新、尺寸和背景色控制。[显隐与回调行为](#banner-可见性恢复)
+
 ```csharp
-// 显示配置列表中的首个 Banner，并启动 MAX 自动刷新
-public override void ShowBanner()
-
-// 返回是否正常发出原厂显示调用；失败记录 Warning，true 不代表曝光
-public override bool TryShowBanner()
-
-// 隐藏配置列表中的首个 Banner，并停止 MAX 自动刷新；不销毁，可再次 ShowBanner
-public override void HideBanner()
-
-// 销毁 Banner 并通知聚合层标记为隐藏状态
-public override void DestroyBanner()
-
 // 更新 Banner 位置（枚举方式）
 // BannerPosition 枚举：Top/Bottom → TopCenter/BottomCenter；
 //   TopLeft/TopRight/BottomLeft/BottomRight → 对应 MaxSdkBase.AdViewPosition
@@ -295,7 +284,7 @@ public override void StopBannerAutoRefresh()
 public override void SetBannerWidth(float width)
 
 // 获取原厂自适应 Banner 高度。
-// width < 0 时使用 Screen.width，否则转 int；直接委托 MaxSdkUtils.GetAdaptiveBannerHeight，无密度换算。
+// 默认传 -1，让原厂选择当前屏幕的逻辑宽度。指定宽度使用 Android dp 或 iOS points。
 public override float GetAdaptiveBannerHeight(float width = -1)
 
 // 设置 Banner 背景色
@@ -326,7 +315,7 @@ InitChannelSDKAsync（聚合层创建渠道后只调用一次）
 
 异常沿原调用链交由聚合层统一处理。唯一 `finally` 覆盖配置、Facebook 和 SDK 设置，也覆盖原厂初始化等待；使用不带取消令牌的主线程切换，保证取消或异常后仍能解绑和结束隐私等待。取消只结束 Nova 的等待，不能取消已经启动的原厂 SDK 初始化。初始化业务通知仍由既有队列隔离订阅者异常。
 
-全部 30 个已注册广告回调（Rewarded 9、Interstitial 8、AppOpen 8、Banner 5）均在方法入口先调用 `Log.Debug(LogTag.Max, ...)`，再过滤回调、复制快照或派发到主线程，便于诊断未知广告位、重复或释放后到达的回调。加载与收益日志包含格式、广告位、网络、`revenueUSD` 和精度，失败日志包含错误码和消息，过期重载日志包含旧、新广告信息与 `expiredRevenueUSD / revenueUSD`。日志正文以 Rewarded / Interstitial / AppOpen / Banner 格式名开头，渠道由 `LogTag.Max` 标识，不重复写 MAX 前缀。日志与实际调用的输出边界见下文；`MaxAdChannelConfig.LogEnable` 仅控制 MAX 原厂详细日志。
+MAX 处理 30 类广告回调（Rewarded 9、Interstitial 8、AppOpen 8、Banner 5）。渠道初始化成功时，已配置 Banner 的渠道一并订阅加载成功、失败、点击、收益和收起事件，渠道释放时统一退订。进入回调方法后先记录 `Log.Debug(LogTag.Max, ...)`，再校验广告位、复制快照或派发到主线程。加载与收益日志包含格式、广告位、网络、`revenueUSD` 和精度，失败日志包含错误码和消息，过期重载日志包含旧、新广告信息与 `expiredRevenueUSD / revenueUSD`。`MaxAdChannelConfig.LogEnable` 仅控制 MAX 原厂详细日志。
 
 收益日志先通过 `GetMaxRevenue` 将负数、NaN、Infinity 和缺失收益归零，再进行 `double → decimal` 格式化。格式化仍发生在回调过滤及即时收益上报的保护范围之前；超出 decimal 范围的有限正数仍可能在此抛错。即时上报的 try/catch 不覆盖此前的日志格式化，不能据此宣称所有异常金额都已隔离。
 
@@ -344,13 +333,17 @@ MAX 所继承的基类释放先关闭回调代际和主线程队列，取消渠�
 
 初始化调用方令牌与聚合生命周期仅在准备/初始化等待期间关联；渠道初始化方法成功退出后，再取消初始化调用方令牌不会关闭聚合桥接或释放渠道。业务结束本轮必须等待 SDKManager 完整释放，显式调用并等待其新初始化周期的 `InitializeAsync`，随后重新获取 `IAdPlugin` / `AdPlugin` 并向新 `AdPlugin.Events` 建立订阅。同一 SDKComponent 的 `Nova.SDK.InitializeTask` 仍返回首次初始化的缓存结果，不会触发或等待 SDKManager 的新初始化周期。旧聚合、MAX 缓存、订阅和回放不会自动迁移到新实例；业务拥有的旧订阅句柄仍须自行释放。MAX 的清理不撤销已经发起的原厂全屏播放，下一轮 native 初始化与跨生命周期晚到回调仍需目标平台验收。
 
+### 手动打开 Mediation Debugger
+
+在 Android 或 iOS 真机上，等 MAX 初始化成功后，调用 `Nova.SDK.Get<AdPlugin>().TryOpenChannelDebugger(AdChannelType.MAX)` 即可请求打开 Mediation Debugger。手动打开使用 `MaxSdk.ShowMediationDebugger()`。希望只在用户选择时打开，可在 MAX 渠道配置中关闭初始化时自动显示调试器的开关 `m_MediationDebuggerEnabled`。
+
 ### 本地调用与回调日志
 
 实际 `MaxSdk.Show*` 调用前记录 `format / placement`。Show 日志位于曝光上下文和 `TrackAdShow` 之后，它表示 Nova 调用原厂接口，不保证原厂已接受或显示；实际展示结果继续由真实回调决定。
 
 请求由基类在调用渠道加载入口前记录渠道名及 `format / group / round / reason / placement / item`。加载接口返回不表示加载成功，原厂 loaded / failed 回调记录真实广告 ID、网络或错误码与消息。当前项失败后，若同组还有下一项，基类继续串行请求下一真实 ID，可通过失败回调与紧接着的渠道请求核对。广告组新轮日志仅在展示后补量（`reason=AutoRefill`）和自动重试（`reason=Retry`）时记录；手动或默认业务请求只记录准备请求、实际渠道请求和平台加载回调。
 
-全部 30 个已注册原厂回调在方法入口先记录，包含加载、展示、点击、奖励、关闭、收益和过期重载；回调日志不保证该回调被采纳或发布业务事件。常规流程只记录这些关键节点，Warning / Error 异常诊断保留。
+加载、展示、点击、奖励、关闭、收益和过期重载日志记录的是通知进入回调方法的时间。是否采纳通知并发布业务事件，还要经过广告位和生命周期校验。Warning / Error 保留异常诊断信息。
 
 这些日志复用现有 `Log.Debug(LogTag.Max, ...)`，展示后补量和自动重试的广告组新轮、实际渠道请求字段见 [AdChannelPluginBase](../../README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/AdChannelPluginBase.md#本地流程日志`），业务准备请求与展示见 [AdPlugin](../../README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/AdPlugin.md#本地请求与展示日志`）。Editor 中 Debug 调用始终编入；Player 需要 `ENABLE_LOG`、`ENABLE_DEBUG_LOG` 或 `ENABLE_DEBUG_AND_ABOVE_LOG` 之一，实际可见性还受 LogHelper 和 Console 过滤影响。`LogEnable` 只控制 MAX 原厂详细日志。
 
@@ -383,7 +376,7 @@ MAX 所继承的基类释放先关闭回调代际和主线程队列，取消渠�
 ### 全屏广告曝光关联
 
 - Rewarded、Interstitial、AppOpen 在调用 MAX 展示接口前生成进程内本地 `nova_ad_impression_id`；调用播放接口前上报 `nova_ad_show`；displayed / display failed 回调分别上报 `nova_ad_show_result`（`nova_ad_result=1/0`），`nova_ad_show`、`nova_ad_show_result`、`nova_ad_hidden` 与收益事件 `ad_ilrd`、`ad_impression` 共用同一次尝试的 ID。
-- MAX 三种全屏广告关闭时，通过 `RaiseAdClosed(result, rewarded, extraProps)` 将当前曝光 ID 合并到 `nova_ad_hidden`。读取关闭属性不创建新 ID，也不删除上下文，保留晚到收益的关联；没有匹配上下文时不附加该字段，下一次展示仍生成新 ID。新增关闭重载需与包含该能力的 Ad 基础包配套发布。
+- 三种全屏广告按格式和广告位各自保留最近一次曝光。关闭时，`nova_ad_hidden` 附带对应的曝光 ID。比如插屏 A 关闭后开始展示插屏 B，此时晚到的 A 收益仍关联 A 的曝光，B 的关闭和收益继续使用 B 的 ID。每个已注册广告位至多保留一条，渠道释放时统一清空。
 - `ad_ilrd` 与 `ad_impression` 增加 `nova_ad_revenue_callback_index`，从 1 开始记录同一本地曝光收到的收益回调次数；`nova_ad_correlation_status` 取值为 `best_effort_match`、`revenue_before_show` 或 `orphan`。`best_effort_match` 只表示回调匹配到当前展示尝试，不表示 MAX 提供了原生唯一曝光证明。
 - 收益回调先于 displayed 到达时仍复用 ShowAsync 已建立的 ID；没有展示上下文时生成诊断 ID 并标记 `orphan`。
 - 当前关联层不按时间、素材或金额丢弃已采纳的收益回调；未注册广告位或已释放实例的回调仍由渠道门过滤。MAX `AdInfo` 没有可依赖的原生唯一曝光 ID，仅凭时间、素材和金额硬去重可能误删连续真实曝光；分析侧可按 `nova_ad_impression_id` 与回调序号识别重复形态，取得真机证据后再决定是否抑制。
@@ -416,19 +409,21 @@ MAX 所继承的基类释放先关闭回调代际和主线程队列，取消渠�
 ### Banner 可见性恢复
 
 - MAX Banner native view 按 placementId 幂等创建；同一个 placement 未 Destroy 前，后续 `RequestAsync(AdFormat.Banner)` 不重复 `CreateBanner`。
-- 创建集合在原厂 Create 之前登记；Create 同步抛异常时该 ID 可能仍在集合中，后续请求不保证自动重新创建。`OnIsReady` 对已注册 Banner 返回 true，仍依赖基类本地 Ready，未查询原厂 Banner 对象是否存在。异常与 Destroy 后重建需要实际核对原厂资源状态。
-- `ShowBanner()` 委托 `TryShowBanner()`，先检查 SDK 初始化、首 ID 与已创建集合；不可用时只记录 Warning 并返回 false，不抛异常。原厂显示调用异常同样警告并回滚可见期望，避免后续加载成功意外显示。`HideBanner()` / `DestroyBanner()` 清除可见期望。
+- 首次请求先登记视图身份，以便接收同步加载回调。原厂创建抛出异常时撤回登记，后续请求可以重建。`IsReady(Banner)` 同时核对该广告位已加载和适配器仍持有视图。
+- `ShowBanner()` 和 `TryShowBanner()` 共用基类的显示流程。视图不存在或原厂显示失败时记录 Warning，`TryShowBanner()` 返回 false。`HideBanner()` 和 `DestroyBanner()` 撤回显示意愿。
 - `ShowBanner()` 会先调用 `StartBannerAutoRefresh()`，`HideBanner()` 会先调用 `StopBannerAutoRefresh()`；启动时先对当前首个 Banner ID 写入 `ad_refresh_seconds`，再调用 MAX 自动刷新接口。
-- `OnBannerLoaded` 先记录“收到原厂 Banner 加载成功回调”，该日志早于回调校验与主线程状态推进，不能证明聚合已就绪。主线程处理会过滤已销毁的 ID；只有配置首 ID 且业务期望仍为可见，才再次调用 `MaxSdk.ShowBanner(adUnitId)` 恢复显示，其他已加载 ID 不自动显示。
-- `DestroyBanner()` 先移除已创建记录并作废本地状态，再销毁原厂视图；重复销毁不重复调用原厂。loaded 入队时保存当前视图身份，执行前及恢复显示前比对，因此销毁或同 ID 重建不会接受已经入队的旧实例结果。原厂只提供广告位 ID，若旧回调直到重建之后才首次到达，则无法仅凭回调区分原厂视图代次，仍是设备验证边界。
+- `RequestBannerAsync(AdChannelType.MAX)` 默认在加载成功后显示。首次加载中先隐藏，再在就绪前调用 `TryShowChannelBanner(AdChannelType.MAX)`，会返回 `false`。加载成功后仍保持隐藏，此时再次调用即可显示。加载中销毁会结束请求并释放视图。
+- 加载回调先记住当时的视图，回到主线程核对身份后交给基类。基类接受加载并通知业务后，只在该视图仍然有效、业务仍要求可见且本次通知期间没有新的显隐操作时恢复显示。
+- `DestroyBanner()` 先使视图身份失效，再销毁原厂视图并结束本地请求。加载成功、加载失败、点击、收益和收起这五类回调随渠道注册，重建同一广告位时复用，渠道释放时统一退订。已进入 Nova 队列的旧视图加载通知会被丢弃。若旧通知直到同 ID 重建后才首次进入 Nova 回调，MAX 只提供广告位 ID 和广告信息，无法区分两次创建。
 - Banner 控制固定操作 `m_BannerPlacementIds` 首 ID，`GetBannerControlPlacementId()` 将基类 `IsReady(Banner)` / `GetMaxRevenue(Banner)` 限定到同一 ID。其他 ID 可以加载，但不能代替首 ID 参与聚合显示选择。聚合首次显示重新选当前就绪渠道，之后固定归属，Hide 保留、Destroy 清除；后台重试成功无需依赖旧 Request 等待仍存活。业务仍从聚合控制 Banner，其余低层属性方法直接调用原厂，不作为绕过聚合的业务入口。
 - Banner 自动刷新仍由 MAX 驱动。被动加载成功可以更新已注册 Banner 缓存并上报 fill；没有主动 Loading 的刷新失败不启动 Nova 全屏组轮或额外 fallback。重复请求已创建视图只恢复可见性或跳过创建，不保证发出新的原厂加载。
+- 用户收起横幅的展开页后，原横幅仍然可用，保留加载结果和报价。
 
 ### MAX SDK 参数边界
 
-- 当前实现不调用 `SetBannerExtraParameter(..., "adaptive_banner", "true")`；调用高度查询也不会启用自适应广告。高度查询存在不表示当前广告已使用自适应尺寸，也不证明每个 mediation 网络均支持该能力。
+- 使用 `MaxSdkBase.AdViewConfiguration` 创建 Banner。MAX 8.6.6 默认请求自适应尺寸，实际尺寸取决于广告网络。高度查询只读取原厂计算结果。
 - `ad_refresh_seconds` 使用 `MaxAdChannelConfig.BannerAutoRefreshIntervalSeconds`，默认 `10` 秒；Inspector 字段范围为 `10–120`，getter 实际为 `5–120`。原厂是否采纳额外参数仍由 SDK 决定，不能以 getter 的 5 秒下限证明 native 已支持 5 秒刷新。
-- `SetBannerWidth` 与坐标 API 直接把整数传给原厂；宽度是 Android dp / iOS points。高度 helper 也没有密度换算，当前默认又直接使用 Unity 的 `Screen.width`，不要将返回值直接当作 Canvas 像素高度；应在目标平台按实际布局核对。
+- `SetBannerWidth` 与坐标 API 使用整数。`GetAdaptiveBannerHeight()` 把 `-1` 交给原厂，按当前方向使用逻辑屏宽。指定宽度会保留小数。宽度和返回高度均使用 Android dp 或 iOS points，将结果用于 Canvas 时按项目布局换算。
 - 当前实现没有设置禁用 MAX SDK 自动重试的 extra parameter，也没有向 MAX SDK 注入禁用 B2B 的非 Banner 广告位 ID 列表。若业务依赖这两项能力，需要先在 Runtime 适配层实现，不能仅靠配置字段生效。
 
 ---
@@ -443,10 +438,10 @@ Banner 的展示与隐藏不走 `OnShowAsync` 路径。`OnShowAsync` 仅处理�
 // 错误：Banner 调 ShowAsync 不会显示广告，框架层不路由到此路径
 await adPlugin.ShowAsync(AdFormat.Banner, ct: ct);
 
-// 正确：先 RequestAsync 创建 Banner，再手动控制显示/隐藏
-await adPlugin.RequestAsync(AdFormat.Banner, ct: ct);
-adPlugin.ShowBanner();
-adPlugin.HideBanner();
+// 通过具体类加载并自动显示 MAX 的 Banner。
+var ad = Nova.SDK.Get<AdPlugin>();
+await ad.RequestBannerAsync(AdChannelType.MAX, ct: ct);
+ad.HideChannelBanner(AdChannelType.MAX);
 ```
 
 ### 误区二：在 MaxAdChannelConfig 中配置静音
@@ -574,14 +569,14 @@ finally
 ```csharp
 var adPlugin = Nova.SDK.Get<IAdPlugin>();
 
-// 创建 Banner（位置默认 BottomCenter；当前不设置 adaptive_banner extra parameter）
+// 创建 Banner，默认位置为 BottomCenter。
 var load = await adPlugin.RequestAsync(AdFormat.Banner, ct: ct);
 if (!load.Success) return;
 
 // 显示
 adPlugin.ShowBanner();
 
-// 查询原厂 helper 高度；当前以 Screen.width 透传，不会开启自适应广告。
+// 按当前屏幕的逻辑宽度查询高度，Android 返回 dp，iOS 返回 points。
 // 接入 UI 前须核对目标平台密度、单位与实际布局。
 float bannerHeight = adPlugin.GetAdaptiveBannerHeight();
 
@@ -637,7 +632,7 @@ finally
 
 初始化回调的实际 `IsSuccessfullyInitialized` 驱动加载门；启动中或失败时请求返回 `-11`，无自动预载。渠道初始化由聚合层对每个新实例调用一次，不额外提供重复初始化结果缓存；旧实例释放后不可复用，下一轮在 SDKManager 的新初始化周期使用新聚合及新渠道并重建业务订阅。`OnIsReady` 对接 MAX 三种全屏真实查询，缓存复用、收益比较与展示候选都只接收仍可播放的缓存。全屏 `Show` 互斥，第二次调用返回 Busy 且不覆盖原生完成源；单个业务等待取消不取消原生展示，占用保留到匹配 `hidden`、`displayFailed` 或 `Dispose`。基类不创建未 `displayed` 的诊断等待，也不以超时合成关闭、补载或解锁；MAX 原厂 `void Show` 内部静默拒绝仍无法保证自动恢复，业务仅能用自己的令牌结束等待。
 
-Rewarded、Interstitial、AppOpen 的 expiry 重载事件只在无活动加载的 Idle / Waiting，或同一 Ready 缓存时采纳，并复查原厂 Ready；采纳后取消旧 timer、成功归零间隔下标，不结算旧业务请求批次。Loading / Showing 不作为主动加载终态，另一 Ready ID 也不会被替换。当前适配回调没有 Load 请求 token，Nova 也没有撤销原厂加载的入口；原厂自主 reload 不属于 Nova 主动组内串行保证。
+Rewarded、Interstitial、AppOpen 的 expiry 重载事件只在无活动加载的 Idle / Waiting，或同一 Ready 缓存时采纳，并复查原厂 Ready；采纳后更新为新广告的网络、USD 报价与加载属性，并取消旧 timer、归零间隔下标；旧业务请求批次不因此结算。Loading / Showing 不作为主动加载终态，另一 Ready ID 也不会被替换。当前适配回调没有 Load 请求 token，Nova 也没有撤销原厂加载的入口；原厂自主 reload 不属于 Nova 主动组内串行保证。
 
 MAX 8.6.6 的 iOS 原厂 `MAUnityAdManager.m` 已将奖励重载事件名修正为 `"OnExpiredRewardedAdReloadedEvent"`，与 C# `MaxSdkCallbacks` 使用的事件名一致。缓存失效仍通过真实 Ready 检查识别；奖励重载事件的设备表现须在目标工程验证。
 

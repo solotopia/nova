@@ -2224,7 +2224,7 @@ namespace NovaFramework.Editor
             switch (type.FullName)
             {
                 case "NovaFramework.Editor.NativeBuildProcessor":
-                    module = null; file = "Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs"; expected = "d39e80105ff80fda84e02263524b940d1185204fbb1a674e0831add27611ae01"; break;
+                    module = null; file = "Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs"; expected = "e0fc638f00c79df294cae9a3ea4314cdb433845245d5c7b751eaacce86bdaea3"; break;
                 case "NovaFramework.SDK.AppleSignIn.Editor.AppleSignInPluginBuildProcessor":
                     module = "applesignin"; file = "AppleSignInPluginBuildProcessor.cs"; expected = "6787a735ea8d39d7d11376717e929cfe6f314c1b7312e6ec44878228949b8bb2"; break;
                 case "NovaFramework.SDK.AppsFlyerPlugin.Editor.AppsFlyerPluginBuildProcessor":
@@ -2236,7 +2236,7 @@ namespace NovaFramework.Editor
                 case "NovaFramework.SDK.GoogleSignIn.Editor.GoogleSignInPluginBuildProcessor":
                     module = "googlesignin"; file = "GoogleSignInPluginBuildProcessor.cs"; expected = "0ccdcd9877faed9a5d04cadcd4fd6889a997855a692ae136809100646b1e22db"; break;
                 case "NovaFramework.SDK.MaxAdPlugin.Editor.MaxAdPluginBuildProcessor":
-                    module = "max"; file = "MaxAdPluginBuildProcessor.cs"; expected = "3cef928bd4342b5590fbfed242390af089a900ea12750138b0744f332bf4bee7"; break;
+                    module = "max"; file = "MaxAdPluginBuildProcessor.cs"; expected = NovaAndroidParentBuildContract.MaxEnabledChannelSource; break;
                 case "NovaFramework.SDK.IAP.ThirdPay.Editor.ThirdPayPluginBuildProcessor":
                     // ThirdPay 只覆盖 iOS 后处理，WebGL 沿用基类空钩子；仍冻结精确源码与程序集身份。
                     module = "iap.thirdpay"; file = "ThirdPayPluginBuildProcessor.cs"; expected = "58549ce5698050e9c450dce30772b91e94e4bcf42fd8f171cfa47bfbf2679069"; break;
@@ -2330,10 +2330,13 @@ namespace NovaFramework.Editor
             string actual = normalizeSdkLineEndings
                 ? GenerateActionCommon.ComputeTextHash(System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(path)).Replace("\r\n", "\n"))
                 : GenerateActionCommon.ComputeFileHash(path, token);
-            if (actual != expected)
+            bool reviewed = normalizeSdkLineEndings && expected == NovaAndroidParentBuildContract.MaxEnabledChannelSource
+                ? NovaAndroidParentBuildContract.MatchesReviewedSource(expected, actual)
+                : actual == expected;
+            if (!reviewed)
                 throw new InvalidOperationException("回调精确包源码与已审指纹不匹配：" + packageName + "/" + relative);
             CapturePackageIdentity(type, inputs, token);
-            inputs.Add("CallbackSource=" + packageName + "/" + relative + "|" + expected);
+            inputs.Add("CallbackSource=" + packageName + "/" + relative + "|" + actual);
         }
 
         /// <summary>记录当前包和实际 DLL，只读获取身份不实例化回调。</summary>

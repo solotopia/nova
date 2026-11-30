@@ -179,6 +179,14 @@ namespace NovaFramework.Editor
                 string confirmationToken,
                 CancellationToken cancellationToken)
             {
+                return await ExecuteAsync(expectedActionId, planId, confirmationToken, null, cancellationToken);
+            }
+
+            /// <summary>在消费同一计划时核对可选的驱动归属凭据，缺少凭据沿用调用处已有的发起方。</summary>
+            internal static async Task<AgentActionResult> ExecuteAsync(
+                string expectedActionId, string planId, string confirmationToken, string driverToken,
+                CancellationToken cancellationToken)
+            {
                 if (!AgentActionRuntime.IsMainThread)
                 {
                     return AgentActionResult.Create(null, "blocked", "Agent Action 只能在 Unity 主线程执行。");
@@ -190,6 +198,8 @@ namespace NovaFramework.Editor
                 }
 
                 AgentActionDescriptor descriptor = stored.Action.Descriptor;
+                string driver = NovaIssues.CurrentUsageOrigin.Driver;
+                string framework = null;
                 try
                 {
                     if (!string.IsNullOrWhiteSpace(expectedActionId) &&
@@ -200,24 +210,27 @@ namespace NovaFramework.Editor
                         return AgentActionResult.Create(descriptor.Id, "blocked", message);
                     }
 
+                    if (driverToken != null && AgentActionRuntime.ConsumeDriverToken(descriptor.Id, planId, driverToken))
+                        driver = "codex";
+                    framework = NovaIssues.GetExecutionFramework();
                     if (stored.RegistryGeneration != Registry.Generation)
                     {
                         const string message = "Action Registry 已变化，旧计划失效。";
-                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message);
+                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message, driver, framework);
                         return FinishExecution(AgentActionResult.Create(descriptor.Id, "blocked", message));
                     }
 
                     if (descriptor.RequiresConfirmation && !string.Equals(planId, confirmationToken, StringComparison.Ordinal))
                     {
                         const string message = "确认令牌未与当前一次性 PlanId 绑定。";
-                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message);
+                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message, driver, framework);
                         return FinishExecution(AgentActionResult.Create(descriptor.Id, "blocked", message));
                     }
 
                     if (descriptor.RequiresStableEditor && (EditorApplication.isCompiling || EditorApplication.isUpdating))
                     {
                         const string message = "Unity 正在编译或更新，计划已失效，请重新计划。";
-                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message);
+                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message, driver, framework);
                         return FinishExecution(AgentActionResult.Create(descriptor.Id, "blocked", message));
                     }
 
@@ -225,20 +238,20 @@ namespace NovaFramework.Editor
                     if (descriptor.RequiresEditMode && EditorApplication.isPlayingOrWillChangePlaymode)
                     {
                         const string message = "该 Action 只能在 Edit Mode 执行，计划已失效，请退出或取消进入 Play Mode 后重新计划。";
-                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message);
+                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message, driver, framework);
                         return FinishExecution(AgentActionResult.Create(descriptor.Id, "blocked", message));
                     }
 
                     if (!AgentActionLockManager.TryAcquire(descriptor.Locks, out IDisposable lease))
                     {
                         const string message = "Action 所需资源正被其它 Action 使用，计划已失效。";
-                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message);
+                        AgentActionRuntime.OperationStore.TryMarkBlocked(stored.OperationId, message, driver, framework);
                         return FinishExecution(AgentActionResult.Create(descriptor.Id, "blocked", message));
                     }
 
                     using (lease)
                     {
-                        if (!AgentActionRuntime.OperationStore.TryMarkExecuting(stored.OperationId))
+                        if (!AgentActionRuntime.OperationStore.TryMarkExecuting(stored.OperationId, driver))
                         {
                             return FinishExecution(AgentActionResult.Create(
                                 descriptor.Id,
@@ -248,6 +261,7 @@ namespace NovaFramework.Editor
 
                         try
                         {
+                            using var usageOrigin = NovaIssues.EnterUsageDriver(driver, descriptor.Id, stored.OperationId);
                             AgentActionResult result = await stored.Action.Handler.ExecuteAsync(
                                 stored.HandlerState,
                                 new AgentActionExecutionContext(confirmationToken, cancellationToken));
@@ -267,7 +281,7 @@ namespace NovaFramework.Editor
                                 });
                             }
                             result.RecoveryToken = AgentActionOperationStore.RecoveryTokenPrefix + stored.OperationId;
-                            if (!AgentActionRuntime.OperationStore.TryCompleteExecution(stored.OperationId, result))
+                            if (!AgentActionRuntime.OperationStore.TryCompleteExecution(stored.OperationId, result, driver, framework))
                             {
                                 if (result.Status == "success") result.Status = "partial";
                                 result.Warnings.Add("Action 已返回，但持久化 Operation 完成状态失败；不会自动重放。");
@@ -277,13 +291,13 @@ namespace NovaFramework.Editor
                         catch (OperationCanceledException)
                         {
                             const string message = "Action 执行已取消；不会自动重放。";
-                            AgentActionRuntime.OperationStore.TryMarkInterrupted(stored.OperationId, message);
+                            AgentActionRuntime.OperationStore.TryMarkInterrupted(stored.OperationId, message, "cancelled", driver, framework);
                             return FinishExecution(CreateExecutionFailure(descriptor, message), "cancelled");
                         }
                         catch (Exception exception)
                         {
                             string message = "Action 执行失败；不会自动重放：" + exception.Message;
-                            AgentActionRuntime.OperationStore.TryMarkInterrupted(stored.OperationId, message);
+                            AgentActionRuntime.OperationStore.TryMarkInterrupted(stored.OperationId, message, "failed", driver, framework);
                             return FinishExecution(CreateExecutionFailure(descriptor, message), "failed");
                         }
                     }
@@ -298,7 +312,7 @@ namespace NovaFramework.Editor
                 {
                     result.RecoveryToken ??= AgentActionOperationStore.RecoveryTokenPrefix + stored.OperationId;
                     if (AgentActionRuntime.IsMainThread)
-                        NovaIssues.ObserveActionExecution(descriptor.Id, stored.OperationId, observedOutcome ?? result.Status);
+                        NovaIssues.ObserveActionExecution(descriptor.Id, stored.OperationId, observedOutcome ?? result.Status, driver);
                     return result;
                 }
             }

@@ -63,17 +63,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             Log.Debug(LogTag.Max, $"AppOpen 加载成功回调：format={AdFormat.AppOpen}，placement={adUnitId}，network={info?.NetworkName}，revenueUSD={FormatRevenue((decimal)GetMaxRevenue(info))}，precision={info?.RevenuePrecision}。");
             if (!AcceptMaxCallback(AdFormat.AppOpen, adUnitId, nameof(OnAppOpenLoaded))) return;
-            var snapshot = new MaxAdInfoSnapshot(info);
-            var result = new AdLoadResult
-            {
-                Success = true,
-                Format = AdFormat.AppOpen,
-                PlacementId = adUnitId,
-                Network = snapshot.NetworkName,
-                Revenue = snapshot.Revenue,
-                Currency = "USD",
-                CustomProps = BuildMaxLoadProps(snapshot),
-            };
+            var result = BuildMaxLoadResult(AdFormat.AppOpen, adUnitId, info);
             PostAdCallbackToMainThread(() => RaiseAdLoaded(result));
         }
 
@@ -98,7 +88,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         }
 
         /// <summary>
-        /// 匹配开屏当前展示后上报 displayed，重复通知与展示诊断由基类处理。
+        /// 匹配当前开屏展示后发布展示成功及奖励资格，重复通知由基类处理。
         /// </summary>
         /// <param name="adUnitId">展示的真实 ID。</param>
         /// <param name="info">厂商展示响应。</param>
@@ -115,6 +105,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 RaiseShowCompleted(new AdResult
                 {
                     Success = true,
+                    RewardGranted = true,
                     Format = AdFormat.AppOpen,
                     PlacementId = adUnitId,
                     Network = snapshot.NetworkName,
@@ -180,7 +171,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         }
 
         /// <summary>
-        /// 匹配开屏关闭后只领取一次终态，保留曝光关联并交由基类补充全部组。
+        /// 匹配开屏关闭后一次结算展示，保留奖励资格和曝光关联，再由基类补充全部组。
         /// </summary>
         /// <param name="adUnitId">关闭的真实 ID。</param>
         /// <param name="info">关闭响应，返回前复制收益与网络。</param>
@@ -197,6 +188,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 var result = new AdResult
                 {
                     Success = true,
+                    RewardGranted = true,
                     Format = AdFormat.AppOpen,
                     PlacementId = adUnitId,
                     Network = snapshot.NetworkName,
@@ -236,17 +228,17 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         }
 
         /// <summary>
-        /// 复制开屏过期替换缓存的收益；只由基类安全采纳，不结束主动加载或展示。
+        /// 复制过期后新开屏的网络、报价和加载属性，由基类核对可播放状态后替换缓存。
         /// </summary>
         /// <param name="adUnitId">过期替换的真实 ID。</param>
         /// <param name="expiredInfo">已过期广告信息，不用于新缓存收益。</param>
-        /// <param name="newInfo">替换广告信息，收益从此响应复制。</param>
+        /// <param name="newInfo">替换广告的原厂响应。</param>
         private void OnAppOpenExpiredAdReloaded(string adUnitId, MaxSdkBase.AdInfo expiredInfo, MaxSdkBase.AdInfo newInfo)
         {
             Log.Debug(LogTag.Max, $"AppOpen 过期广告重载回调：format={AdFormat.AppOpen}，placement={adUnitId}，expiredNetwork={expiredInfo?.NetworkName}，expiredRevenueUSD={FormatRevenue((decimal)GetMaxRevenue(expiredInfo))}，expiredPrecision={expiredInfo?.RevenuePrecision}，network={newInfo?.NetworkName}，revenueUSD={FormatRevenue((decimal)GetMaxRevenue(newInfo))}，precision={newInfo?.RevenuePrecision}。");
             if (!AcceptMaxCallback(AdFormat.AppOpen, adUnitId, nameof(OnAppOpenExpiredAdReloaded))) return;
-            double revenue = GetMaxRevenue(newInfo);
-            PostAdCallbackToMainThread(() => RaiseAdCacheReplaced(AdFormat.AppOpen, adUnitId, revenue));
+            var replacement = BuildMaxLoadResult(AdFormat.AppOpen, adUnitId, newInfo);
+            PostAdCallbackToMainThread(() => RaiseAdCacheReplaced(replacement));
         }
 #endif
     }

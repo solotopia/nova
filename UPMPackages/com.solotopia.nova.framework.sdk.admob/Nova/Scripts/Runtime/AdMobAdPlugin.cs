@@ -15,11 +15,8 @@ using Cysharp.Threading.Tasks;
 using NovaFramework.Runtime;
 using NovaFramework.SDK.AdPlugin.Runtime;
 using UnityEngine;
-#if NOVA_GOOGLE_MOBILE_ADS
 using GoogleMobileAds.Api;
 using AdFormat = NovaFramework.Runtime.AdFormat;
-using GoogleMobileAds.Ump.Api;
-#endif
 
 namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
 {
@@ -30,18 +27,37 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
     [AdChannel(typeof(AdMobAdChannelConfig))]
     public sealed partial class AdMobAdPlugin : AdChannelPluginBase
     {
+        /// <summary>沿用 Framework 0.7.11 的广告标签前缀，供日志按渠道筛选。</summary>
+        private const string c_AdMobLogTag = LogTag.AD + "[AdMob]";
+
         /// <summary>渠道唯一名称，参与日志与 Banner 累计存储键。</summary>
         public override string Name => "AdMobAdPlugin";
         /// <summary>当前渠道类型为独立 AdMob。</summary>
         public override AdChannelType Channel => AdChannelType.AdMob;
 
-        private readonly UniTaskCompletionSource m_PrivacyCompletion = new UniTaskCompletionSource();
-#if NOVA_GOOGLE_MOBILE_ADS
+        /// <summary>请求打开 Google Ad Inspector，将原厂返回的错误转到 Unity 主线程。</summary>
+        /// <param name="onError">可选的错误反馈。正常关闭检查器时不触发。</param>
+        /// <returns>已向 Google 发出打开请求时为 true。</returns>
+        protected override bool TryOpenDebugger(Action<string> onError)
+        {
+            if (IsDisposed || m_Lifetime == null) return false;
+            MobileAds.OpenAdInspector(error =>
+            {
+                if (error == null) return;
+                string message = error.GetMessage();
+                PostAdCallbackToMainThread(() =>
+                {
+                    Log.Warning(c_AdMobLogTag, $"Ad Inspector 打开失败：{message}");
+                    onError?.Invoke(message);
+                });
+            });
+            return true;
+        }
+
         private readonly Dictionary<string, AdSession> m_Ads = new Dictionary<string, AdSession>();
         private object m_Lifetime;
         private CancellationToken m_LifetimeToken;
         private string m_BannerPlacementId;
-        private bool m_BannerDesiredVisible;
         private Vector2? m_BannerCustomPosition;
         private BannerPosition m_BannerPosition = BannerPosition.Bottom;
 
@@ -59,7 +75,8 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             public BannerView Banner;
             public UniTaskCompletionSource<AdResult> Showing;
             public DateTime LoadedAtUtc;
-            public bool Active = true;
+            // 原厂收益可能在后台线程到达；释放对象后停止接收新回调。
+            public volatile bool Active = true;
             public bool Loaded;
             public bool Rewarded;
 
@@ -76,23 +93,22 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
                 LifetimeToken = lifetimeToken;
             }
         }
-#endif
 
-        /// <summary>完成 UMP 所需授权流程后初始化官方 SDK；取消只结束等待，旧回调因会话失效而不能注册广告位。</summary>
+        /// <summary>直接初始化官方 SDK；暂不发起 UMP 流程，取消后旧回调不能注册广告位。</summary>
         /// <param name="config">由聚合传入的 AdMob 内嵌配置。</param>
         /// <param name="ct">聚合生命周期与初始化调用方的取消令牌。</param>
         /// <returns>真实渠道初始化任务。</returns>
         protected override async UniTask InitChannelSDKAsync(IAdChannelConfig config, CancellationToken ct)
         {
-#if NOVA_GOOGLE_MOBILE_ADS
             object lifetime = null;
             try
             {
                 ct.ThrowIfCancellationRequested();
                 if (!(config is AdMobAdChannelConfig cfg)) throw new ArgumentException("AdMob 渠道配置类型不匹配。", nameof(config));
+                Log.Debug(c_AdMobLogTag, $"渠道初始化开始：platform={Application.platform}。");
                 if (Application.platform != RuntimePlatform.Android && Application.platform != RuntimePlatform.IPhonePlayer)
                 {
-                    Log.Warning(LogTag.AD, "独立 AdMob 广告仅在 Android / iOS Player 初始化；Editor 不自动请求测试广告。");
+                    Log.Warning(c_AdMobLogTag, "独立 AdMob 广告仅在 Android / iOS Player 初始化；Editor 不自动请求测试广告。");
                     RaiseInitResult(false);
                     return;
                 }
@@ -102,28 +118,8 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
                 m_Lifetime = lifetime;
                 m_LifetimeToken = ct;
                 m_BannerPlacementId = cfg.BannerPlacementIds.Count > 0 ? cfg.BannerPlacementIds[0] : null;
-                var consent = new UniTaskCompletionSource();
-                ConsentInformation.Update(new ConsentRequestParameters { TagForUnderAgeOfConsent = cfg.TagForUnderAgeOfConsent }, error =>
-                    PostInitialization(lifetime, ct, () =>
-                    {
-                        if (error != null)
-                        {
-                            // 更新失败时仅可复用 UMP 当前明确允许的既有状态。
-                            Log.Warning(LogTag.AD, $"AdMob UMP 更新失败：{error.Message}");
-                            consent.TrySetResult();
-                            return;
-                        }
-                        ConsentForm.LoadAndShowConsentFormIfRequired(formError => PostInitialization(lifetime, ct, () =>
-                        {
-                            if (formError != null) Log.Warning(LogTag.AD, $"AdMob UMP 表单失败：{formError.Message}");
-                            consent.TrySetResult();
-                        }, consent));
-                    }, consent));
-                await consent.Task.AttachExternalCancellation(ct);
-                if (!ConsentInformation.CanRequestAds()) throw new InvalidOperationException("AdMob UMP 当前不允许请求广告。");
-                m_PrivacyCompletion.TrySetResult();
-                MobileAds.SetApplicationMuted(MuteAd);
                 var initialized = new UniTaskCompletionSource();
+                Log.Debug(c_AdMobLogTag, "开始初始化 Google Mobile Ads SDK。");
                 MobileAds.Initialize(status => PostInitialization(lifetime, ct, () =>
                 {
                     if (status == null) initialized.TrySetException(new InvalidOperationException("AdMob SDK 初始化未返回状态。"));
@@ -131,33 +127,24 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
                 }, initialized));
                 await initialized.Task.AttachExternalCancellation(ct);
                 ct.ThrowIfCancellationRequested();
+                // Android 原厂要求先完成 MobileAds.Initialize，再设置应用静音状态。
+                MobileAds.SetApplicationMuted(MuteAd);
                 RegisterPlacements(AdFormat.Rewarded, cfg.RVPlacementIds);
                 RegisterPlacements(AdFormat.Interstitial, cfg.InterPlacementIds);
                 RegisterPlacements(AdFormat.Banner, cfg.BannerPlacementIds);
                 RegisterPlacements(AdFormat.AppOpen, cfg.AppOpenPlacementIds);
+                Log.Debug(c_AdMobLogTag, "渠道初始化成功；广告仍需显式请求，初始化完成不代表广告已加载。");
                 RaiseInitResult(true);
             }
-            catch
+            catch (Exception ex)
             {
+                if (ex is OperationCanceledException) Log.Debug(c_AdMobLogTag, "渠道初始化等待已取消。");
+                else Log.Warning(c_AdMobLogTag, $"渠道初始化失败：{ex.GetType().Name}，{ex.Message}");
                 if (ReferenceEquals(m_Lifetime, lifetime)) m_Lifetime = null;
                 throw;
             }
-            finally { m_PrivacyCompletion.TrySetResult(); }
-#else
-            Log.Warning(LogTag.AD, "Google Mobile Ads Unity SDK 未安装；独立 AdMob 渠道不可用。");
-            m_PrivacyCompletion.TrySetResult();
-            RaiseInitResult(false);
-            await UniTask.CompletedTask;
-#endif
         }
 
-        /// <summary>等待本渠道真实 UMP 初始化流程结束；不以授权 bool 轮询代替流程。</summary>
-        /// <param name="ct">本次业务等待令牌；取消不撤销原生表单。</param>
-        /// <returns>授权流程结束任务。</returns>
-        public override UniTask WaitForPrivacyFlowAsync(CancellationToken ct = default)
-            => m_PrivacyCompletion.Task.AttachExternalCancellation(ct);
-
-#if NOVA_GOOGLE_MOBILE_ADS
         /// <summary>将初始化回调切回主线程并再次核对身份和取消，防止旧初始化恢复渠道。</summary>
         /// <param name="lifetime">回调捕获的渠道身份。</param>
         /// <param name="ct">初始化取消令牌。</param>
@@ -206,6 +193,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             if (m_Lifetime == null || m_LifetimeToken.IsCancellationRequested) throw new OperationCanceledException(m_LifetimeToken);
             if (format == AdFormat.Banner && m_Ads.TryGetValue(placementId, out var existing) && IsCurrent(existing) && existing.Banner != null)
             {
+                Log.Debug(c_AdMobLogTag, $"发起原厂加载：format={format}，placement={placementId}，复用已有 Banner 对象。");
                 existing.Banner.LoadAd(new AdRequest());
                 return UniTask.CompletedTask;
             }
@@ -216,6 +204,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             }
             var session = new AdSession(format, placementId, m_Lifetime, m_LifetimeToken);
             m_Ads[placementId] = session;
+            Log.Debug(c_AdMobLogTag, $"发起原厂加载：format={format}，placement={placementId}。");
             switch (format)
             {
                 case AdFormat.Rewarded: RewardedAd.Load(placementId, new AdRequest(), (ad, error) => AcceptRewarded(session, ad, error)); break;
@@ -227,7 +216,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             return UniTask.CompletedTask;
         }
 
-        /// <summary>就绪同时查询原厂 CanShowAd；全屏缓存一小时、AppOpen 四小时，过期对象按原厂限期作废。</summary>
+        /// <summary>就绪查询核对原厂 CanShowAd 和缓存有效期。过期时释放旧对象，后续请求等待新加载的原厂结果。</summary>
         /// <param name="format">广告格式。</param>
         /// <param name="placementId">目标广告位。</param>
         /// <returns>对象有效、已加载且未过期并由原厂确认可播时为 true。</returns>
@@ -238,8 +227,8 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             TimeSpan lifetime = TimeSpan.FromHours(format == AdFormat.AppOpen ? 4 : 1);
             if (DateTime.UtcNow - session.LoadedAtUtc >= lifetime)
             {
+                Log.Debug(c_AdMobLogTag, $"广告缓存已过期：format={format}，placement={placementId}。");
                 ReleaseAd(session);
-                RaiseAdLoadFailed(new AdLoadResult { Format = format, PlacementId = placementId, ErrorCode = -10, ErrorMessage = "AdMob 已加载广告超出原厂缓存有效期。" });
                 return false;
             }
             return session.Ready != null && session.Ready();
@@ -257,6 +246,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
                 throw new InvalidOperationException("该 AdMob 原厂广告仍在展示，取消业务等待不撤销当前展示。");
             if (!OnIsReady(format, placementId) || !m_Ads.TryGetValue(placementId, out var session) || session.Show == null)
             {
+                Log.Warning(c_AdMobLogTag, $"展示已跳过：format={format}，placement={placementId}，广告当前未就绪。");
                 var failed = new AdResult { Success = false, Format = format, PlacementId = placementId, ErrorMessage = "AdMob 广告当前不可展示。" };
                 RaiseShowFailed(failed);
                 return failed;
@@ -267,11 +257,13 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             session.Rewarded = false;
             session.Loaded = false;
             TrackAdShow(format, placementId);
+            Log.Debug(c_AdMobLogTag, $"发起原厂展示：format={format}，placement={placementId}，等待展示与关闭回调。");
             try { session.Show(reward => PostAd(session, () => session.Rewarded = true)); }
             catch (Exception ex)
             {
                 session.Showing = null;
                 ReleaseAd(session);
+                Log.Warning(c_AdMobLogTag, $"原厂展示调用失败：format={format}，placement={placementId}，{ex.Message}");
                 var failed = new AdResult { Success = false, Format = format, PlacementId = placementId, ErrorMessage = ex.Message };
                 RaiseShowFailed(failed);
                 return failed;
@@ -290,11 +282,11 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             foreach (var unsubscribe in session.Unsubscribe)
             {
                 try { unsubscribe(); }
-                catch (Exception ex) { Log.Warning(LogTag.AD, $"AdMob 回调退订失败：{ex.Message}"); }
+                catch (Exception ex) { Log.Warning(c_AdMobLogTag, $"AdMob 回调退订失败：{ex.Message}"); }
             }
             session.Unsubscribe.Clear();
             try { session.Destroy?.Invoke(); }
-            catch (Exception ex) { Log.Warning(LogTag.AD, $"AdMob 广告资源释放失败：{ex.Message}"); }
+            catch (Exception ex) { Log.Warning(c_AdMobLogTag, $"AdMob 广告资源释放失败：{ex.Message}"); }
             session.Destroy = null;
             session.Banner = null;
             session.Loaded = false;
@@ -305,15 +297,13 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
         /// <returns>全部本渠道对象清理完成任务。</returns>
         protected override UniTask DisposeChannelSDKAsync(CancellationToken ct)
         {
+            Log.Debug(c_AdMobLogTag, $"渠道释放：清理 {m_Ads.Count} 个原厂广告对象及其回调。");
             m_Lifetime = null;
-            m_PrivacyCompletion.TrySetResult();
             var sessions = new List<AdSession>(m_Ads.Values);
             foreach (var session in sessions) ReleaseAd(session);
             m_Ads.Clear();
             m_BannerPlacementId = null;
-            m_BannerDesiredVisible = false;
             return UniTask.CompletedTask;
         }
-#endif
     }
 }

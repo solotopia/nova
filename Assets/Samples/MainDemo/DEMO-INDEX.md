@@ -52,7 +52,7 @@
 | 2.14 | `DemoVibrateView` | I | `Nova.Vibrate.Play(VibrateType.LightImpact) / PlayCustom(...) / PlayEmphasis(...) / StopAll()` | xlsx `Demo_VibrateCustom` / `Demo_VibrateEmphasis` |
 | 2.15 | `DemoSDKView` | R | `Nova.SDK.GetAll<ISDKPlugin>() / TryGet<TPlugin>(out p)` | 无 |
 | 2.16 | `DemoDebugView` | I | `RuntimeDebugger.Instance.ShowDebugPanel(false) / HideDebugPanel() / IsDebugPanelVisible` | 激活条件满足并初始化后可用 |
-| 2.17 | `DemoNativeView` | I | `Nova.Native.GetNotificationPermissionStatusAsync / RequestNotificationPermissionAsync / OpenAppSettingsAsync / OpenNotificationSettingsAsync / RequestInAppReviewAsync`；旧结果不回写重开的页面 | 对应系统能力；取消只结束本页等待，技术返回不证明提示、评价或权限修改完成 |
+| 2.17 | `DemoNativeView` | I | `Nova.Native.ReadDeviceRegionInfo / QueryPackageAvailability / CanOpenUrl`，以及通知权限、应用内评价与设置跳转 | [手机测试操作与示例目标](README.md#在手机上测试-native)；按字段读取，Android 查任意合法包名的可见性，iOS 查已登记 Scheme 的链接能否处理 |
 
 ---
 

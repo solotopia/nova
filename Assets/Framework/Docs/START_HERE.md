@@ -4,7 +4,7 @@
 
 ## 日常研发的共同入口
 
-消费项目在 Codex 开始一项 Nova 工程任务、跨天后继续任务或升级 Framework 后，执行 [Nova 自动反馈审查检查](Onboarding/NOVA_ISSUES.md#在-codex-任务开始时检查审查状态)。有待审查或停用条目时暂停当前任务，等成员开启反馈或明确选择暂缓。当日暂缓仅适用于当前版本，次日或升级后再次检查。所有 Nova 钩子都已授权并开启时直接继续。普通业务源码和文档任务同样适用。
+消费项目在 Codex 开始一项 Nova 工程任务、跨天后继续任务或升级 Framework 后，执行 [Nova 自动反馈审查检查](Onboarding/NOVA_ISSUES.md#在-codex-任务开始时检查审查状态)。有待审查或停用条目时暂停当前任务，等成员开启反馈或明确选择暂缓。当日暂缓仅适用于当前版本，次日或升级后再次检查。所有 Nova 钩子都已授权并开启时直接继续。普通业务源码和文档任务同样适用。只要求“继续上次升级验收”时，直接进入[只读验收分支](../Agents/Skills/nova-project-upgrade-framework/SKILL.md#继续上次升级验收)，复用当前有效的审查证据；缺项在结果中单列。
 
 打开 Unity 后，[Nova 问题自动反馈](Onboarding/NOVA_ISSUES.md) 会自动发送允许上报的环境和验证信息。在任务中确认框架问题时，按[提交和核对回执](Onboarding/NOVA_ISSUES.md#提交已确认的框架问题)处理。普通业务、排查、验证和绕行过程中发现的问题都走这条入口。
 
@@ -102,7 +102,7 @@ HybridCLR 安装、启用、配置及正式生成同样是所有 Nova 项目必�
 
 “只补埋点表已有说明文字”复用 SDK/Kit Skill 中的 `tracks-source-text` 分支和已有表源事务。Agent 读取项目自有 Workbook 与精确文字写集，核对计划、实际保存、整表与非目标内容，完成 Verify 和清场；无需重复安装或初始化 SDK。新增事件结构、生成汇总或验证厂商接收时进入相应完整任务。
 
-“只导出已有声音、振动或网络表的代码和数据”复用对应接入 Skill 的 `export-code-data` 分支，读取真实源和导出设置，执行既有导出 Action，再核对正式产物与编译。无需为导出提供 AudioClip、业务调用点、真机体感或测试服务账号；完整业务接入仍按原运行与设备要求验收。分支由 Skill 契约定义，任务只引用 ID，不能自行更改最低证据或省略安全约束。
+“只导出声音表”使用[声音任务](../Agents/Skills/nova-project-integrate-sound/SKILL.md)的 `export-code-data` 分支，从现有表生成数据和代码，或仅生成代码，核对产物与编译。“给按钮加点击音效”使用同一任务的完整接入流程，核对音频资源、点击后能否听到声音，以及停止和释放。已有振动表或网络表只需导出代码和数据时，也使用各自任务的 `export-code-data` 分支，按对应契约验收。
 
 项目组只需用自然语言说明目标、已知范围和约束，不必记住或手工执行 Skill 名称。Agent 先从项目根 `.agents/skills/nova-project-*` 发现当前 Framework 自带的全量能力：任务不清楚时先用 `nova-project-router`，任务已明确时可直接进入对应 Operation。常见匹配包括：接手项目→`nova-project-check-readiness`；安装/升级最新普通 UPM 包或卸载 direct dependency→`nova-project-manage-upm-package`；升级 Nova Framework 自身→`nova-project-upgrade-framework`，由包外 UPM 宿主执行并在重载后核验 Skills/MCP 恢复；接入已发布 SDK/Kit→`nova-project-onboard-sdk-kit`；启动失败→`nova-project-diagnose-startup`；PSD/PSB转换、来源同步与AI识别→`nova-project-psd2ugui`；新增/更新业务页面→`nova-project-ui-create-view` / `nova-project-update-ui-view`；接入业务事件、存档或资源化 Content 场景→`nova-project-integrate-event` / `nova-project-integrate-persistence` / `nova-project-integrate-content-scene`；接入已确认协议的业务 HTTP API→`nova-project-integrate-network-api`；加入大厅 BGM、按钮点击音效、其他声音或振动→`nova-project-integrate-sound` / `nova-project-integrate-vibration`；新增业务流程→`nova-project-integrate-procedure`；打包前检查、既有构建失败与真机日志问题→`nova-project-preflight-build` / `nova-project-diagnose-build` / `nova-project-diagnose-device-runtime`；Android EDM4U 解析→`nova-project-resolve-android-dependencies`。刷新 HybridCLR 业务热更 DLL→`nova-project-refresh-hotfix-dlls`；生成 HybridCLR [bridge/AOT/link.xml](../Scripts/Runtime/Modules/Debug/Core/Options/link.xml) 预构建产物→`nova-project-generate-hybridclr-artifacts`。所有已注册 Project Action 默认进入 MCP 显式白名单，但写入、破坏性或外部操作仍必须经过 Plan、一次性确认、资源锁与 Verify。两项 HybridCLR Operation 都不代表 Bundle、最终 Player、CDN 或运行时成功，最终 Player 后的 `CopyAotDlls` 也不属于 Generate All。表、配置、本地化、资源、启动场景、Bundle、Player 分别进入同名领域 Operation；表驱动页面则由 `nova-project-data-driven-ui` 编排。
 

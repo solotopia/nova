@@ -407,3 +407,42 @@ MonoBehaviour:
         \"ManifestHashLocalFilePath\": \"Bundles/{Platform}/{Package}/2026-07-22-908/Default_2026-07-22-908.hash\",\n 
         \"PackageVersionLocalFilePath\": \"Bundles/{Platform}/{Package}/2026-07-22-908/Default.version\",\n 
         \"RemoteDirectory\": \"Nova/{Platform}/{Package}/WhiteListVersions\"\n}"
+  - m_Name: "MainDemo \u672C\u5730 AAB \u4E0E Firebase \u7B26\u53F7 20261130"
+    m_Description: "\u81EA\u52A8\u90E8\u7F72\u6D4B\u8BD5\uFF0C\u5176\u4E2DBundles\u4E3A\u5168\u91CF\u6784\u5EFA\u3002"
+    m_Items:
+    - m_StepId: edm4u.android_resolve
+      m_ParamsJson: 
+    - m_StepId: export.config
+      m_ParamsJson: "{\n  \"Platform\": 1,\n  \"Channel\": 1,\n  \"DevelopMode\":
+        0\n}"
+    - m_StepId: export.network.hostkey.code
+      m_ParamsJson: 
+    - m_StepId: export.network.hostkey.data
+      m_ParamsJson: 
+    - m_StepId: export.network.netcmd.code
+      m_ParamsJson: 
+    - m_StepId: export.network.netcmd.data
+      m_ParamsJson: 
+    - m_StepId: hybridclr.validate_linkxml
+      m_ParamsJson: 
+    - m_StepId: hybridclr.generate_all
+      m_ParamsJson: 
+    - m_StepId: hybridclr.compile_dll_active_build_target
+      m_ParamsJson: 
+    - m_StepId: hybridclr.copy_aot_dll
+      m_ParamsJson: 
+    - m_StepId: hybridclr.copy_game_dll
+      m_ParamsJson: 
+    - m_StepId: bundlebuilder.build
+      m_ParamsJson: "{\n  \"Target\": 13,\n  \"PackageName\": \"Default\",\n  \"BuildVersion\":
+        \"\",\n  \"ClearBuildCache\": false,\n  \"UseAssetDependencyDB\": false,\n 
+        \"BundleEncryptorClassName\": \"YooAsset.Editor.EncryptionNone\",\n  \"ManifestEncryptorClassName\":
+        \"YooAsset.Editor.ManifestEncryptorNone\",\n  \"ManifestDecryptorClassName\":
+        \"YooAsset.Editor.ManifestDecryptorNone\",\n  \"Compression\": 2,\n  \"FileNameStyle\":
+        2,\n  \"BundledCopyOption\": 1,\n  \"BundledCopyParams\": \"\"\n}"
+    - m_StepId: build.package
+      m_ParamsJson: "{\n  \"Target\": 13,\n  \"BuildMode\": 1,\n  \"DevelopmentBuild\":
+        false,\n  \"SplitApplicationBinary\": false,\n  \"BuildAppBundle\": true,\n 
+        \"UseAndroidKeystore\": false,\n  \"AndroidKeystorePath\": \"YOUR_ANDROID_KEYSTORE_PATH\",\n 
+        \"AndroidKeystorePass\": \"\",\n  \"AndroidKeyalias\": \"\",\n 
+        \"AndroidKeyaliasPass\": \"\",\n  \"OutputFolderPath\": \"Build/Android/MainDemo-Firebase-20261130\"\n}"

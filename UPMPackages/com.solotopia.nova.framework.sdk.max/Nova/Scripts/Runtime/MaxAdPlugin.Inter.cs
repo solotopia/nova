@@ -63,17 +63,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             Log.Debug(LogTag.Max, $"Interstitial 加载成功回调：format={AdFormat.Interstitial}，placement={adUnitId}，network={info?.NetworkName}，revenueUSD={FormatRevenue((decimal)GetMaxRevenue(info))}，precision={info?.RevenuePrecision}。");
             if (!AcceptMaxCallback(AdFormat.Interstitial, adUnitId, nameof(OnInterLoaded))) return;
-            var snapshot = new MaxAdInfoSnapshot(info);
-            var result = new AdLoadResult
-            {
-                Success = true,
-                Format = AdFormat.Interstitial,
-                PlacementId = adUnitId,
-                Network = snapshot.NetworkName,
-                Revenue = snapshot.Revenue,
-                Currency = "USD",
-                CustomProps = BuildMaxLoadProps(snapshot),
-            };
+            var result = BuildMaxLoadResult(AdFormat.Interstitial, adUnitId, info);
             PostAdCallbackToMainThread(() => RaiseAdLoaded(result));
         }
 
@@ -238,17 +228,17 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         }
 
         /// <summary>
-        /// 复制插屏过期替换缓存的收益；只由基类安全采纳，不结束主动加载或展示。
+        /// 复制过期后新插屏的网络、报价和加载属性，由基类核对可播放状态后替换缓存。
         /// </summary>
         /// <param name="adUnitId">过期替换的真实 ID。</param>
         /// <param name="expiredInfo">已过期广告信息，不用于新缓存收益。</param>
-        /// <param name="newInfo">替换广告信息，收益从此响应复制。</param>
+        /// <param name="newInfo">替换广告的原厂响应。</param>
         private void OnInterExpiredAdReloaded(string adUnitId, MaxSdkBase.AdInfo expiredInfo, MaxSdkBase.AdInfo newInfo)
         {
             Log.Debug(LogTag.Max, $"Interstitial 过期广告重载回调：format={AdFormat.Interstitial}，placement={adUnitId}，expiredNetwork={expiredInfo?.NetworkName}，expiredRevenueUSD={FormatRevenue((decimal)GetMaxRevenue(expiredInfo))}，expiredPrecision={expiredInfo?.RevenuePrecision}，network={newInfo?.NetworkName}，revenueUSD={FormatRevenue((decimal)GetMaxRevenue(newInfo))}，precision={newInfo?.RevenuePrecision}。");
             if (!AcceptMaxCallback(AdFormat.Interstitial, adUnitId, nameof(OnInterExpiredAdReloaded))) return;
-            double revenue = GetMaxRevenue(newInfo);
-            PostAdCallbackToMainThread(() => RaiseAdCacheReplaced(AdFormat.Interstitial, adUnitId, revenue));
+            var replacement = BuildMaxLoadResult(AdFormat.Interstitial, adUnitId, newInfo);
+            PostAdCallbackToMainThread(() => RaiseAdCacheReplaced(replacement));
         }
 #endif
     }

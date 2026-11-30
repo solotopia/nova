@@ -18,13 +18,13 @@ using UnityEditor.Build.Reporting;
 namespace NovaFramework.Editor
 {
     /// <summary>
-    /// Native 模块构建处理器：声明 Android 通知权限，并链接 iOS 原生能力所需系统 Framework。
+    /// 声明 Android 通知与已启用的设备查询能力，并链接 iOS 原生能力所需系统 Framework。
     /// 不注入 Push capability、aps-environment 或 APNs 后台模式。
     /// </summary>
     public sealed class NativeBuildProcessor : NovaSDKBuildProcessor
     {
         /// <summary>
-        /// Android 构建前向受控主 Manifest 声明 POST_NOTIFICATIONS。
+        /// Android 构建前为通知、显式 APK 安装和业务启用的查询能力生成声明。
         /// </summary>
         /// <param name="report">构建报告。</param>
         /// <param name="context">Nova 构建上下文。</param>
@@ -41,14 +41,18 @@ namespace NovaFramework.Editor
             EditorBuildSettingsScene[] scenes = EditorBuildSettings.scenes;
             INativeBuildPreviewObserver observer = NativeBuildPreviewObservers.Current();
             observer?.QueryStarted(this, report, context, scenes);
+            var queries = new NativeQueryBuildSettings(BuildTarget.Android);
             bool installerEnabled;
-            try { installerEnabled = HasEnabledAppInstaller(scenes); }
+            try { installerEnabled = HasEnabledAppInstaller(scenes, queries); }
             catch (Exception error)
             {
                 if (observer != null) ExceptionDispatchInfo.Capture(NativeBuildPreviewObservers.RecordFailure(observer, "query", -1, error)).Throw();
                 throw;
             }
             observer?.QueryCompleted(installerEnabled);
+            // 只有旧观察合同在安装权限命中时提前结束。其余配置仍须取齐。
+            if (observer != null && installerEnabled) ScanEnabledConfigs(scenes, queries, null);
+            queries.ApplyAndroid(context);
             if (installerEnabled)
             {
                 context.AddManifestRules(new ManifestRuleSet
@@ -59,10 +63,18 @@ namespace NovaFramework.Editor
 
         /// <summary>只读检查实际启用的 Build Scene；仅运行拓扑中开启的 Native 配置才要求安装来源权限。</summary>
         /// <param name="scenes">当前正式构建场景列表；禁用场景不生效。</param>
+        /// <param name="queries">本次可选的设备查询声明集合。</param>
         /// <returns>是否有激活且启用的 NativeComponent 开启显式 APK 安装总门。</returns>
-        internal static bool HasEnabledAppInstaller(EditorBuildSettingsScene[] scenes)
+        internal static bool HasEnabledAppInstaller(EditorBuildSettingsScene[] scenes, NativeQueryBuildSettings queries = null)
         {
-            INativeBuildPreviewObserver observer = NativeBuildPreviewObservers.Current();
+            return ScanEnabledConfigs(scenes, queries, NativeBuildPreviewObservers.Current());
+        }
+
+        /// <summary>一次遍历所有启用场景的活动 Native 组件；保留原安装权限观察器的短路与关闭顺序。</summary>
+        private static bool ScanEnabledConfigs(EditorBuildSettingsScene[] scenes, NativeQueryBuildSettings queries,
+            INativeBuildPreviewObserver observer)
+        {
+            bool anyInstaller = false;
             EditorBuildSettingsScene[] entries = scenes ?? Array.Empty<EditorBuildSettingsScene>();
             for (int entryIndex = 0; entryIndex < entries.Length; entryIndex++)
             {
@@ -85,8 +97,15 @@ namespace NovaFramework.Editor
                         {
                             if (observer == null)
                             {
-                                if (component.enabled && component.gameObject.activeInHierarchy &&
-                                    component.NativeManagerConfig?.EnableAndroidAppInstall == true) return true;
+                                if (!component.enabled || !component.gameObject.activeInHierarchy) continue;
+                                NativeManagerConfig settings = component.NativeManagerConfig;
+                                if (settings == null) continue;
+                                queries?.Include(settings, entry.path);
+                                if (settings.EnableAndroidAppInstall)
+                                {
+                                    if (queries == null) return true;
+                                    anyInstaller = true;
+                                }
                                 continue;
                             }
                             bool enabled = component.enabled;
@@ -95,6 +114,7 @@ namespace NovaFramework.Editor
                             bool configEvaluated = activeEvaluated && active;
                             var config = configEvaluated ? component.NativeManagerConfig : null;
                             bool configNonNull = configEvaluated && config != null;
+                            if (configNonNull) queries?.Include(config, entry.path);
                             bool installEvaluated = configNonNull;
                             bool installEnabled = installEvaluated && config.EnableAndroidAppInstall;
                             observer.CandidateRead(entryIndex, component, enabled, activeEvaluated, active,
@@ -110,7 +130,7 @@ namespace NovaFramework.Editor
                     else CloseObservedPreview(observer, entryIndex, scene, scanFailure);
                 }
             }
-            return false;
+            return anyInstaller;
         }
 
         /// <summary>先完成原关闭，再传播观察异常；Opened和BeforeClose失败均不能跳过原finally。</summary>
@@ -147,6 +167,20 @@ namespace NovaFramework.Editor
         }
 
 #if UNITY_IOS
+        /// <summary>在其他 SDK 写入本轮 plist 前撤回 Nova 上次单独追加的查询声明。</summary>
+        public override void OnPreprocessBuildOniOS(BuildReport report, NovaBuildContext context)
+        {
+            NativeQueryBuildSettings.RemovePreviousIOSSchemes(report.summary.outputPath);
+        }
+
+        /// <summary>常规 plist 保存后合并本轮 scheme，并校验最终数量。</summary>
+        public override void OnAfterNovaPostprocessBuildOniOS(BuildReport report, NovaBuildContext context)
+        {
+            var queries = new NativeQueryBuildSettings(BuildTarget.iOS);
+            ScanEnabledConfigs(EditorBuildSettings.scenes, queries, null);
+            queries.ApplyIOS(report.summary.outputPath);
+        }
+
         /// <summary>
         /// iOS 构建后将原生桥接依赖链接到 UnityFramework，并设置 Swift 源文件的语言版本。
         /// </summary>

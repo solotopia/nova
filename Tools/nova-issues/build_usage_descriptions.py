@@ -57,7 +57,7 @@ def build_descriptions(framework_root):
             raise ValueError(f"{skill['id']} 缺少 Skill 用途。")
         title = match[2].strip()
         purpose_summary = purpose[1].strip().removeprefix("Use when ").split("。", 1)[0]
-        descriptions[skill["id"]] = f"查阅「{title}」。{purpose_summary}。"
+        descriptions[skill["id"]] = f"调用「{title}」。{purpose_summary}。"
     return descriptions
 
 

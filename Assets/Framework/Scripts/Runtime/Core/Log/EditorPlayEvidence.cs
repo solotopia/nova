@@ -26,11 +26,10 @@ namespace NovaFramework.Runtime
         Vibrate
     }
 
-    /// <summary>只在 Editor Play 中归集实际使用，供编辑器定期取走计数。</summary>
+    /// <summary>只在 Editor Play 中向编辑器通知真实的框架运行结果。</summary>
     internal static class EditorPlayEvidence
     {
-        private static readonly (long Count, long ObservedAt)[] s_Calls =
-            new (long Count, long ObservedAt)[Enum.GetValues(typeof(EditorPlayModule)).Length];
+        internal static event Action<EditorPlayModule> ModuleUsed;
         private static bool s_TablesReady;
         internal static event Action<string, PlatformType, ChannelType, DevelopMode?> ConfigLoadFinished;
         internal static event Action TablesReady;
@@ -41,40 +40,15 @@ namespace NovaFramework.Runtime
             s_TablesReady = false;
         }
 
-        /// <summary>每次成功使用计一次，调用路径只更新内存中的计数和时间。</summary>
+        /// <summary>成功调用时同步通知 Editor，使发生时间取自当前调用。</summary>
         internal static void Use(EditorPlayModule module)
         {
             try
             {
-                if (!Application.isPlaying)
-                    return;
-                AddCalls(module, 1, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                if (Application.isPlaying)
+                    ModuleUsed?.Invoke(module);
             }
             catch (Exception) { /* 观察不参与运行结果。 */ }
-        }
-
-        /// <summary>原子取出本批次数和最后一次调用时间。后续调用归入下一批。</summary>
-        internal static (long Count, long ObservedAt) TakeCalls(EditorPlayModule module)
-        {
-            lock (s_Calls)
-            {
-                int index = (int)module;
-                var batch = s_Calls[index];
-                long count = Math.Min(batch.Count, int.MaxValue);
-                s_Calls[index] = batch.Count == count ? default : (batch.Count - count, batch.ObservedAt);
-                return (count, batch.ObservedAt);
-            }
-        }
-
-        /// <summary>累加调用或放回入队失败的批次，保留最新发生时间。</summary>
-        internal static void AddCalls(EditorPlayModule module, long count, long observedAt)
-        {
-            lock (s_Calls)
-            {
-                ref var pending = ref s_Calls[(int)module];
-                pending.Count += count;
-                pending.ObservedAt = Math.Max(pending.ObservedAt, observedAt);
-            }
         }
 
         /// <summary>已注册真实表数据，独立于业务取表次数。</summary>

@@ -85,10 +85,19 @@ namespace NovaFramework.Editor
             string confirmationToken,
             CancellationToken cancellationToken)
         {
+            return await ExecuteWithDriverTokenAsync(actionId, planId, confirmationToken, null, cancellationToken);
+        }
+
+        /// <summary>由支持驱动归属的网关传入本次调用的本地统计凭据，业务授权仍由原计划确认逻辑处理。</summary>
+        public async Task<NovaProjectActionResult> ExecuteWithDriverTokenAsync(
+            string actionId, string planId, string confirmationToken, string driverToken,
+            CancellationToken cancellationToken)
+        {
             AgentActionResult result = await EditorUtil.AgentActions.ExecuteAsync(
                 actionId,
                 planId,
                 confirmationToken,
+                driverToken,
                 cancellationToken);
             return Map(result);
         }

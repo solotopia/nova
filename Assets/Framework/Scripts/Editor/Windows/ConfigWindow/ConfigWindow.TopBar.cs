@@ -374,6 +374,7 @@ namespace NovaFramework.Editor
             ConfigRuntimeSO result;
             try
             {
+                using var origin = EditorUtil.NovaIssues.UsageOrigin.Editor.Enter();
                 result = EditorUtil.Config.Exporter.Export(
                     m_Master,
                     m_EditingPlatform,

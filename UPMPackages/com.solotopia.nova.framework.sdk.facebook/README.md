@@ -1,6 +1,6 @@
 # Nova Framework - SDK - Facebook
 
-> 当前版本：`0.2.1`
+> 当前版本：`0.2.2`
 
 Package name: `com.solotopia.nova.framework.sdk.facebook`
 
@@ -37,6 +37,8 @@ The official examples were intentionally excluded because they are not part of t
 - Link sharing is handled through the Facebook SDK share dialog wrapper.
 - Nova delivers business user login through `ISDKLoginReceiver.OnSDKLogin`; the plugin syncs `UserId` to `FB.Mobile.UserID` without subscribing to `SDKEventData.UserLogin` itself.
 - Acquisition events are sent through `FB.LogAppEvent`; this package does not expose `SetUserProperty` for Facebook.
+
+广告展示收入可通过 `FacebookPlugin.TrackEvent(eventName, valueToSum, parameters)` 传入，使用示例及初始化要求见 [Acquisition Tracking](Nova/Doc/FacebookPlugin.md#acquisition-tracking)。
 
 ## 登录、头像昵称与日志排查
 

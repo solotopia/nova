@@ -46,7 +46,7 @@ MonoBehaviour:
   - NovaFramework.SDK.TGAPlugin.Runtime
   - NovaFramework.SDK.StarlusDataMaster.ABTest.Runtime
   - NovaFramework.SDK.AIHelp.Runtime
-  outputLinkFile: HybridCLRGenerate/link.xml
+  outputLinkFile: Samples/MainDemo/Editor/link.xml
   outputAOTGenericReferenceFile: HybridCLRGenerate/AOTGenericReferences.cs
   maxGenericReferenceIteration: 10
   maxMethodBridgeGenericIteration: 10

@@ -25,7 +25,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         private const string c_CorrelationOrphan = "orphan";
 
         /// <summary>
-        /// 在调用 MAX 全屏展示接口前建立本地曝光上下文。
+        /// 在调用 MAX 全屏展示接口前替换此格式、此广告位的本地曝光上下文。
         /// 本地 ID 只用于关联同一运行进程中的展示、关闭与收益回调，不冒充厂商原生曝光 ID。
         /// </summary>
         /// <param name="format">全屏广告格式。</param>
@@ -35,10 +35,8 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             lock (m_FullscreenImpressionLock)
             {
-                var context = new FullscreenImpressionContext(
-                    Guid.NewGuid().ToString("N"),
-                    placementId);
-                m_FullscreenImpressions[format] = context;
+                var context = new FullscreenImpressionContext();
+                m_FullscreenImpressions[(format, placementId)] = context;
                 return new Dictionary<string, object>
                 {
                     { c_ImpressionIdProperty, context.ImpressionId },
@@ -57,7 +55,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             lock (m_FullscreenImpressionLock)
             {
-                FullscreenImpressionContext context = GetOrCreateFullscreenImpression(format, placementId);
+                FullscreenImpressionContext context = GetOrCreateFullscreenImpression(format, placementId, out _);
                 context.Displayed = true;
                 return new Dictionary<string, object>
                 {
@@ -76,7 +74,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             lock (m_FullscreenImpressionLock)
             {
-                if (!TryGetFullscreenImpression(format, placementId, out FullscreenImpressionContext context))
+                if (!m_FullscreenImpressions.TryGetValue((format, placementId), out FullscreenImpressionContext context))
                     return null;
 
                 return new Dictionary<string, object>
@@ -98,11 +96,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             lock (m_FullscreenImpressionLock)
             {
                 if (IsDisposed) return null;
-                bool existed = TryGetFullscreenImpression(format, placementId, out FullscreenImpressionContext context);
-                if (!existed)
-                {
-                    context = GetOrCreateFullscreenImpression(format, placementId);
-                }
+                FullscreenImpressionContext context = GetOrCreateFullscreenImpression(format, placementId, out bool existed);
 
                 context.RevenueCallbackCount++;
                 string status = !existed
@@ -130,7 +124,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             lock (m_FullscreenImpressionLock)
             {
-                if (!TryGetFullscreenImpression(format, placementId, out FullscreenImpressionContext context))
+                if (!m_FullscreenImpressions.TryGetValue((format, placementId), out FullscreenImpressionContext context))
                     return null;
 
                 var props = new Dictionary<string, object>
@@ -139,23 +133,10 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 };
                 if (!context.Displayed)
                 {
-                    m_FullscreenImpressions.Remove(format);
+                    m_FullscreenImpressions.Remove((format, placementId));
                 }
                 return props;
             }
-        }
-
-        /// <summary>
-        /// 获取同格式、同广告位的当前曝光上下文。
-        /// </summary>
-        /// <param name="format">全屏广告格式。</param>
-        /// <param name="placementId">广告位 ID。</param>
-        /// <param name="context">匹配到的曝光上下文。</param>
-        /// <returns>存在匹配上下文时返回 true。</returns>
-        private bool TryGetFullscreenImpression(AdFormat format, string placementId, out FullscreenImpressionContext context)
-        {
-            return m_FullscreenImpressions.TryGetValue(format, out context) &&
-                   string.Equals(context.PlacementId, placementId, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -164,16 +145,16 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         /// </summary>
         /// <param name="format">全屏广告格式。</param>
         /// <param name="placementId">广告位 ID。</param>
+        /// <param name="existed">此前已登记此格式和广告位的曝光时为 true。</param>
         /// <returns>匹配或新建的曝光上下文。</returns>
-        private FullscreenImpressionContext GetOrCreateFullscreenImpression(AdFormat format, string placementId)
+        private FullscreenImpressionContext GetOrCreateFullscreenImpression(AdFormat format, string placementId, out bool existed)
         {
-            if (TryGetFullscreenImpression(format, placementId, out FullscreenImpressionContext context))
+            existed = m_FullscreenImpressions.TryGetValue((format, placementId), out FullscreenImpressionContext context);
+            if (!existed)
             {
-                return context;
+                context = new FullscreenImpressionContext();
+                m_FullscreenImpressions[(format, placementId)] = context;
             }
-
-            context = new FullscreenImpressionContext(Guid.NewGuid().ToString("N"), placementId);
-            m_FullscreenImpressions[format] = context;
             return context;
         }
 
@@ -182,19 +163,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         /// </summary>
         private sealed class FullscreenImpressionContext
         {
-            /// <summary>
-            /// 创建曝光关联状态。
-            /// </summary>
-            /// <param name="impressionId">本地生成的曝光关联 ID。</param>
-            /// <param name="placementId">广告位 ID。</param>
-            internal FullscreenImpressionContext(string impressionId, string placementId)
-            {
-                ImpressionId = impressionId;
-                PlacementId = placementId;
-            }
-
-            internal string ImpressionId { get; }
-            internal string PlacementId { get; }
+            internal string ImpressionId { get; } = Guid.NewGuid().ToString("N");
             internal bool Displayed { get; set; }
             internal int RevenueCallbackCount { get; set; }
         }

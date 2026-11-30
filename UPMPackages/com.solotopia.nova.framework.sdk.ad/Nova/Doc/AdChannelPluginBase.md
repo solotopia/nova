@@ -40,7 +40,7 @@ classDiagram
     AdChannelPluginBase <|-- MaxAdPlugin
 ~~~
 
-`IAdInternalPlugin` 继承 `IBannerControl`，不继承 `ISDKPlugin`。渠道实例由广告聚合插件 `AdPlugin` 创建和管理，不作为独立 SDK 插件走 SDKManager 的初始化链。基类提供 Banner 的空 virtual 实现，支持 Banner 的渠道按需重写。
+`IAdInternalPlugin` 继承 `IBannerControl`。广告聚合插件 `AdPlugin` 负责创建和管理渠道，并选择本次显示哪一个 Banner。MAX 和 AdMob 共用本基类的显隐、刷新恢复和销毁流程，分别对接各自 SDK 的视图与事件。
 
 ---
 
@@ -52,6 +52,7 @@ classDiagram
 |---|---|---|
 | `m_AdGroups` | `Dictionary<AdFormat, List<AdGroup>>` | 按格式保存广告组，注册顺序用于同收益候选排序 |
 | `m_AdUnits` | `Dictionary<AdFormat, List<AdUnit>>` | 按格式保存所有真实广告位槽位 |
+| `m_AdUnitsById` | `ConcurrentDictionary<string, AdUnit>` | 按真实广告位查找同一槽位，使后台 Banner 通知可在入队前记住原轮次 |
 | `m_PendingBatches` | `List<RequestBatch>` | 尚未完成的业务请求，各批次独立观察组轮次 |
 | `m_AdConfigFailures` | `Dictionary<AdFormat, string>` | 格式配置错误；该格式不再进入 Load / Ready / Show 调度 |
 | `m_ActiveAdShow` | `ActiveAdShow` | 本渠道三种全屏格式共用的展示占用 |
@@ -88,7 +89,7 @@ ApplyGlobalConfig 在主线程执行；空配置或已释放渠道会忽略，�
 | `AdGroup` | `RetryIntervalIndex`、`RetryCancellation` | 下一次整组失败所用的间隔下标，以及本组当前等待任务 |
 | `AdGroup` | `LastFailure`、`Reason`、`RequestCustomProps` | 当前轮最近失败、启动原因和属性快照 |
 | `AdUnit` | `PlacementId`、`Format`、`Group`、`State` | 唯一真实广告位及所属组、格式和槽位状态 |
-| `AdUnit` | `Revenue` | `double` 类型的预期收益，用于 Ready 候选比较；消费或失效后清零 |
+| `AdUnit` | `Revenue`、`CachedLoadResult` | 当前创意的单次展示美元报价及完整加载快照。消费或失效时一同清除 |
 | `AdUnit` | `LoadTerminalReceived`、`LastErrorMessage` | 当前加载终态是否已收到，以及最近失败说明 |
 | `AdUnit` | `LastReason`、`RequestCustomProps`、`ShowCustomProps` | 单次请求与展示打点使用的属性 |
 | `AdUnit` | `RewardGranted` | 收益到达标记；不用于推导业务 `AdResult.RewardGranted` |
@@ -117,11 +118,13 @@ public UniTask DisposeAsync(CancellationToken ct);
 protected abstract UniTask InitChannelSDKAsync(IAdChannelConfig config, CancellationToken ct);
 protected virtual UniTask DisposeChannelSDKAsync(CancellationToken ct);
 protected virtual bool IsChannelInitialized { get; }
+protected internal virtual bool TryOpenDebugger(Action<string> onError);
 protected bool IsDisposed { get; }
 protected CancellationToken ChannelLifetimeToken { get; }
 ~~~
 
 - `Name` 写入 `nova_ad_channel`，也用于渠道日志和 Banner 存储键；`Channel` 返回实际渠道枚举。
+- 支持原厂调试器的渠道可重写 `TryOpenDebugger`。聚合收到该渠道成功的初始化结果后才会派发。已向原厂发出打开请求时返回 `true`，基类默认返回 `false`。原厂异步错误应在 Unity 主线程传给可选的 `onError`。
 - 聚合层在构造成功后先登记释放所有权，再应用全局配置、桥接七类事件、登记业务渠道，最后启动一次渠道初始化。
 - InitializeAsync 在 Unity 主线程缓存存储接口与打点插件，将调用方令牌和渠道生命周期链接后传给 InitChannelSDKAsync。该局部链接在方法退出时释放，不把成功初始化后的原调用方令牌长期绑定到渠道；聚合准备流程在返回后还会检查初始化取消。
 - 派生类负责注册槽位、原厂事件和 SDK 初始化。初始化成功应根据真实原厂结果开放 `IsChannelInitialized`，并调用 `RaiseInitResult`；该通知本身不会替派生类设置成功门，也不会自动预载。
@@ -203,9 +206,9 @@ protected virtual UniTask WaitForGroupRetryAsync(float seconds, CancellationToke
 ~~~
 
 - `RequestAsync` 启动空闲组、观察正在加载的组轮次。首个被观察组成功即返回；全部被观察轮失败时返回最后一次实际失败，后台组重试继续。
-- `GetBannerControlPlacementId()` 默认返回 null，兼容旧派生渠道的任意 Ready 项选择；固定控制某个 Banner ID 的渠道应重写，`IsReady(Banner)` 和 `GetMaxRevenue(Banner)` 只查询该 ID。MAX / AdMob 均限定为配置首 ID；其他 ID 加载成功不代表控制目标就绪。未配置时返回空字符串以排除全部候选。
-- `public virtual bool TryShowBanner()` 默认调用旧 `ShowBanner()` 并在正常返回后返回 true，兼容已有派生类。能校验原厂对象的渠道应重写该方法，不能显示或调用异常时记录 Warning 并返回 false；MAX / AdMob 的旧 void 入口也复用该逻辑。true 不是曝光凭证。
-- 若已有真实 Ready 缓存，仍先启动其他空闲组，再返回首个按注册顺序找到的缓存结果。缓存返回不是最高收益选择；最高收益由展示候选和 `GetMaxRevenue` 选择。
+- `GetBannerControlPlacementId()` 默认读取 `ManagedBannerPlacementId`。MAX 和 AdMob 返回各自配置的首个 Banner ID，未配置时返回空字符串。`IsReady(Banner)` 和 `GetMaxRevenue(Banner)` 只查询该 ID。旧渠道仍可重写查询方法，默认的 null 允许查询任意就绪项。
+- MAX 和 AdMob 共用基类的 `TryShowBanner()`。基类检查当前视图并调用渠道的显示方法，视图失效或调用抛错时返回 `false`。沿用旧接口的渠道若保留 `ManagedBannerPlacementId` 的默认值 `null`，基类仍调用其 `ShowBanner()`，正常返回即记为 `true`。实际曝光由广告平台记录。
+- 已有可播缓存时，先启动其他空闲组，再按注册顺序返回首个缓存的副本。结果保留当次广告的网络、币种、报价和附加属性字典。展示候选及 `GetMaxRevenue` 按当前加载报价选择。
 - `IsReady`、默认 `GetMaxRevenue` 和 `ShowAsync` 候选都同时检查本地 Ready 与 `OnIsReady`。查询发现失效缓存会重置该组；单纯查询不会发 Load。
 - `GetMaxRevenue` 无候选时返回 0，保持 virtual 签名，允许外部渠道重写。
 - `ShowAsync` 选择收益最高的真实 Ready 槽位；收益相同保留注册顺序。三种全屏格式在本渠道互斥，聚合层还检查跨渠道占用。
@@ -240,7 +243,7 @@ public virtual bool HasUserConsent();
 public virtual UniTask WaitForPrivacyFlowAsync(CancellationToken ct = default);
 ~~~
 
-默认 SetUserId 为空实现，国家码为空字符串，授权查询为 false，隐私等待立即完成；基类默认隐私方法没有取消检查，也不包装派生类的 override。MAX / AdMob 在各自实现中处理等待取消与释放结算。授权查询必须结合 IsUserConsentSet 区分明确拒绝与尚未设置；隐私任务完成也不表示初始化成功，启动门禁应按需检查实际可用性，不能无限轮询是否已有决定。
+基类默认的 `SetUserId` 为空实现，国家码为空字符串，授权查询返回 false，隐私等待立即完成。独立 AdMob 沿用这些默认值。MAX 自行处理隐私等待的取消与释放。业务应结合 `IsUserConsentSet` 判断是否已取得明确决定，并通过对应格式的 Ready 查询判断广告可用性。
 
 聚合层通过 `ISDKLoginReceiver` 接收 SDKManager 当前账号，并逐渠道调用 `SetUserId`；单渠道异常被隔离。渠道不自行订阅旧 UserLogin 事件，原厂是否要求初始化后才能设置身份由渠道适配负责。
 
@@ -248,6 +251,7 @@ public virtual UniTask WaitForPrivacyFlowAsync(CancellationToken ct = default);
 
 ~~~csharp
 public virtual void ShowBanner();
+public virtual bool TryShowBanner();
 public virtual void HideBanner();
 public virtual void DestroyBanner();
 public virtual void UpdateBannerPosition(BannerPosition position);
@@ -261,7 +265,18 @@ public virtual void SetBannerBackgroundColor(Color color);
 protected void MarkBannerHidden(string placementId);
 ~~~
 
-Banner 预加载后通过这些专属 API 控制，不走全屏 `ShowAsync`。基类默认空实现，自适应高度默认 -1。渠道隐藏或销毁 Banner 后调用 `MarkBannerHidden`，仅重置对应槽位与单 ID 组，不自动续杯。
+首次加载后是否自动显示、显示哪个渠道，都由聚合决定。基类记录实际传给该渠道的显隐操作。原厂加载或刷新成功时，基类先通知业务，再按当前视图记录的状态显示或隐藏。若业务已在通知中显示、隐藏或销毁视图，基类跳过这次恢复。[请求期间的显隐规则](AdPlugin.md#一次请求并显示-banner)
+
+MAX 和 AdMob 通过以下入口接入基类。旧渠道可继续重写公开的 `ShowBanner()` 等方法。
+
+| 渠道实现 | 职责 |
+|---|---|
+| `ManagedBannerPlacementId` | 返回基类要控制的广告位。MAX 和 AdMob 均为首个 Banner ID |
+| `GetBannerView(placementId)` | 返回当前视图或其唯一身份。每次重建使用新对象 |
+| `SetBannerViewVisible(placementId, view, visible, afterLoad)` | 对指定视图执行 SDK 的显隐操作。`afterLoad` 表示加载或刷新后恢复状态 |
+| `DestroyBannerView(placementId)` | 使视图身份失效并释放 SDK 对象。基类随后调用 `MarkBannerHidden`，结束旧请求并允许同帧重建 |
+
+MAX 的静态加载事件随渠道订阅。AdMob 的加载事件随 Google 的 `BannerView` 绑定和解除。两种适配器都在回调进入 Nova 主线程队列时保留视图身份，执行时核对身份后才接受加载结果。
 
 ### 回调与状态入口
 
@@ -282,15 +297,16 @@ protected void RaiseAdClosed(AdResult result, bool rewarded = false);
 protected void RaiseAdClosed(AdResult result, bool rewarded, Dictionary<string, object> extraProps);
 
 protected void RaiseAdCacheReplaced(AdFormat format, string placementId, double revenue);
+protected void RaiseAdCacheReplaced(AdLoadResult replacement);
 ~~~
 
 结果类 Raise* 复制结果及属性字典结构，RaiseInitResult 使用 bool，然后在主线程更新状态和通知业务；字典值中的业务对象不承诺深复制。直接在 SDK 回调中调用 `Raise*` 即可；原厂可复用的 `AdInfo / ErrorInfo` 必须由渠道先复制所需字段，不能延后读取原厂对象。
 
 `PostAdCallbackToMainThread` 用于还需操作渠道字段、原厂 API 或完成源的回调。已在正式 FIFO drain 内的嵌套 `Raise*` 会同步推进，便于渠道先结束状态再完成自己的展示等待。传入空 action 会抛异常。
 
-`RaiseRevenueImmediately` 先在原 SDK 回调线程执行 `immediateAction`，再让 `RaiseRevenue` 排入主线程写槽位收益和派发业务事件。即时操作异常有日志并继续收益通知；即时操作不应访问 Unity 状态或存储接口。`RaiseRevenue` 不上传原厂特有的 `ad_ilrd / ad_impression`，也不自动发送收益协议。派生渠道在自身收益派发处调用 `StartRevenueReport`；传入单笔或已累计金额，本入口不做第二次累计或存档，后台线程调用会先冻结载荷并转主线程。
+`RaiseRevenueImmediately` 在原 SDK 回调线程执行 `immediateAction`，然后由 `RaiseRevenue` 在主线程逐笔通知业务。当前就绪广告的报价来自它自己的加载或过期替换。即时操作异常会记录日志，业务仍可收到收益通知。需要访问 Unity 状态或存储的操作应安排在主线程。派生渠道在自己的收益派发入口调用 `StartRevenueReport`，传入单笔或已累计金额。后台线程调用会先复制载荷并转主线程。
 
-`RaiseAdCacheReplaced` 用于原厂自主过期重载，具体采纳边界见 §9。
+原厂过期重载时，`RaiseAdCacheReplaced(AdLoadResult)` 可传入新创意的网络、USD 报价、币种和附加属性。已有的三参数重载继续接受广告格式、广告位和美元报价，网络与附加属性留空。具体采纳边界见下文的「原厂过期重载与被动刷新」。
 
 ### 打点辅助方法
 
@@ -364,7 +380,7 @@ Ready
             → 全屏格式 AutoRefill 检查全部组
 ~~~
 
-槽位随组当前项进入 Loading / Ready / Showing；组等待重试时，失败槽位回 Idle。Banner 为单 ID 组，专属视图控制不占用全屏展示；原厂刷新成功可更新缓存，隐藏只重置自身组。
+槽位随组当前项进入 Loading / Ready / Showing。组等待重试时，失败槽位回 Idle。每个 Banner 组对应一个广告位，独立于全屏展示。原厂刷新成功可更新缓存。隐藏保留当前加载或缓存，销毁则结束该视图所在组的当前轮次。
 
 ---
 
@@ -376,7 +392,7 @@ Ready
 4. 派生渠道校验并注册真实广告位，完成原厂初始化，以实际成功结果驱动 `IsChannelInitialized`，调用 `RaiseInitResult`。
 5. 聚合层转发初始化结果及国家码；业务随后主动请求广告，基类没有初始化自动预载。
 
-状态查询、请求、展示、配置和注册入口由 Unity 主线程调用，这些基类入口在后台线程会明确抛错；DisposeAsync 自行切回主线程。Banner 与身份 / 国家码 / 隐私方法为可重写入口，默认空实现不执行线程检查，派生类仍须遵守主线程调用约定。SDK 回调通过 `Raise*` 或 `PostAdCallbackToMainThread` 串行进入主线程 FIFO，原厂 Load / Ready / Show、组与槽位、业务批次、完成源以及通用打点均在该流程推进。
+状态查询、请求、展示、配置和注册入口由 Unity 主线程调用，这些基类入口在后台线程会明确抛错。DisposeAsync 自行切回主线程。派生渠道的 Banner 控制和身份 / 国家码 / 隐私方法也应从主线程调用。SDK 回调通过 `Raise*` 或 `PostAdCallbackToMainThread` 串行进入主线程 FIFO，原厂 Load / Ready / Show、组与槽位、业务批次、完成源以及通用打点均在该流程推进。
 
 队列先切主线程并让出一次 PlayerLoop 再执行，避免在原厂同步 Load 回调栈中递归切换广告位。单个队列动作异常有日志，后续动作继续；通用打点单目标异常隔离，不阻断其他打点目标。
 
@@ -386,7 +402,7 @@ Ready
 
 ### 广告收益上报
 
-渠道在自身收益派发入口显式调用受保护方法 `StartRevenueReport(AdEvent)`，不需要拼接协议或访问 Network Manager。MAX 在 `TrackMaxAdIlrd` 已向至少一个打点目标尝试派发后调用，Banner 传入同一批累计金额；AdMob 在 `Paid` 的显式收益入口调用。`RaiseRevenue` / `RaiseRevenueImmediately` 只更新收益状态和逐次业务通知，不再自动触发协议。基类将后台线程载荷冻结并转到 Unity 主线程，生成一次 `report_id`，由 `Services/AdRevenueReportNetService` 构造 `iaa` 请求并调用 `NetService.SendAsync`。自定义派生渠道须在自身收益派发处接入 `StartRevenueReport`，只调用原始通知入口不会发送协议。
+渠道在收益派发时调用受保护方法 `StartRevenueReport(AdEvent)`。MAX 在 `TrackMaxAdIlrd` 已向至少一个目标尝试派发后调用，Banner 传入同一批累计金额。AdMob 从 Google `OnAdPaid` 取得有效 USD 收益，由 `TrackAdMobRevenue` 按格式派发。`RaiseRevenue` / `RaiseRevenueImmediately` 更新收益到达标记并逐笔通知业务。基类复制后台线程传入的载荷并转到 Unity 主线程，为每次协议上报生成 `report_id`，交给收益服务构造 `iaa` 请求并发送。自定义渠道要发送协议，须在自己的收益入口调用 `StartRevenueReport`。[收益服务源码](../Scripts/Runtime/Services/AdRevenueReportNetService.cs)
 
 请求字段固定映射为：`AdFormat.ToString()` 写入 `ad_type`，`AdChannelType.ToString()` 写入 `ad_channel`，`PlacementId` 映射到 `ad_id`，`Revenue` 映射到 `price_usd`。仅接受 USD、非负有限金额和非空广告位；所有已定义的渠道和广告格式都按枚举字符串上报。`duplicate=true` 是幂等成功确认，不视为失败；Network 层 `NetResponse.ErrorCode` 与响应体的 `error_code` 分开处理。
 
@@ -396,7 +412,7 @@ Ready
 
 业务名称统一使用 RevenueReport；`PbNetIAAReportReq/Resp`、`PbIAAReportData`、`iaa` 与 `iaa_report_id` 是服务端协议契约，继续保留。Service 不再提供未生效的 SetDebugMode 覆盖。
 
-网络请求绑定 `ChannelLifetimeToken`，释放时取消尚未完成的请求；发送失败、路由缺失和参数无效只记录警告，不向原厂回调抛出异常。MAX 非 Banner 协议随单次 `ad_ilrd` 派发；Banner 与 `ad_ilrd` 共用 `BannerIlrdInterval`（默认 5）、累计金额和存档，达到阈值后使用同一批金额及最后一次回调的广告位发送。1 为逐次，0 或负数停止累计并清理旧批次。`ad_impression` 和收益业务通知仍逐次触发。AdMob 尚无独立分析 `ad_ilrd`，在 `Paid` 处使用同一渠道累计入口，非 Banner 直接派发协议。
+网络请求绑定 `ChannelLifetimeToken`，释放时取消尚未完成的请求；发送失败、路由缺失和参数无效只记录警告，不向原厂回调抛出异常。MAX 非 Banner 协议随单次 `ad_ilrd` 派发；Banner 与 `ad_ilrd` 共用 `BannerIlrdInterval`（默认 5）、累计金额和存档，达到阈值后使用同一批金额及最后一次回调的广告位发送。1 为逐次，0 或负数停止累计并清理旧批次。`ad_impression` 和收益业务通知仍逐次触发。独立 AdMob 的 `TrackAdMobRevenue` 对 Banner 复用本渠道的累计入口，对全屏按笔派发协议。
 
 MAX Banner 所有打点目标均不可用时，`ad_ilrd` 不派发，后台协议也不触发，原累计继续保存；插件恢复后，下一笔收益进入同一批再尝试派发，不由独立定时器补发。非 Banner 没有持久补发队列。协议不维护第二套累计或存档；批次清理沿用 ILRD 的“已尝试派发”口径，插件调用抛异常也可能已接收，因此不会以该异常证明未派发。网络失败只记录警告，不恢复已经清理的批次。同一网络请求的传输候选复用该批次 report_id；重新进入收益派发入口会生成新 ID。协议条数代表收益批次数，不携带真实曝光次数；多广告位合并金额归到最后一次回调的广告位。
 
@@ -476,7 +492,7 @@ loaded 回调必须确认原厂真实 Ready；首次查询不可播时等待一�
 
 原厂 void Show 内部静默返回无法证明广告没有展示。基类不创建未 displayed 的诊断计时器，也不以超时合成关闭、补载或解锁；占用仍由匹配的真实终态或渠道释放解除，业务通过自己的令牌限制等待。
 
-奖励资格由渠道显式设置 `AdResult.UserCompleted / RewardGranted`。MAX 激励以官方奖励回调为准，插屏 displayed 即满足本项目奖励资格，开屏为 false。`RaiseAdClosed` 的 `rewarded` 参数只写 `nova_can_get_reward`，不修改业务奖励字段；实际发奖由业务决定。
+渠道负责填写 `AdResult`。MAX 和 AdMob 的插屏、开屏在展示成功和关闭时均返回 `RewardGranted=true`、`UserCompleted=false`。激励视频关闭时，这两个字段取本次官方奖励回调的状态。基类将结果转发给业务，另用 `RaiseAdClosed` 的 `rewarded` 参数填写关闭埋点 `nova_can_get_reward`。实际发奖由业务决定。
 
 ### 本地流程日志
 
@@ -544,7 +560,7 @@ Banner 每组只含一个真实 ID，多组可以并行；不进行组内多 ID 
 - 将 displayed 当作关闭或激励完成：displayed 不补载，激励奖励看官方奖励回调及最终关闭结果。
 - 收益状态在后台线程更新：只有纯收益上传保留即时路径，槽位、业务事件和 Banner 持久化在主线程执行。
 - 原厂回调返回后继续读取其 `AdInfo`：渠道先复制需要的字段，基类再复制统一结果结构。
-- Banner 使用全屏 `ShowAsync` 或隐藏后遗漏状态重置：使用 `IBannerControl`，隐藏 / 销毁后调用 `MarkBannerHidden`。
+- 使用基类 `DestroyBanner()` 的渠道在 `DestroyBannerView` 中释放原生视图，随后基类调用 `MarkBannerHidden` 结束旧轮次。自行重写 `DestroyBanner()` 的渠道应在释放旧视图后调用 `MarkBannerHidden`。
 - 没有注册槽位还期待广告加载：未注册格式会明确返回失败，Ready 为 false。
 - 原厂 expiry 能结束正在加载的组：自主刷新不能替代主动 Load 终态，也不复活旧业务批次。
 

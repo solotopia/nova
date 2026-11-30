@@ -59,9 +59,11 @@ public sealed class MaxAdPluginBuildProcessor : NovaSDKBuildProcessor
 
 ## 构建前广告配置边界
 
-构建注入读取已正式导出的 `ConfigRuntimeSO → AdPluginConfig → ChannelConfigs.Items`，不是 ConfigWindow 尚未导出的编辑数据。它使用列表中第一个 `MaxAdChannelConfig`，不检查该项 `Enabled`，也不校验 SDK Key、平台 App ID 的格式或非空。缺少 Ad 配置时直接跳过；缺少 MAX 项、原厂宏或 `AppLovinSettings.Instance` 时记录相应 Warning 并跳过。空值仍可能被写入官方设置，因此“构建注入日志已出现”不证明广告配置可用。
+构建处理器从本次正式导出的 `ConfigRuntimeSO → AdPluginConfig → ChannelConfigs.Items` 选取第一项已启用的 `MaxAdChannelConfig`，将 SDK Key 和目标平台的 Google App ID 写入 `AppLovinSettings`。没有启用的 MAX 项时跳过注入。该处理器本身允许空值，项目组应按实际使用的广告源填写。
 
-当前处理器不调用 `MaxAdGroupConfigValidator.Validate`，也不因组表达式、重复 ID 或跨格式冲突自动阻止构建。构建前应核对目标 Platform / Channel / DevelopMode 对应的正式 Config、SDK Key、平台 AdMob App ID、已安装 adapter 与 registry，并对 MAX 完整配置运行纯校验；无效格式会在运行时注册阶段报告配置失败并跳过。空全屏列表是合法空计划，Banner 每项只填真实单 ID。校验方法只返回诊断，不自动导出或写入构建结果，配置用法见[主文档](./MaxAdPlugin.md#广告组配置与原厂边界)。
+同时安装独立 AdMob 包时，iOS 构建以已启用渠道确定 Google App ID。启用独立 AdMob 时必须填写有效的 `AppIdIOS`，如也启用 MAX 并填写 `AdMobAppIdIOS`，两者须一致，冲突会在导出前报错。仅启用 MAX 时使用该项填写的有效 ID。独立 AdMob 的构建处理器将选中的值写入 Google Settings，并在最终 `Info.plist` 中写入 `GADApplicationIdentifier`。
+
+当前处理器不调用 `MaxAdGroupConfigValidator.Validate`。构建前可对当前 Platform / Channel / DevelopMode 的正式配置运行该校验，检查广告组表达式、重复 ID 和跨格式冲突。运行时会报告并跳过无效格式。空全屏列表是合法空计划，Banner 每项填写真实单 ID。[广告组配置与原厂边界](./MaxAdPlugin.md#广告组配置与原厂边界)
 
 MAX 渠道在运行时由当前聚合为每个新实例初始化一次，释放后不复用；SDKManager 的新初始化周期创建新聚合及渠道，业务重新获取接口和订阅事件。这一生命周期不由本构建处理器负责，运行时顺序见[共享释放与新生命周期](./MaxAdPlugin.md#共享释放与新生命周期)。CMP、隐私政策 URL、ATT 与 mediation 后台设置仍需项目配置，AppLovinSettings 注入不替代这些前置。
 

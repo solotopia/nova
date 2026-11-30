@@ -1,6 +1,6 @@
 {
   "name": "com.solotopia.nova.framework.sdk.max",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "license": "SEE LICENSE IN LICENSE.md",
   "coreVersion": "8.6.6",
   "displayName": "Nova Framework - SDK - MAX",
@@ -19,7 +19,7 @@
     "name": "Solotopia"
   },
   "dependencies": {
-    "com.solotopia.nova.framework.sdk.ad": "1.2.3",
+    "com.solotopia.nova.framework.sdk.ad": "1.2.5",
     "com.solotopia.nova.framework": "0.7.3",
     "com.applovin.mediation.ads": "8.6.6",
     "com.applovin.mediation.adapters.bidmachine.android": "3080001.0.0",
@@ -33,9 +33,9 @@
     "com.applovin.mediation.adapters.fyber.android": "8050000.0.0",
     "com.applovin.mediation.adapters.fyber.ios": "8050100.0.0",
     "com.applovin.mediation.adapters.google.android": "25050000.0.0",
-    "com.applovin.mediation.adapters.google.ios": "13110000.0.0",
+    "com.applovin.mediation.adapters.google.ios": "13120000.0.0",
     "com.applovin.mediation.adapters.googleadmanager.android": "25050000.0.0",
-    "com.applovin.mediation.adapters.googleadmanager.ios": "13110000.0.0",
+    "com.applovin.mediation.adapters.googleadmanager.ios": "13120000.0.0",
     "com.applovin.mediation.adapters.inmobi.android": "11050100.0.0",
     "com.applovin.mediation.adapters.inmobi.ios": "11050000.0.0",
     "com.applovin.mediation.adapters.ironsource.android": "907000000.0.0",
@@ -64,6 +64,6 @@
         ]
       }
     ],
-    "releaseTime": "2026-11-13T07:12:42Z"
+    "releaseTime": "2026-11-30T11:18:22Z"
   }
 }

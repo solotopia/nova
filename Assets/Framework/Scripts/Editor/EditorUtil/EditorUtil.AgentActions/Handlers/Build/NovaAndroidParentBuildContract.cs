@@ -31,6 +31,12 @@ namespace NovaFramework.Editor
         internal const string ProguardPath = "Assets/Plugins/Android/proguard-user.txt";
         internal const string TemplatePath = "Assets/Framework/Scripts/Editor/BuildProcessor/Android/UnityManifest.xml";
         private const string FrameworkPackage = "com.solotopia.nova.framework";
+        internal const string NativePreviewSource = "3d62b1c2771b53838074d35356fef7d9f4e7b4743dcf6b6adfd0b686990f4fca";
+        internal const string MaxEnabledChannelSource = "356f7e24d6e85a12f8eb38a9b198a82223362407878243298bfb3dbf483116d4";
+        internal const string MaxFirstChannelSource = "3cef928bd4342b5590fbfed242390af089a900ea12750138b0744f332bf4bee7";
+        internal const string AdMobSharedAppIdSource = "9dffd72e3900230723844220b57127a532ca9079fb252a9828aaafd59abbf36a";
+        internal const string AdMobResourcesSource = "7446d7fa8bd8701d1bbb9bb1f476ac8b1827b314c25cfe36795402273d472a26";
+        internal const string AdMobFixedPathSource = "d1c3ff26598aae688413f612d4367138e55b3bc29ead804ca1cd174bafd672ba";
         private const int MaxFileBytes = 2 * 1024 * 1024;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly string Domain = Guid.NewGuid().ToString("N");
@@ -45,11 +51,11 @@ namespace NovaFramework.Editor
             internal int post;
         }
         private static readonly ProcessorSpec[] Specs = {
-            new ProcessorSpec { type = "NovaFramework.Editor.NativeBuildProcessor", source = "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs", sha256 = "d39e80105ff80fda84e02263524b940d1185204fbb1a674e0831add27611ae01", pre = 0, post = 0 },
+            new ProcessorSpec { type = "NovaFramework.Editor.NativeBuildProcessor", source = "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs", sha256 = "e0fc638f00c79df294cae9a3ea4314cdb433845245d5c7b751eaacce86bdaea3", pre = 0, post = 0 },
             new ProcessorSpec { type = "NovaFramework.SDK.AppsFlyerPlugin.Editor.AppsFlyerPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.appsflyer/Nova/Scripts/Editor/BuildProcessor/AppsFlyerPluginBuildProcessor.cs", sha256 = "7be334cf69d3787ad1f56e0527e7da4a9319d240b2cf05f966e061cf228d6ad2", pre = 300, post = 300 },
-            new ProcessorSpec { type = "NovaFramework.SDK.AdMobAdPlugin.Editor.AdMobAdPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Editor/AdMobAdPluginBuildProcessor.cs", sha256 = "d1c3ff26598aae688413f612d4367138e55b3bc29ead804ca1cd174bafd672ba", pre = 600, post = 0 },
+            new ProcessorSpec { type = "NovaFramework.SDK.AdMobAdPlugin.Editor.AdMobAdPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Editor/AdMobAdPluginBuildProcessor.cs", sha256 = AdMobSharedAppIdSource, pre = 599, post = 0 },
             new ProcessorSpec { type = "NovaFramework.SDK.Facebook.Editor.FacebookPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.facebook/Nova/Scripts/Editor/BuildProcessor/FacebookPluginBuildProcessor.cs", sha256 = "794683c034f6e057180c9f8560d68cb6a4a9238d9690a43540ddf58335535f73", pre = 600, post = 600 },
-            new ProcessorSpec { type = "NovaFramework.SDK.MaxAdPlugin.Editor.MaxAdPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Editor/BuildProcessor/MaxAdPluginBuildProcessor.cs", sha256 = "3cef928bd4342b5590fbfed242390af089a900ea12750138b0744f332bf4bee7", pre = 600, post = 600 },
+            new ProcessorSpec { type = "NovaFramework.SDK.MaxAdPlugin.Editor.MaxAdPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Editor/BuildProcessor/MaxAdPluginBuildProcessor.cs", sha256 = MaxEnabledChannelSource, pre = 600, post = 600 },
             new ProcessorSpec { type = "NovaFramework.SDK.GoogleSignIn.Editor.GoogleSignInPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.googlesignin/Nova/Scripts/Editor/BuildProcessor/GoogleSignInPluginBuildProcessor.cs", sha256 = "0ccdcd9877faed9a5d04cadcd4fd6889a997855a692ae136809100646b1e22db", pre = 620, post = 620 },
             new ProcessorSpec { type = "NovaFramework.SDK.AppleSignIn.Editor.AppleSignInPluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.applesignin/Nova/Scripts/Editor/BuildProcessor/AppleSignInPluginBuildProcessor.cs", sha256 = "6787a735ea8d39d7d11376717e929cfe6f314c1b7312e6ec44878228949b8bb2", pre = 630, post = 630 },
             new ProcessorSpec { type = "NovaFramework.SDK.FirebasePlugin.Editor.FirebasePluginBuildProcessor", source = "UPMPackages/com.solotopia.nova.framework.sdk.firebase/Nova/Scripts/Editor/BuildProcessor/FirebasePluginBuildProcessor.cs", sha256 = "17365decefedbeadc9174f99a836a8006f672a84194cee228459d3d7ab8393a1", pre = 1200, post = 1200 },
@@ -57,7 +63,7 @@ namespace NovaFramework.Editor
         private static readonly string[][] ParentSources = {
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateAppsFlyerScope.cs", "02629620daf25554a947a7b68f25117859f2764cff73043d57d64e78a630a05a" },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Generate/AndroidResolveRefreshContract.cs", "060f6a4f9c92eaa5eed6512d95b761a38afff68f8d2a40f5a6139e0f3adf5260" },
-            new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateNativePreviewContract.cs", "8e11903e2c65d52bead5f5a5244ef58e38fd9ef1bd93396984184d2be87e9452" },
+            new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateNativePreviewContract.cs", NativePreviewSource },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateNativePreviewScope.cs", "936bf38c0186ea6d6043e9128dd087ef698958a2bd520fb38493a5ec2cae19c0" },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentActions/Handlers/Build/AndroidGenerateToolchainContract.cs", "88c0f84f19003a7bb1752880feba534302bfeebc4199c23ea8c077c546de0a78" },
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPreviewObservers.cs", "4094febb68b8dade04c9158afee5a77ea196ffd9165d0576b775d7aec9c135cd" },
@@ -124,6 +130,7 @@ namespace NovaFramework.Editor
             internal string type;
             internal string registeredActivity;
             internal ManifestRuleSet[] manifestRules;
+            internal string[] queryPackages;
             internal (string sdkName, string rules)[] proguardRules;
             internal bool facebookSettingsApplied;
         }
@@ -175,10 +182,11 @@ namespace NovaFramework.Editor
             private bool disposed;
             private readonly string summarySha256;
             private readonly string[] processorTypes;
+            private readonly string[] sourcePins;
             /// <summary>绑定本次准确文件摘要及自有预测副本，不接管业务对象。</summary>
             /// <param name="projectRoot">已验证根目录。</param><param name="value">完整预测摘要。</param><param name="manifest">完整自有XML字节。</param><param name="proguard">完整自有规则字节。</param>
-            internal Prepared(string projectRoot, OutputSummary value, byte[] manifest, byte[] proguard)
-            { root = projectRoot; summary = value; summarySha256 = HashText(JsonConvert.SerializeObject(value)); expectedManifest = (byte[])manifest.Clone(); expectedProguard = (byte[])proguard.Clone(); processorTypes = value.expectedInstanceState.Select(row => row.Split('|')[0]).ToArray(); }
+            internal Prepared(string projectRoot, OutputSummary value, byte[] manifest, byte[] proguard, string[] pins)
+            { root = projectRoot; sourcePins = pins.ToArray(); summary = value; summarySha256 = HashText(JsonConvert.SerializeObject(value)); expectedManifest = (byte[])manifest.Clone(); expectedProguard = (byte[])proguard.Clone(); processorTypes = value.expectedInstanceState.Select(row => row.Split('|')[0]).ToArray(); }
             /// <summary>把借用预测精确绑定到调用方实际工程根；只做完整路径规范化比较，不访问/创建目录或改写原root。</summary>
             /// <param name="expectedActualRoot">Scope从BuildActionCommon.ProjectRoot取得的实际根，不能由请求或预测DTO替代。</param>
             internal void RequireProjectRoot(string expectedActualRoot)
@@ -193,14 +201,14 @@ namespace NovaFramework.Editor
             /// <param name="token">原Action取消令牌。</param>
             internal void VerifyBefore(CancellationToken token)
             {
-                RequireAlive(); RequireSources(root, token, processorTypes);
+                RequireAlive(); CaptureSources(root, token, processorTypes, sourcePins);
                 if (!Same(summary.template, ReadFile(root, TemplatePath, token)) || !Same(summary.manifestBefore, ReadFile(root, ManifestPath, token)) || !Same(summary.proguardBefore, ReadFile(root, ProguardPath, token))) throw new InvalidOperationException("Nova Android父合同写前源/meta/属性漂移。");
             }
             /// <summary>在原父merge、Manifest.Save与Proguard.Rebuild完成后且OnAfterNovaPreprocess叶子之前验收两个源文件；叶子物理变换另由独立合同验收。</summary>
             /// <param name="token">原取消令牌。</param><returns>完整预测字节、原meta/属性及模板均保持才为真。</returns>
             internal bool VerifyAfter(CancellationToken token)
             {
-                RequireAlive(); RequireSources(root, token, processorTypes);
+                RequireAlive(); CaptureSources(root, token, processorTypes, sourcePins);
                 FileState manifest = ReadFile(root, ManifestPath, token), proguard = ReadFile(root, ProguardPath, token);
                 return Same(summary.template, ReadFile(root, TemplatePath, token)) && AfterFile(summary.manifestBefore, manifest, summary.manifestExpectedSha256, expectedManifest.Length) && AfterFile(summary.proguardBefore, proguard, summary.proguardExpectedSha256, expectedProguard.Length);
             }
@@ -236,7 +244,7 @@ namespace NovaFramework.Editor
                 for (int index = 0; index < processors.Count; index++) if (processors[index] == null || processors[index].GetType() != expected.types[index]) throw new InvalidOperationException("普通构造失败、遗漏、替换或TypeCache顺序漂移。");
                 if (actual.ManifestRuleSets.Count != 0 || actual.ProguardRules.Count != 0 || actual.AndroidManifest != null || actual.ActivityName != CustomAndroidManifest.c_UnityPlayerActivity) throw new InvalidOperationException("新Context的原始字段已改变。");
                 if (expected.bclSha256 != HashFile(typeof(List<>).Assembly.Location, CancellationToken.None) || expected.bclMvid != typeof(List<>).Assembly.ManifestModule.ModuleVersionId.ToString("D")) throw new InvalidOperationException("Nova排序BCL身份在计划后变化。");
-                RequireSources(BuildActionCommon.ProjectRoot, CancellationToken.None, expected.discovered.Select(row => row.type));
+                CaptureSources(BuildActionCommon.ProjectRoot, CancellationToken.None, expected.discovered.Select(row => row.type), expected.sourcePins);
                 factory = expected; context = actual; list = processors; instances = processors.ToArray(); report = actualReport;
                 constructed = Observe("constructed");
                 if (constructed.instanceState.Any(value => value.EndsWith("=True", StringComparison.Ordinal))) throw new InvalidOperationException("普通构造的Facebook实例初值不是false。");
@@ -282,7 +290,6 @@ namespace NovaFramework.Editor
                 if (owner == null || owner.name != package.name || owner.version != package.version ||
                     owner.resolvedPath != package.resolvedPath)
                     throw new InvalidOperationException("Android 构建回调的注册包来源不一致：" + type.FullName);
-                RequireReviewedProcessorShape(type);
             }
             var current = types.Select(type => new AuditedTypePin { type = type.FullName, assemblyFullName = type.Assembly.FullName,
                 mvid = type.Module.ModuleVersionId.ToString("D"), dllSha256 = HashFile(type.Assembly.Location, token) }).ToArray();
@@ -349,14 +356,20 @@ namespace NovaFramework.Editor
 
         /// <summary>核已审Android编译分支的准确成员签名；复杂SDK方法仍须独立叶子合同，本工厂不批准其副作用。</summary>
         /// <param name="type">实际TypeCache中的具体SDK类型。</param>
-        private static void RequireReviewedProcessorShape(Type type)
+        private static void RequireReviewedProcessorShape(Type type, string sourceHash)
         {
             if (type == null || !type.IsSealed || type.BaseType != typeof(NovaSDKBuildProcessor) || type.TypeInitializer != null || type.ContainsGenericParameters)
                 throw new InvalidOperationException("Android源码见证的类型结构未知。");
+            string[] adMobMethods = { "get_PreprocessPriority", "OnPreprocessBuildOnAndroid", "OnPreprocessBuildOniOS", "ApplySettings" };
             var names = new Dictionary<string, string[]>(StringComparer.Ordinal) {
-                [NovaAndroidSdkLeafBuildContract.Native] = new[] { "OnPreprocessBuildOnAndroid", "HasEnabledAppInstaller", "CloseObservedPreview" },
+                [NovaAndroidSdkLeafBuildContract.Native] = new[] { "OnPreprocessBuildOnAndroid", "HasEnabledAppInstaller", "ScanEnabledConfigs", "CloseObservedPreview" },
                 [NovaAndroidSdkLeafBuildContract.AppsFlyer] = new[] { "get_PreprocessPriority", "get_PostprocessPriority", "OnPreprocessBuildOnAndroid", "CreateAndroidManifestRules", "EnsureGradleTemplateProperty" },
-                [NovaAndroidSdkLeafBuildContract.AdMob] = new[] { "get_PreprocessPriority", "OnPreprocessBuildOnAndroid", "OnPreprocessBuildOniOS", "ApplySettings", "EnsureFolder" },
+                [NovaAndroidSdkLeafBuildContract.AdMob] = adMobMethods.Concat(sourceHash switch
+                {
+                    AdMobFixedPathSource => new[] { "EnsureFolder" },
+                    AdMobResourcesSource => new[] { "LoadSettings" },
+                    _ => new[] { "ResolveAppId", "LoadSettings" }
+                }).ToArray(),
                 [NovaAndroidSdkLeafBuildContract.Facebook] = new[] { "get_PreprocessPriority", "get_PostprocessPriority", "OnPreprocessBuildOnAndroid", "OnAfterNovaPreprocessBuildOnAndroid", "OnPreprocessBuildOniOS", "ApplyFacebookSettings" },
                 [NovaAndroidSdkLeafBuildContract.Max] = new[] { "get_PreprocessPriority", "get_PostprocessPriority", "OnPreprocessBuildOnAndroid", "OnPreprocessBuildOniOS", "ApplyMaxSettings" },
                 [NovaAndroidSdkLeafBuildContract.Google] = new[] { "get_PreprocessPriority", "get_PostprocessPriority", "OnPreprocessBuildOnAndroid" },
@@ -384,7 +397,8 @@ namespace NovaFramework.Editor
             if (!NovaBuildParentObservers.IsInactive) throw new InvalidOperationException("Nova parent已有活动观察者，不能另取工厂计划。");
             if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.Android) throw new InvalidOperationException("Nova父metadata仅支持实际Android活动域，不移植WebGL身份。");
             string[] expected = reviewedRoster ?? Specs.Select(spec => spec.type).ToArray();
-            string root = BuildActionCommon.ProjectRoot; RequireSources(root, token, expected);
+            string root = BuildActionCommon.ProjectRoot;
+            var sources = CaptureSources(root, token, expected);
             if (reviewedRoster == null) RequirePins(pins);
             else if (pins == null || pins.Length != expected.Length || !pins.Select(pin => pin?.type).OrderBy(value => value, StringComparer.Ordinal).SequenceEqual(expected.OrderBy(value => value, StringComparer.Ordinal)))
                 throw new InvalidOperationException("Android生产工厂的实际模块身份集合不完整。");
@@ -394,21 +408,24 @@ namespace NovaFramework.Editor
             foreach (Type type in types)
             {
                 token.ThrowIfCancellationRequested(); ProcessorSpec spec = Specs.Single(value => value.type == type.FullName); AuditedTypePin pin = pins.Single(value => value.type == type.FullName);
+                string sourceHash = sources[spec.source];
+                int preprocessPriority = spec.type == NovaAndroidSdkLeafBuildContract.AdMob && sourceHash != AdMobSharedAppIdSource ? 600 : spec.pre;
+                if (reviewedRoster != null) RequireReviewedProcessorShape(type, sourceHash);
                 if (!memo.TryGetValue(type.Assembly.Location, out string dll)) { dll = HashFile(type.Assembly.Location, token); memo.Add(type.Assembly.Location, dll); }
                 if (type.Assembly.FullName != pin.assemblyFullName || type.Module.ModuleVersionId.ToString("D") != pin.mvid || dll != pin.dllSha256 || !type.IsSealed || type.BaseType != typeof(NovaSDKBuildProcessor) || type.TypeInitializer != null) throw new InvalidOperationException("Nova SDK类型、Android DLL/MVID或cctor分支未审：" + type.FullName);
                 RequireSimpleConstructor(typeof(NovaSDKBuildProcessor), typeof(object)); RequireSimpleConstructor(type, typeof(NovaSDKBuildProcessor));
                 FieldInfo[] fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
                 bool facebook = type.FullName == "NovaFramework.SDK.Facebook.Editor.FacebookPluginBuildProcessor";
                 if (facebook ? fields.Length != 1 || fields[0].Name != "m_AndroidSettingsApplied" || fields[0].FieldType != typeof(bool) || !fields[0].IsPrivate || fields[0].IsInitOnly : fields.Length != 0) throw new InvalidOperationException("Nova SDK实例字段不属于已审默认构造分支。");
-                foreach (var pair in new[] { (name: nameof(NovaSDKBuildProcessor.PreprocessPriority), value: spec.pre), (name: nameof(NovaSDKBuildProcessor.PostprocessPriority), value: spec.post) })
+                foreach (var pair in new[] { (name: nameof(NovaSDKBuildProcessor.PreprocessPriority), value: preprocessPriority), (name: nameof(NovaSDKBuildProcessor.PostprocessPriority), value: spec.post) })
                 {
                     MethodInfo getter = type.GetProperty(pair.name)?.GetMethod;
                     if (getter == null || getter.IsStatic || getter.ReturnType != typeof(int) || getter.GetParameters().Length != 0 || getter.GetBaseDefinition().DeclaringType != typeof(NovaSDKBuildProcessor) || !IsConstantIntGetter(getter.GetMethodBody()?.GetILAsByteArray(), pair.value)) throw new InvalidOperationException("Nova Priority不是已审IL常量，不调用getter：" + type.FullName + "." + pair.name);
                 }
-                rows.Add(new ProcessorRow { type = type.FullName, assemblyFullName = pin.assemblyFullName, mvid = pin.mvid, dllSha256 = dll, sourceSha256 = spec.sha256, constructorIlSha256 = Hash(type.GetConstructor(Type.EmptyTypes).GetMethodBody().GetILAsByteArray()), pre = spec.pre, post = spec.post });
+                rows.Add(new ProcessorRow { type = type.FullName, assemblyFullName = pin.assemblyFullName, mvid = pin.mvid, dllSha256 = dll, sourceSha256 = sourceHash, constructorIlSha256 = Hash(type.GetConstructor(Type.EmptyTypes).GetMethodBody().GetILAsByteArray()), pre = preprocessPriority, post = spec.post });
             }
             ProcessorRow[] pre = Sort(rows.ToArray(), true), post = Sort(pre, false);
-            return new FactorySnapshot { domain = Domain, bclSha256 = HashFile(typeof(List<>).Assembly.Location, token), bclMvid = typeof(List<>).Assembly.ManifestModule.ModuleVersionId.ToString("D"), sourcePins = SourcesFor(expected).Select(pair => pair[0] + "|" + pair[1]).ToArray(), discovered = rows.ToArray(), preprocessOrder = pre.Select(row => row.type).ToArray(), postprocessOrder = post.Select(row => row.type).ToArray(), types = types };
+            return new FactorySnapshot { domain = Domain, bclSha256 = HashFile(typeof(List<>).Assembly.Location, token), bclMvid = typeof(List<>).Assembly.ManifestModule.ModuleVersionId.ToString("D"), sourcePins = SourceRows(sources), discovered = rows.ToArray(), preprocessOrder = pre.Select(row => row.type).ToArray(), postprocessOrder = post.Select(row => row.type).ToArray(), types = types };
         }
 
         /// <summary>正常构建写前重核本域工厂见证、真实元数据/源码与BCL次序；不构造SDK，不从持久DTO补签types。</summary>
@@ -477,7 +494,7 @@ namespace NovaFramework.Editor
 
         /// <summary>使用既有领域XML/规则算法产生准确父pre输出；不会写源或执行任何SDK。</summary>
         /// <param name="projectRoot">原工程根；测试只能用独占tmp。</param><param name="settings">已经冻结的纯值。</param><param name="orderedEffects">按真实pre排序、由各SDK有限分支另行证明的效果；本方法不替它们准入。</param><param name="token">原取消令牌。</param><returns>自有预测缓冲及准确摘要；调用方必须Dispose。</returns>
-        internal static Prepared PrepareOutputs(string projectRoot, Settings settings, ContextEffect[] orderedEffects, CancellationToken token)
+        internal static Prepared PrepareOutputs(string projectRoot, Settings settings, ContextEffect[] orderedEffects, CancellationToken token, string[] factorySources = null)
         {
             if (settings == null || settings.bundleId == null || settings.versionCode == null || settings.versionName == null || orderedEffects == null || orderedEffects.Any(effect => effect == null || string.IsNullOrEmpty(effect.type)) || orderedEffects.Select(effect => effect.type).Distinct().Count() != orderedEffects.Length) throw new InvalidOperationException("Nova父预测缺少完整设置或有序效果。");
             string root = Path.GetFullPath(projectRoot); FileState template = ReadFile(root, TemplatePath, token), manifestBefore = ReadFile(root, ManifestPath, token), proguardBefore = ReadFile(root, ProguardPath, token);
@@ -489,6 +506,7 @@ namespace NovaFramework.Editor
             {
                 token.ThrowIfCancellationRequested();
                 if (!registered) { activity = effect.registeredActivity; registered = !string.IsNullOrEmpty(activity); }
+                if (effect.queryPackages != null) NativeQueryBuildSettings.ApplyAndroidPackages(document, effect.queryPackages);
                 if (effect.manifestRules != null) rules.AddRange(effect.manifestRules.Where(value => value != null));
                 if (effect.proguardRules != null) proguard.AddRange(effect.proguardRules.Where(value => !string.IsNullOrEmpty(value.rules)));
             }
@@ -503,7 +521,8 @@ namespace NovaFramework.Editor
             byte[] expectedProguard = Utf8.GetBytes(NovaProguardBootstrapper.BuildContents(proguard));
             if (expectedManifest.Length > MaxFileBytes || expectedProguard.Length > MaxFileBytes) throw new InvalidOperationException("Nova父输出预测超过2MiB，不截断。");
             if (!Same(template, ReadFile(root, TemplatePath, token)) || !Same(manifestBefore, ReadFile(root, ManifestPath, token)) || !Same(proguardBefore, ReadFile(root, ProguardPath, token))) throw new InvalidOperationException("预测期间实际源/meta/属性漂移。");
-            return new Prepared(root, new OutputSummary { template = template, manifestBefore = manifestBefore, proguardBefore = proguardBefore, manifestExpectedSha256 = Hash(expectedManifest), proguardExpectedSha256 = Hash(expectedProguard), activity = activity, documentExpectedSha256 = HashText(document.OuterXml), expectedInstanceState = orderedEffects.Select(effect => effect.type + (effect.type == "NovaFramework.SDK.Facebook.Editor.FacebookPluginBuildProcessor" ? "|m_AndroidSettingsApplied=" + effect.facebookSettingsApplied.ToString() : "|fields=0")).ToArray(), manifestRulesSha256 = HashText(JsonConvert.SerializeObject(rules)), proguardRulesSha256 = HashText(JsonConvert.SerializeObject(proguard)), settingsSha256 = HashText(JsonConvert.SerializeObject(settings)) }, expectedManifest, expectedProguard);
+            string[] pins = factorySources ?? SourceRows(CaptureSources(root, token, orderedEffects.Select(effect => effect.type)));
+            return new Prepared(root, new OutputSummary { template = template, manifestBefore = manifestBefore, proguardBefore = proguardBefore, manifestExpectedSha256 = Hash(expectedManifest), proguardExpectedSha256 = Hash(expectedProguard), activity = activity, documentExpectedSha256 = HashText(document.OuterXml), expectedInstanceState = orderedEffects.Select(effect => effect.type + (effect.type == "NovaFramework.SDK.Facebook.Editor.FacebookPluginBuildProcessor" ? "|m_AndroidSettingsApplied=" + effect.facebookSettingsApplied.ToString() : "|fields=0")).ToArray(), manifestRulesSha256 = HashText(JsonConvert.SerializeObject(rules)), proguardRulesSha256 = HashText(JsonConvert.SerializeObject(proguard)), settingsSha256 = HashText(JsonConvert.SerializeObject(settings)) }, expectedManifest, expectedProguard, pins);
         }
 
         /// <summary>纯后态文件门，完整字节摘要/长度及原meta/属性都必须相符，不放宽任意目录。</summary>
@@ -551,13 +570,34 @@ namespace NovaFramework.Editor
         /// <summary>逐源校验父链与本轮真实回调源码，不把磁盘源码提升为编译身份。</summary>
         /// <param name="root">原工程根。</param><param name="token">取消令牌。</param>
         /// <param name="processorTypes">本轮实际纳入保护的回调类型。</param>
-        private static void RequireSources(string root, CancellationToken token, IEnumerable<string> processorTypes)
+        /// <param name="expectedPins">已有计划或阶段收据中的实际源码；后续阶段不能换成另一个已知版本。</param>
+        /// <returns>实际读取并通过审核的每份源码摘要。</returns>
+        private static Dictionary<string, string> CaptureSources(string root, CancellationToken token, IEnumerable<string> processorTypes, string[] expectedPins = null)
         {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string[] pair in SourcesFor(processorTypes))
             {
-                string path = ResolveReviewedSource(root, pair[0]); RequireUnlinked(path); if (HashFile(path, token) != pair[1]) throw new InvalidOperationException("Nova父链源指纹变化：" + pair[0]);
+                string path = ResolveReviewedSource(root, pair[0]);
+                RequireUnlinked(path);
+                string hash = HashFile(path, token);
+                if (!MatchesReviewedSource(pair[1], hash)) throw new InvalidOperationException("Nova父链源指纹变化：" + pair[0]);
+                result.Add(pair[0], hash);
             }
+            if (expectedPins != null && !SourceRows(result).SequenceEqual(expectedPins, StringComparer.Ordinal))
+                throw new InvalidOperationException("Nova 父链源码与本次计划记录的版本不一致。");
+            return result;
         }
+
+        /// <summary>只有 MAX 和 AdMob 的指定源码接受已核对的旧实现，各角色独立匹配。</summary>
+        /// <param name="expected">审核表中该角色的当前摘要。</param><param name="actual">本次文件摘要。</param>
+        /// <returns>实际文件与该角色的一份已审源码一致。</returns>
+        internal static bool MatchesReviewedSource(string expected, string actual) =>
+            expected != null && (expected == actual || (expected == MaxEnabledChannelSource && actual == MaxFirstChannelSource)
+                || (expected == AdMobSharedAppIdSource && (actual == AdMobFixedPathSource || actual == AdMobResourcesSource)));
+
+        /// <summary>按路径排序冻结实际源码，复核时逐行比对同一版本。</summary>
+        private static string[] SourceRows(Dictionary<string, string> sources) =>
+            sources.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "|" + pair.Value).ToArray();
 
         /// <summary>源码核验和收据使用同一份按真实回调筛选的审核表。</summary>
         /// <param name="processorTypes">已核对的回调类型集合。</param>

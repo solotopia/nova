@@ -28,6 +28,10 @@ namespace NovaFramework.Editor
         public long RegistryGeneration;
         public string Status;
         public string OutcomeStatus;
+        public string Driver;
+        public string ExecutionOutcome;
+        public string ExecutionFramework;
+        public string ExecutedAtUtc;
         public string CreatedAtUtc;
         public string UpdatedAtUtc;
         public string RequestSha256;
@@ -106,11 +110,12 @@ namespace NovaFramework.Editor
         /// <summary>
         /// Execute 调用领域 Handler 前持久化 executing；失败时不得开始写操作。
         /// </summary>
-        public bool TryMarkExecuting(string operationId)
+        public bool TryMarkExecuting(string operationId, string driver)
         {
             return TryUpdate(operationId, record =>
             {
                 record.Status = "executing";
+                record.Driver = driver;
                 record.OutcomeStatus = null;
                 record.Message = null;
             });
@@ -119,7 +124,7 @@ namespace NovaFramework.Editor
         /// <summary>
         /// 记录 Execute 返回结果。存在 Receipt 时状态为 submitted，等待只读 Verify 收口。
         /// </summary>
-        public bool TryCompleteExecution(string operationId, AgentActionResult result)
+        public bool TryCompleteExecution(string operationId, AgentActionResult result, string driver, string framework)
         {
             return TryUpdate(operationId, record =>
             {
@@ -129,33 +134,33 @@ namespace NovaFramework.Editor
                 record.OutcomeStatus = result?.Status ?? "partial";
                 record.ReceiptJson = result?.ReceiptJson ?? record.ReceiptJson;
                 record.Message = result?.Message;
-            });
+            }, result?.Status ?? "partial", driver, framework);
         }
 
         /// <summary>
         /// 记录执行异常；跨重载恢复入口仍只能尝试 Verify，绝不重放 Execute。
         /// </summary>
-        public bool TryMarkInterrupted(string operationId, string message)
+        public bool TryMarkInterrupted(string operationId, string message, string executionOutcome, string driver, string framework)
         {
             return TryUpdate(operationId, record =>
             {
                 record.Status = "partial";
                 record.OutcomeStatus = "partial";
                 record.Message = message;
-            });
+            }, executionOutcome, driver, framework);
         }
 
         /// <summary>
         /// 计划已消费但在进入领域 Execute 前被安全拒绝。
         /// </summary>
-        public bool TryMarkBlocked(string operationId, string message)
+        public bool TryMarkBlocked(string operationId, string message, string driver = null, string framework = null)
         {
             return TryUpdate(operationId, record =>
             {
                 record.Status = "blocked";
                 record.OutcomeStatus = "blocked";
                 record.Message = message;
-            });
+            }, driver == null ? null : "blocked", driver, framework);
         }
 
         /// <summary>
@@ -204,13 +209,21 @@ namespace NovaFramework.Editor
         /// <summary>
         /// 在存储锁内读取、更新并原子替换一条 Operation 记录。
         /// </summary>
-        private bool TryUpdate(string operationId, Action<AgentActionOperationRecord> update)
+        private bool TryUpdate(string operationId, Action<AgentActionOperationRecord> update,
+            string executionOutcome = null, string driver = null, string framework = null)
         {
             lock (m_Gate)
             {
                 if (!TryReadById(operationId, out AgentActionOperationRecord record)) return false;
                 update(record);
                 record.UpdatedAtUtc = m_Clock.UtcNow.ToString("O");
+                if (executionOutcome != null)
+                {
+                    record.ExecutedAtUtc = record.UpdatedAtUtc;
+                    record.ExecutionOutcome = executionOutcome;
+                    record.Driver = driver;
+                    record.ExecutionFramework = framework;
+                }
                 return TryWrite(record);
             }
         }

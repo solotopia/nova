@@ -6,7 +6,11 @@
       "sampleName": "AdDemo",
       "sourceDir": "Assets/Samples/AdDemo",
       "sampleDependencies": [
-        "com.solotopia.nova.framework.kit.network.gamelogin"
+        "com.solotopia.nova.framework.kit.network.gamelogin",
+        "com.solotopia.nova.framework.sdk.max",
+        "com.solotopia.nova.framework.sdk.tga",
+        "com.solotopia.nova.framework.sdk.appsflyer",
+        "com.solotopia.nova.framework.sdk.firebase"
       ],
       "expectedNamespace": "NovaFramework.Sdk.Ad.Samples.Runtime",
       "expectedEntranceProcedure": "ProcedurePreload",

@@ -4,6 +4,12 @@ This file records notable changes to `com.solotopia.nova.framework.sdk.facebook`
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-30
+
+### Added
+
+- FacebookPlugin 新增带 valueToSum 的三参数 TrackEvent 重载，支持将 AdImpression 本次展示收入交给 Facebook SDK，并保留原有无金额调用。
+
 ## [0.2.1] - 2026-11-18
 
 ### Fixed

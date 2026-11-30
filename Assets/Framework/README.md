@@ -1,7 +1,7 @@
 # Nova Framework
 
 > 包名：`com.solotopia.nova.framework`
-> 当前版本：`0.7.20`
+> 当前版本：`0.7.21`
 > Unity：仅支持 `6000.4.x`，最低 `6000.4.2f1`；更高的 Unity 次版本存在 HybridCLR 兼容问题。
 
 Nova Framework 主包，Unity Component + Manager 架构，提供框架核心、各业务 Component 入口与默认 MainDemo Sample。
@@ -14,7 +14,7 @@ Android 构建可在 Pipify 的 `build.package` 后添加 `googleplay.upload_aab
 
 ```json
 "dependencies": {
-  "com.solotopia.nova.framework": "0.7.20"
+  "com.solotopia.nova.framework": "0.7.21"
 }
 ```
 
@@ -62,7 +62,7 @@ Agent 能力需要 **Nova Framework - MCP**（`com.solotopia.nova.framework.mcp`
 | com.solotopia.nicevibrations | 10.0.6 |
 | com.solotopia.luban | 10.1.0 |
 | com.solotopia.yooasset | 1.2.3 |
-| com.solotopia.nova.framework.mcp | 0.1.10 |
+| com.solotopia.nova.framework.mcp | 0.1.11 |
 
 ## 可选核心扩展
 

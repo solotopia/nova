@@ -154,6 +154,16 @@
       "kind": "agent-action",
       "entry": "nova.project.config.ensure-panel-references",
       "when": "只对已安装IAP Mobile/ThirdPay/Voucher白名单Store，在已有IAPPluginConfig的真实m_StoreConfigList.m_Items中补同一逻辑组缺项；保留旧项值与顺序，冻结程序集/源码/版本，独立Plan和Verify后再字段patch、正式Runtime导出"
+    },
+    {
+      "kind": "csharp-api",
+      "entry": "Nova.Native.ReadDeviceRegionInfo(DeviceRegionFields) / QueryPackageAvailability(string) / CanOpenUrl(string)",
+      "when": "已有业务在 Native 初始化后按字段即时查询；Android 任意合法包名可直接查，Available/false 表示未安装或对游戏不可见，非法包名 Unavailable；需要扩展指定包可见性时才添加构建声明。iOS 须先登记 scheme。逐项读取 Status 和 Value。"
+    },
+    {
+      "kind": "csharp-api",
+      "entry": "Nova.SDK.TryGet<IAdPlugin>(out plugin) + NovaFramework.Runtime.AdPluginExtensions.TryGetCountryCode(this IAdPlugin, out string)",
+      "when": "业务已接入广告并要立即查询渠道已提供的国家码；当前无值就返回，不替用户等待或请求广告。"
     }
   ],
   "inputs": [
@@ -420,6 +430,7 @@
     "product catalog upload: exact external authorization and one consumed Plan/Prepared; durable pre-network intent and finite outcome under Library/Nova/AgentActions/IapCatalogUploads; shared legacy/Action busy guard, no queued retry",
     "product catalog upload: read-only Verify of original attempt; 2xx only HTTP acceptance, exact409 code CATALOG_VERSION_CONFLICT means not-applied; missing/partial outcome, cancellation, failure or reload never drives resend; current application proof absent means partial",
     "product catalog upload: independent catalog branch only, no added top-level Skill/task profile or original payment task completion; no-network fake sender tests are not actual backend upload acceptance",
-    "任务所需包可由Agent主动选定；UPM节点按NA-014核对长期必要安装授权，仍绑定实时Plan并Resolve/Verify，不要求逐包重复批准；升级或其他操作不由安装授权自动放行"
+    "任务所需包可由Agent主动选定；UPM节点按NA-014核对长期必要安装授权，仍绑定实时Plan并Resolve/Verify，不要求逐包重复批准；升级或其他操作不由安装授权自动放行",
+    "设备查询分别核对字段来源、Available/Unavailable/Disabled/Unsupported/NotRequested、实际构建声明及真机结果；广告即时查询用当前插件已发布值，IP 国家码按项目服务另验。"
   ]
 }

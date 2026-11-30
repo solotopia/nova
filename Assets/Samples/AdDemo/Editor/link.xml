@@ -15,4 +15,5 @@
   <assembly fullname="NovaFramework.SDK.MaxAdPlugin.Runtime" preserve="all" />
   <assembly fullname="NovaFramework.Kit.Network.GameSave.Runtime" preserve="all" />
   <assembly fullname="NovaFramework.Kit.Network.GameLogin.Runtime" preserve="all" />
+  <assembly fullname="NovaFramework.SDK.AdMobAdPlugin.Runtime" preserve="all" ignoreIfMissing="1" />
 </linker>

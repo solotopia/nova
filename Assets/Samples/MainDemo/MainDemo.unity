@@ -267,6 +267,34 @@ PrefabInstance:
       propertyPath: m_Setting.Runtime.LoadDescriptions.Array.data[0].ResolvedBindingTypeName
       value: NovaFramework.Samples.Runtime.TableTablesBinding
       objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.EnableAndroidVpnQuery
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.AndroidQueryPackages.Array.size
+      value: 2
+      objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.AndroidQueryPackages.Array.data[0]
+      value: com.android.settings
+      objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.AndroidQueryPackages.Array.data[1]
+      value: com.solotopia.demo.missing
+      objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.IOSQuerySchemes.Array.size
+      value: 2
+      objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.IOSQuerySchemes.Array.data[0]
+      value: https
+      objectReference: {fileID: 0}
+    - target: {fileID: 2018268469667741372, guid: 045d894d6a90aa04f9d2e0820d04deb4, type: 3}
+      propertyPath: m_NativeManagerConfig.IOSQuerySchemes.Array.data[1]
+      value: nova-demo-missing
+      objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []

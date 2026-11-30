@@ -45,6 +45,9 @@ namespace NovaFramework.Editor
                 public string BatchFingerprint;
                 public int NextStepIndex;
                 public string FeedbackAttempt;
+                public string FeedbackDriver;
+                public string FeedbackParentAction;
+                internal NovaIssues.UsageOrigin FeedbackOrigin => new(FeedbackDriver, FeedbackParentAction);
                 public string OutputPath;
                 public string OutputFingerprint;
                 public string UploadPath;
@@ -64,7 +67,7 @@ namespace NovaFramework.Editor
             /// <summary>保存尚未调用的上传位置，主动让 Unity 完成编译与重载；原域的异步链不再启动上传。</summary>
             private static async UniTask HandOffWindowUploadAsync(Batch batch, int nextStepIndex,
                 PipifyBuildArtifact artifact, PipifySteps.GooglePlayUploadInput uploadInput, string masterGuid, string settingsGuid,
-                WindowReporter reporter, CancellationToken ct, string feedbackAttempt)
+                WindowReporter reporter, CancellationToken ct, string feedbackAttempt, NovaIssues.UsageOrigin origin)
             {
                 PipifySettingsSO settings = FindSettingsContaining(batch);
                 var checkpoint = new WindowUploadCheckpoint
@@ -72,6 +75,7 @@ namespace NovaFramework.Editor
                     MasterGuid = masterGuid, SettingsGuid = settingsGuid,
                     BatchIndex = settings.Batches.IndexOf(batch), BatchFingerprint = GetBatchFingerprint(batch),
                     NextStepIndex = nextStepIndex, FeedbackAttempt = feedbackAttempt, OutputPath = artifact.OutputPath,
+                    FeedbackDriver = origin.Driver, FeedbackParentAction = origin.ParentAction,
                     OutputFingerprint = GetArtifactFingerprint(artifact.OutputPath), Target = artifact.Target,
                     UploadPath = uploadInput.AabPath, UploadFingerprint = GetArtifactFingerprint(uploadInput.AabPath),
                     DevelopmentBuild = artifact.DevelopmentBuild, PackageName = artifact.PackageName
@@ -149,7 +153,7 @@ namespace NovaFramework.Editor
                     var checkpoint = JsonUtility.FromJson<WindowUploadCheckpoint>(raw);
                     if (Guid.TryParseExact(checkpoint?.FeedbackAttempt, "N", out _))
                         NovaIssues.ObserveImplementation("pipify-batch", "failed", checkpoint.Target.ToString(),
-                            step: "googleplay.upload_aab", reportId: checkpoint.FeedbackAttempt);
+                            step: "googleplay.upload_aab", reportId: checkpoint.FeedbackAttempt, origin: checkpoint.FeedbackOrigin);
                 }
                 catch (Exception) { /* 上报不参与已有的检查点清理。 */ }
             }

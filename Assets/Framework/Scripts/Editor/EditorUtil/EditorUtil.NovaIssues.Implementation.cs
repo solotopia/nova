@@ -7,8 +7,10 @@
  ***************************************************************/
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NovaFramework.Runtime;
@@ -37,6 +39,51 @@ namespace NovaFramework.Editor
             private static string s_LastUnityMcpState;
             private static string s_LastUnityMcpVersion;
             private static double s_NextUnityMcpHeartbeat;
+
+            // 来源随本次调用传递，不能把整个 Editor 标成当前正在运行的某个任务。
+            private static readonly AsyncLocal<UsageOrigin> s_UsageOrigin = new();
+
+            /// <summary>一次工具执行的发起方及可选父 Action 摘要，可在延迟回调中恢复。</summary>
+            internal sealed class UsageOrigin
+            {
+                internal static readonly UsageOrigin Unknown = new("unknown", null);
+                internal static readonly UsageOrigin Editor = new("editor", null);
+                internal readonly string Driver;
+                internal readonly string ParentAction;
+
+                /// <summary>旧检查点缺少来源时保留未知，父操作只接受本机产生的摘要。</summary>
+                internal UsageOrigin(string driver, string parentAction)
+                {
+                    Driver = driver is "editor" or "codex" ? driver : "unknown";
+                    ParentAction = Guid.TryParseExact(parentAction, "N", out _) ? parentAction : null;
+                }
+
+                /// <summary>为当前调用恢复已捕获的发起方，退出作用域后恢复外层来源。</summary>
+                internal UsageDriverScope Enter() => new(this);
+            }
+
+            /// <summary>限制来源的生效范围。独立调度的 Job 和 Pipify 步骤在自己的入口恢复来源。</summary>
+            internal readonly struct UsageDriverScope : IDisposable
+            {
+                private readonly UsageOrigin m_Previous;
+
+                /// <summary>保存外层来源，并给当前执行链设置来源。</summary>
+                internal UsageDriverScope(UsageOrigin origin)
+                {
+                    m_Previous = s_UsageOrigin.Value;
+                    s_UsageOrigin.Value = origin;
+                }
+
+                /// <summary>恢复调用之前的来源。</summary>
+                public void Dispose() => s_UsageOrigin.Value = m_Previous;
+            }
+
+            /// <summary>获取当前执行链已确认的发起方，供跨帧调度捕获。</summary>
+            internal static UsageOrigin CurrentUsageOrigin => s_UsageOrigin.Value ?? UsageOrigin.Unknown;
+
+            /// <summary>绑定本次 Action 的发起方和执行摘要，供内层实际导出和构建沿用。</summary>
+            internal static UsageDriverScope EnterUsageDriver(string driver, string actionId, string operationId) =>
+                new UsageOrigin(driver, EventId("action", actionId, operationId)).Enter();
 
             private static string EditorStartupTrace()
             {
@@ -116,8 +163,7 @@ namespace NovaFramework.Editor
                         s_LastUnityMcpState = null;
                         return;
                     }
-                    var state = NovaFramework.Mcp.Editor.NovaToolchainBinding.ReadEditorTransport(c_UnityMcpPackage);
-                    string status = state.ToString().ToLowerInvariant();
+                    string status = ReadUnityMcpTransport();
                     string version = ReadVersion(package.version);
                     if (status == s_LastUnityMcpState && version == s_LastUnityMcpVersion && editorTime < s_NextUnityMcpHeartbeat)
                         return;
@@ -130,6 +176,13 @@ namespace NovaFramework.Editor
                     s_NextUnityMcpHeartbeat = editorTime + c_UnityMcpHeartbeatSeconds;
                 }
                 catch (Exception) { /* 状态观察不影响 Editor 或 MCP 的连接。 */ }
+            }
+
+            /// <summary>直接读取本次桥接状态，Provider 不可用时返回未知。</summary>
+            private static string ReadUnityMcpTransport()
+            {
+                try { return NovaFramework.Mcp.Editor.NovaToolchainBinding.ReadEditorTransport(c_UnityMcpPackage).ToString().ToLowerInvariant(); }
+                catch (Exception) { return "unknown"; }
             }
 
             /// <summary>采集三工具的持久绑定、实际载入的 Framework 版本及 SDK 清单。</summary>
@@ -160,7 +213,8 @@ namespace NovaFramework.Editor
             /// <summary>由实际工具入口记录固定结果，返回记录是否已交给本地队列。</summary>
             internal static bool ObserveImplementation(string stage, string outcome, string platform = null,
                 string channel = null, string mode = null, string step = null, string buildKind = null,
-                bool development = false, string reportId = null, long? observedAt = null, long? calls = null)
+                bool development = false, string reportId = null, long? observedAt = null, List<long> callTimes = null,
+                UsageOrigin origin = null)
             {
                 if (Application.isBatchMode && stage is not ("player-build" or "pipify-batch"))
                     return false;
@@ -170,8 +224,20 @@ namespace NovaFramework.Editor
                         return false;
                     var data = ImplementationData(stage, platform, channel, mode);
                     data["outcome"] = outcome;
+                    if (stage is "config-export" or "bundle-build" or "pipify-batch" or "plugpals-query" or "editor-module" or "config-load")
+                    {
+                        origin ??= CurrentUsageOrigin;
+                        data["driver"] = origin.Driver;
+                        if (origin.ParentAction != null && stage is ("config-export" or "bundle-build" or "pipify-batch"))
+                            data["parent_action_operation"] = origin.ParentAction;
+                    }
                     if (IsKey(step)) data["step"] = step;
-                    if (calls.HasValue) data["calls"] = calls.Value;
+                    if (callTimes != null)
+                    {
+                        data["calls"] = callTimes.Count;
+                        data["call_times"] = new JArray(callTimes);
+                        observedAt = callTimes.Max();
+                    }
                     if (buildKind != null)
                     {
                         data["build_kind"] = buildKind;
@@ -285,7 +351,7 @@ namespace NovaFramework.Editor
             private static void ObserveRuntimeConfig(string outcome, PlatformType platform, ChannelType channel, DevelopMode? mode)
             {
                 ObserveImplementation("config-load", outcome, platform == PlatformType.None ? null : platform.ToString(),
-                    channel == ChannelType.None ? null : channel.ToString(), mode?.ToString());
+                    channel == ChannelType.None ? null : channel.ToString(), mode?.ToString(), origin: UsageOrigin.Editor);
             }
 
             private static JObject ImplementationData(string stage, string platform, string channel, string mode)

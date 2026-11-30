@@ -1,7 +1,7 @@
 ---
 id: PAT-148
 title: 广告收益打点与展示回调边界
-summary: 收益打点与协议共用批次，曝光通知按次
+summary: 加载报价按创意保存，展示收益逐笔通知，打点与协议共用累计批次
 category: module
 type: pattern
 status: active
@@ -12,6 +12,8 @@ aliases:
 keywords:
   - PAT-148
   - 广告收益打点
+  - 加载报价
+  - 迟到收益
   - Banner ILRD
   - ad_impression
   - RaiseShowCompleted
@@ -46,6 +48,8 @@ Banner ILRD 累计必须同时保存：
 - 已累计金额
 
 这两个值必须持久化到本地存档，防止游戏重启后丢失未满阈值的 Banner 收益批次。
+
+同一广告位可以连续加载不同创意。假设广告 A 关闭后已经缓存了 B，此时才收到 A 的实收收益。该笔收入仍归 A，下一次竞价使用 B 的加载报价。如果把 A 的实收写回广告位当前缓存，就会用上一条广告的金额给 B 排序。渠道应在收到收益时保留归属和金额，再交给业务通知及上报。玩家奖励资格由本次展示的广告格式和相应回调决定。
 
 ### 2. 聚合规则放在广告基类，不放单一渠道
 
@@ -150,7 +154,7 @@ descrip
 
 ## 关联
 
-当前实现与具体参数以 [广告模块索引](../../../../../UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Doc/INDEX.md) 和 [MAX 收益派发说明](../../../../../UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Doc/MaxAdPlugin.md#banner-收益打点) 为准；源码依据为渠道基类的 [AdChannelPluginBase.Track.cs](../../../../../UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.Track.cs)、[AdChannelPluginBase.RevenueReport.cs](../../../../../UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.RevenueReport.cs) 及 MAX 的 [MaxAdPlugin.Track.cs](../../../../../UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Track.cs)。本条记录共用批次的原因与确认边界，不保存当次测试结果或本地测试身份。
+在 `com.solotopia.nova.framework.sdk.ad` 包内，`Nova/Doc/INDEX.md` 说明协议和累计入口，`Nova/Doc/AdChannelPluginBase.md` 说明缓存报价及收益通知，`Nova/Doc/AdPluginEvents.md` 列出奖励字段取值。在 `com.solotopia.nova.framework.sdk.max` 包内，`Nova/Doc/MaxAdPlugin.md` 的「全屏广告曝光关联」列出晚到回调的归属边界。[定位已安装包的文档与源码](../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)
 
 - SDK 插件架构：[[ADR-022-sdk-plugin-architecture|ADR-022]]
 - SDK Plugin SOP：[[PAT-33-sdk-plugin-sop|PAT-33]]

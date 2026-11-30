@@ -204,6 +204,20 @@ namespace NovaFramework.Runtime
         protected abstract UniTask OnDisposeAsync(CancellationToken ct);
 
         /// <summary>
+        /// 读取最近一次发布的值，数据尚未发布时立即返回。
+        /// </summary>
+        /// <param name="key">框架内约定的数据键。</param>
+        /// <param name="value">已发布的值，尚未发布时为 null。</param>
+        /// <returns>当前槽位已发布数据时返回 true。</returns>
+        internal bool TryGetPublishedData(string key, out object value)
+        {
+            lock (m_DataLock)
+            {
+                return m_DataStore.TryGetValue(key, out value);
+            }
+        }
+
+        /// <summary>
         /// 按 key 异步获取数据槽位中的值。
         /// 值已就绪时立即返回；值未就绪时挂起，直到 PublishData 写入对应 key 或 ct 被取消。
         /// 取消语义：多个调用方可能共享同一个等待槽位；单个调用方取消只让该调用方抛

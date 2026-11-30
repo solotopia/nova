@@ -1,37 +1,30 @@
 ---
 name: nova-project-upgrade-framework
-description: Use when Nova 项目组要把当前 direct Nova Framework 从既有 registry 升级到明确最新或指定更高版本，并在 Unity 重载后验证 Skills 与 MCP 恢复时使用。
+description: Use when Nova 项目组要升级同一 registry 的 direct Framework，或说“继续上次升级验收”，需要在新会话中只读核对上次提交及重载后的 Skills、工具链和 MCP。
 ---
 
-# Nova 升级消费项目 Framework
+# Nova 消费项目 Framework 升级与验收
 
 触发后先读取当前 Framework 的 [Docs/START_HERE.md](../../../Docs/START_HERE.md)，作为所有 `nova-project-*` Skill 的共同底线。
 
 ## 渐进式披露
 
-先读取 [references/contract.json](references/contract.json)，冻结目标、来源、依赖闭包、确认门和恢复语义。仅在当前外部 UPM 宿主的包管理参数不明确时，读取它的 live 能力清单与当前 Schema；仅在重载后核验实际 Framework 与受管投影时，使用已解析 Framework 包内的 [Agents/Tools/nova_skills.py](../../Tools/nova_skills.py)。不要读取主仓 `.nova/`、`Minds/`、绝对路径或用 Framework 内的 C# Action 代替包外宿主。
+读取 [references/contract.json](references/contract.json) 选择用户目标。明确要求继续上次验收、断线后复查或重载后只查结果，先进入[继续上次升级验收](#继续上次升级验收)，即使机器上已经是目标版本。仅在用户发起新升级时比较目标版本并查询包外 UPM 宿主的实时写入能力。下文命令中的 `<FrameworkRoot>` 为当前工程实际解析的 Framework 包根。
 
-## 范围与前置门
+## 发起新的升级
 
-本 Operation 只升级当前消费项目 [Packages/manifest.json（定位）](../../../Docs/START_HERE.md#先确定框架位置与文档入口) 中的 direct `com.solotopia.nova.framework`：目标只能是同一已配置 registry 的远端 `latest`，或同一来源可解析的明确、更高版本。指定历史版本、降级、Git/file/local 来源、registry 切换、批量包升级或 Framework 发布均为 `not_applicable`。
+1. 只读冻结唯一项目根、direct `com.solotopia.nova.framework` 的 manifest 与 lock、脱敏后的 registry 身份和可达性、目标元数据及目标 Framework → Nova MCP 包 → 默认 Provider Adapter 的可解析闭包。把同一来源的 `latest` 固定为精确版本。新请求当前版本等于或高于目标、历史版本、降级、Git/file/local、来源切换、批量升级或发布均为 `not_applicable`。
+2. 用跨 reload 独立于 Framework 的包外 UPM 宿主核对 live Schema、工程归属、单包升级和 Resolve 能力。展示唯一版本差异、依赖和重载影响，以及项目本地回执的写入范围。用户确认冻结计划后再发起一次升级。来源、宿主、闭包或安全提交能力不明时返回 `blocked`。不手写 manifest，不用 Framework Action、菜单、反射或任意 C# 自升级。
+3. 用包外宿主已有的持久回执定位原调用。它须在新会话中仍可按工程、精确目标、registry 和已提交作业唯一读取。使用 Coplay `manage_packages` 时，其 `job_id` 随 Unity 的 SessionState 保存，退出 Editor 后可能丢失，按下面两步保留提交证据。旧版升级没有这些记录时按恢复分支判定；不从版本相等倒推是哪次升级。
+   - 发起前用宿主 `mcpforunity://project/info` 的 `data.projectRoot` 核实工程。执行 `python3 -B "<FrameworkRoot>/Agents/Tools/nova_framework_upgrade.py" --project-root <projectRoot> begin --target <精确版本>`，记下返回的 `attempt`。这一步只记录已确认的计划，不证明已提交。回执库固定在项目 `Library/Nova/AgentActions/FrameworkUpgrade/receipts.sqlite3`，不包含 registry 地址或凭据。Windows 的 Python 命令用 `py -3 -B`。
+   - 包外宿主以精确包名和版本提交。把该次 `manage_packages` 返回的原始响应 JSON（含 `success`、`data.job_id`、`data.operation`、`data.package_`），通过标准输入交给 `python3 -B "<FrameworkRoot>/Agents/Tools/nova_framework_upgrade.py" --project-root <projectRoot> submitted --attempt <attempt> --host-project <宿主返回的工程根>`。它只登记原作业编号及已知失败，不再发起 UPM 请求。如果只有计划、调用断线且没有返回值，留下“提交未证实”，不重试或补造回执。
+4. 当前会话提交后的 Resolve、断线或重载保持 `partial`。重连到同一项目后核对 manifest、lock、实际安装的 package.json 和编译结果，再以新包的 Catalog 和 `nova_skills.py doctor` 验证受管投影。按[工具链安装与验证](../../../Docs/Editor/EditorUtil/EditorUtil.AgentSkills/EditorUtil.AgentSkills.md)等待已触发的安装、绑定和复核；本次完整升级允许使用固定菜单 `Nova/Check and Setup AI Toolchain` 重试。菜单返回只表示已安排，缺项、超时或连接未证实保持 `partial`。
+5. 在当前会话确认本项目 Provider 的 MCP `tools/list` 可见 `nova_project_action`，再执行其只读 `describe`。CLI 可执行与实际连接当前 Editor 分别核验。新包提供自动反馈时按[任务开始时的审查检查](../../../Docs/Onboarding/NOVA_ISSUES.md#在-codex-任务开始时检查审查状态)核对；如需成员授权或暂缓，保留已安装结果，按该页处理。目标包的[重要更新说明](../../../Docs/Editor/EditorUtil/EditorUtil.ImportantUpdates/EditorUtil.ImportantUpdates.md)由成员亲自阅读确认。
 
-升级必须由 Framework 外部、跨 reload 仍独立的受控 UPM 宿主完成。先根据它当前公开的 live Schema 确认：只修改这个 direct dependency、触发并等待 Unity Resolve，且能在 domain reload 后重新连接核验。缺少任一能力，或无法证明目标 Framework 的 Nova MCP 默认 Adapter 依赖闭包可解析时，执行前返回 `blocked`。绝不调用 `nova_project_action`、Framework C# AgentAction、任意 C#、反射、菜单模拟或手写 [manifest.json（定位）](../../../Docs/START_HERE.md#先确定框架位置与文档入口) 来升级 Framework。
+## 继续上次升级验收
 
-## Freeze → Confirm → Upgrade → Recover
-
-1. 只读冻结唯一项目根、当前 manifest direct entry、当前 lock 解析版本与来源、脱敏后的 registry 身份和可达性、`latest` 或精确目标版本、目标元数据，以及目标 Framework → Nova MCP 包 → 默认 Provider Adapter 的可解析闭包。当前版本已等于或高于目标为 `not_applicable`；任何来源、版本、依赖或宿主不唯一为 `blocked`。记下项目原有的 Nova 自动反馈定义，供重载后核对。
-2. 展示唯一的 Framework 版本 diff、目标来源、预期 Resolve 影响、后续重载风险和验证清单。只有用户确认该冻结计划后，才调用外部宿主的一次升级；若宿主要求自己的确认，仍须按其精确 Schema 单独完成。
-3. 外部宿主提交 manifest 变更并触发 Resolve 后，连接中断、domain reload 或编译尚未稳定时只能返回 `partial`，保留已知的目标与宿主 receipt（如有）。不得自动重试、复用旧请求、清缓存、回滚或改写其它包。
-4. 重连到同一项目且 Unity 稳定后，先由包外宿主只读核验 direct manifest、packages-lock、目标 Framework 版本和同源解析。再从新解析的 Framework 读取其 [Agents/catalog.json](../../catalog.json)，以该版本 Catalog 的实际项数运行 `nova_skills.py doctor --project-root <projectRoot>`，确认投影没有 missing、modified、sourceChanged 或未完成事务。
-5. 新版本包含工具链检查时，等待安装或包升级后自动触发的 `[Nova AI 工具链]` 安装、绑定及复核结果；缺失项自动补齐并重试，不要求项目组另行安装。需要重试时仅调用固定菜单 `Nova/Check and Setup AI Toolchain`，等待异步检查结束，逐项报告官方插件、Unity CLI、Coplay Unity MCP、Nova MCP 和 Nova Skills 的证据。菜单返回只表示已安排检查；超时、未知状态或缺项均不能写成通过。旧版本没有该入口时保留具体未覆盖项，不能用任意 C# 或反射补装工具。完整检查语义见目标包 [Docs/Editor/EditorUtil/EditorUtil.AgentSkills/EditorUtil.AgentSkills.md](../../../Docs/Editor/EditorUtil/EditorUtil.AgentSkills/EditorUtil.AgentSkills.md)。
-6. 重新执行 MCP `tools/list`，确认 `nova_project_action` 已重新出现，再调用其只读 `describe` 验证当前项目的连接；不得用它补做 Framework 升级。Unity CLI 的命令可执行与连接 Editor 分开报告；自动流程只从固定官方入口安装缺失 CLI/插件、补齐 Pipeline 并绑定本项目 MCP；这些随安装升级自动执行，不另行要求项目组确认补装。当前聊天是否加载工具须现场验收。
-
-## 结果与不可越界项
-
-目标 Framework 含 Nova 自动反馈机制时，编译稳定后用新解析包的 [审查检查](../../../Docs/Onboarding/NOVA_ISSUES.md#在-codex-任务开始时检查审查状态) 加 `--task-start` 核对当前项目。返回 `blocked` 时暂停本次升级收尾，保留已完成的安装及验收结果，按[提示文案](../../../Docs/Onboarding/NOVA_ISSUES.md#建议启用反馈的提示文案) 等成员完成授权并开启，或明确选择暂不授权、继续停用。按审查检查说明复核后，从已安装版本继续收尾。遇到准备受阻时说明当前状态并指向 Unity Console。
-
-目标 Framework 含重要升级提示能力时，重载稳定后会从实际安装包的 [CHANGELOG.md（当前包定位）](../../../Docs/Editor/EditorUtil/EditorUtil.ImportantUpdates/EditorUtil.ImportantUpdates.md) 正式版本提取 `### Important` 并自动弹窗；跨版本声明按版本分组。外部宿主没有传入显式批次时按同步升级补查处理，不推断用户点击范围。窗口等待人工确认不等于 UPM 卡死；Agent 不得自动确认或修改 [Library/Nova/ImportantUpdates（定位）](../../../Docs/Editor/EditorUtil/EditorUtil.ImportantUpdates/EditorUtil.ImportantUpdates.md)，不得为关闭窗口重放升级。仅需解释时读取目标包 [Docs/Editor/EditorUtil/EditorUtil.ImportantUpdates/EditorUtil.ImportantUpdates.md](../../../Docs/Editor/EditorUtil/EditorUtil.ImportantUpdates/EditorUtil.ImportantUpdates.md)，分别报告安装核验与人工阅读状态。
-
-所有版本、来源、编译、Catalog 投影、工具链逐项证据及当前会话 `nova_project_action` 的只读连接核验均符合冻结目标时才为 `success`。写入前缺少外部 UPM 宿主、当前默认 Provider Adapter 或可解析闭包时为 `blocked`；写入已提交后因 Resolve、重载、编译、投影、工具链或 MCP 重连未完成时为 `partial`，只给出恢复核验路径，不回滚。
-
-本 Skill 不修改 ConfigMaster 或任何业务配置字段，不清 `Library` / PackageCache，不编辑已解析包，不处理 Samples、Scene、Prefab、Bundle、Player、SDK/Kit 业务配置、Git、发布或外部部署。
+1. 选择只读任务 `package.framework.upgrade.resume`。在同一工程运行 `python3 -B "<FrameworkRoot>/Agents/Tools/nova_framework_upgrade.py" --project-root <projectRoot> inspect` 读取最近一次记录；用户指明原作业时加 `--attempt <attempt>`，给出目标时加 `--target <精确版本>`。来自其他包外宿主或旧版安装时，也可使用原宿主持久记录，或原调用的可查回执及其冻结计划。必须对应同一项目根、direct Framework、精确目标、同一 registry 和宿主**已提交**的那一次作业。没有唯一可归属的记录、只有计划、项目或指定目标不符时返回 `blocked` 并说明缺哪项；不回退到更早记录或新升级。原目标是 `latest` 时沿用当时精确版本，不重新选今天的 latest。
+2. 已确认提交后，只读比对当前 direct manifest、packages-lock 中的来源与版本，以及**实际解析**包的身份、版本、包根和默认 Adapter 依赖。上述工具的 `manifest_and_lock_verified` 只覆盖 manifest 与 lock。校验同项目、该目标加载后的稳定编译结果。读取目标包的 [Catalog](../../catalog.json)，按实际数量运行 [nova_skills.py](../../Tools/nova_skills.py) 的 `doctor --project-root <projectRoot>`。核对六类结果 missing、modified、sourceChanged、resolutionChanged、uninitialized、interrupted 均为空。
+3. 只读取该目标安装后已有的 `[Nova AI 工具链]` 最终报告，核对官方插件启用、Unity CLI 与该 Editor 的连接、Coplay Unity MCP、Nova MCP 和 Nova Skills；安装包、CLI 可执行、安装目录和本地绑定不能代替当前连接。先用宿主只读项确认连到同一工程，再从**当前会话**的 `tools/list` 找到 `nova_project_action`，执行 `{"operation":"describe"}` 并核对成功响应。缺工具、会话尚未刷新或旧包未提供某项证据，逐项列出。
+4. 若目标版本提供反馈审查，只复用同工程、当前版本与当前成员有效的宿主审查结果；暂缓决定须在当日有效。审查状态未知或待成员处理时，说明状态并保留安装结果。重要提示只观察已有窗口或当前阅读状态，单独报告。此分支不执行升级或 Resolve、不准备或修复工具链、不重建 Skills 投影、不运行会创建临时文件的反馈查询，不提交反馈或写入暂缓记录，也不代替成员授权、确认弹窗或写已读标记。
+5. 只有同源安装、编译、Skills 投影、工具链、当前会话只读连接和适用反馈审查都有证据时，整体验收为 `success`。提交已证实但解析有漂移、原作业失败或任一必要证据欠缺，保留 `partial` 并列出已通过项和下一项可只读复核的证据；人工阅读状态另列。验收不修改回执、业务配置或包缓存，也不回滚、重放、发布或部署。

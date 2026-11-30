@@ -1159,22 +1159,19 @@ class NovaSkillsToolTests(unittest.TestCase):
         self.assertIn("nova-project-integrate-sound", agents_index)
         self.assertIn(f"当前 {len(catalog['skills'])} 项能力", docs_index)
         self.assertIn("大厅 BGM", quick_start)
-        router_sound_ambiguity_line = next(
-            line
-            for line in router_content.splitlines()
-            if line.startswith("| BGM / 背景音乐 / 点击音效 / 声音 |")
-        )
-        router_sound_route_line = next(
-            line
-            for line in router_content.splitlines()
-            if "nova-project-integrate-sound" in line
-        )
-        self.assertIn(
-            "真实 AudioClip、Collector、地址、Sound 表、声音组、加载入口、业务触发、停止生命周期和实际播放成功探针",
-            router_sound_ambiguity_line,
-        )
-        for boundary in ("声音表", "真实 AudioClip", "Collector", "地址", "声音组", "播放/停止", "加载 Owner", "触发代码", "实际播放与停止", "nova-project-integrate-sound"):
-            self.assertIn(boundary, router_sound_route_line)
+        router = agents_root / "Skills/nova-project-router/SKILL.md"
+        self.assertIn(sound_root / "SKILL.md", markdown_local_targets(router, router_content))
+        tasks = json.loads((agents_root / "coverage.json").read_text(encoding="utf-8"))["userTasks"]
+        for phrase, task_id in (("只导出声音表", "sound.export"), ("给按钮加点击音效", "sound.integrate")):
+            with self.subTest(phrase=phrase):
+                self.assertEqual([task_id], [task["id"] for task in tasks if phrase in task["goal"]])
+                self.assertIn(task_id, router_content)
+        export_task = next(task for task in tasks if task["id"] == "sound.export")
+        profile = next(item for item in contract["taskProfiles"] if item["id"] == export_task["profile"])
+        self.assertIn("sound.export", profile["taskIds"])
+        self.assertNotIn("sound.integrate", profile["taskIds"])
+        self.assertEqual("compile", profile["minimumEvidence"])
+        self.assertIn("artifact", profile["additionalEvidence"])
         self.assertIn("$nova-project-integrate-sound", openai_yaml)
         for relative_path in (
             "SKILL.md",

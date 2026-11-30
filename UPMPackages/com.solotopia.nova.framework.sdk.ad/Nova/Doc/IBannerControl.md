@@ -52,13 +52,19 @@ public interface IBannerControl
 }
 ```
 
-> 先 `IAdPlugin.RequestAsync(AdFormat.Banner)` 创建并加载广告。首次显示重新选择当前就绪渠道，能发现后台重试或取消等待后成功加载的结果；无就绪渠道时记录 Warning。`AdPlugin.TryShowBanner()` 提供 bool 反馈，接口签名保持不变，true 不代表曝光。显示后控制固定作用于该实例，Hide 保留归属，Destroy 清除归属和预加载候选；首次显示前控制使用请求成功时的候选。没有目标时控制为空操作，自适应高度为 -1。所有控制方法由 Unity 主线程调用，详见 [Banner 归属](./AdPlugin.md#7-请求展示和渠道所有权)。
+> 各控制方法在 Unity 主线程调用。首次显示时聚合选择就绪渠道，之后沿用该实例。`AdPlugin.TryShowBanner()` 返回是否发出显示调用，实际曝光由广告平台记录。[Banner 归属](./AdPlugin.md#7-请求展示和渠道所有权)
 
-当前 MAX 的坐标与宽度直接转成整数传给原厂，Android 使用 dp，iOS 使用 points；高度 helper 也没有密度换算。`GetAdaptiveBannerHeight()` 的默认宽度直接取 Unity `Screen.width`，不能据此认为返回值是 Canvas 像素。需要指定宽度时传入原生单位，并在布局端核对转换。
+`RequestBannerAsync` 首次加载期间，隐藏会撤回本次自动显示。此时若还没有就绪的 Banner，调用 `ShowBanner()` 只会尝试立即显示。等原请求成功且页面仍需展示，再手动显示即可。加载期间销毁会结束本次请求。[请求期间各项操作的结果](./AdPlugin.md#一次请求并显示-banner)
+
+MAX 的 Banner 使用原生逻辑单位，Android 为 dp，iOS 为 points。`GetAdaptiveBannerHeight()` 默认把 `-1f` 传给 MAX，由原厂按当前屏幕方向的逻辑宽度计算高度。指定宽度时按相同单位传入，返回高度也按原生逻辑单位换算到 Canvas。`SetBannerWidth` 和向量坐标仍先取整数再传给 MAX。
+
+在主线程销毁 Banner 后，可以同一帧再次请求。对于通用预加载 `RequestAsync(AdFormat.Banner)`，销毁正在加载的视图会结束该视图所在组的等待，其他仍在加载的组可以完成通用请求。
 
 ---
 
 ## §11 使用示例
+
+页面需要立即显示时，使用具体类 `Nova.SDK.Get<AdPlugin>().RequestBannerAsync(ct: ct)`。加载中也可以调用下方的隐藏或销毁接口。以下示例演示先预加载、后手动显示的用法。[默认自动显示与取消规则](./AdPlugin.md#一次请求并显示-banner)
 
 ```csharp
 // 通过 IAdPlugin 直接调用（IAdPlugin 继承 IBannerControl，无需额外转型）
@@ -88,5 +94,5 @@ float nativeHeight = ad.GetAdaptiveBannerHeight();
 ## §13 关联文档
 
 - [IAdPlugin.md](./IAdPlugin.md) — 继承 IBannerControl 的聚合调度接口
-- [AdChannelPluginBase.md](./AdChannelPluginBase.md) — Banner 方法 virtual 空实现，Banner 渠道按需重写
+- [AdChannelPluginBase.md](./AdChannelPluginBase.md#banner-控制) — MAX 和 AdMob 共用的显隐、刷新和销毁流程
 - [Data.md](../../README.md#跨包文档定位)（`com.solotopia.nova.framework` 包内 `Docs/Runtime/Modules/SDK/Definitions/Data.md`） — BannerPosition 枚举

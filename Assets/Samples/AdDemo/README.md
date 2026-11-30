@@ -1,12 +1,16 @@
 # AdDemo
 
-本 Sample 展示广告聚合插件的请求、就绪查询、全屏展示与 Banner 控制，业务 View 为 `NovaFramework.Sdk.Ad.Samples.Runtime.DemoAdView`。当前渠道选项固定为 MAX。独立 AdMob 包已有 UMP、原厂初始化、四格式加载、展示及 Ready 实现，但本 Sample 未接入该渠道；其官方 SDK 安装条件与展开 ID 的调度限制见独立包文档。
+AdDemo 默认使用 MAX，可在 Android 或 iOS 上测试加载、就绪、全屏展示及 Banner 控制。独立 AdMob 可按下文步骤选装。登录后在「广告渠道」中选择渠道，默认选择 MAX。启用独立 AdMob 后，可选中 **AdMob** 请求插屏或激励，等该渠道就绪再播放。切换广告渠道时页面会销毁旧渠道的 Banner。[渠道选择](Scripts/Runtime/UIs/DemoAdView/DemoAdView.cs) · [按钮实现](Scripts/Runtime/UIs/DemoAdView/DemoAdView.Methods.cs)
+
+登录后，「广告渠道」和「广告调试器」并排显示。左侧选择广告渠道，右侧打开调试器，调试器默认是「无」。在 Android 或 iOS 真机上，渠道初始化成功后，选 **AdMob** 打开 Google Ad Inspector，选 **MAX** 打开 AppLovin Mediation Debugger。AdMob 需要先将设备设为测试设备。选完后调试器下拉框自动回到「无」，关闭弹窗后可再次选择同一项。打开调试器时，当前广告渠道和 Banner 均保留。AdDemo 已关闭 MAX 初始化时自动打开调试器的配置。[Google Ad Inspector 测试设备说明](https://developers.google.com/admob/unity/ad-inspector)
+
+Android 和 iOS 共用示例内的 `GoogleMobileAds/Resources/GoogleMobileAdsSettings.asset`。通过 Unity 移动它可保留 GUID，文件名须保持为 `GoogleMobileAdsSettings.asset`，并直接放在某个 `Resources` 目录下。Google SDK 构建前会检查项目根下的 `Assets/GoogleMobileAds/link.xml`，缺失时复制。Nova 开发仓已将这个自动生成目录和目录的 `.meta` 加入 Git 忽略规则。示例随附的两份资产可在这里查看。[Settings](GoogleMobileAds/Resources/GoogleMobileAdsSettings.asset) · [示例裁剪规则](GoogleMobileAds/link.xml)
 
 ## 先登录，再操作广告
 
 页面打开时只显示交互区的“登录”按钮，广告渠道、请求、就绪检查、展示及 Banner 控件全部隐藏。点击登录会调用 `Nova.Network.Kit<Login>().Async(string.Empty, string.Empty, false)`；成功后隐藏登录按钮并显示广告控件，失败时保留登录按钮供重试。标题栏与反馈区仍可使用。关闭再打开页面需要重新点击登录；关闭页面不会取消 GameLogin 的身份请求，旧页面的迟到结果不会修改新页面。
 
-本示例需要安装 `com.solotopia.nova.framework.kit.network.gamelogin`，可从 `Nova → Open PlugPals → 外网仓库` 安装。该依赖在 Sample 描述符和 Runtime asmdef 中声明，不是广告基础包的强制依赖；直接通过 Unity Package Manager 导入 Sample 时仍须确认已经安装。`ConfigMaster` / `ConfigRuntime` 的 `LoginKitConfig.LoginCmdName` 使用 `GameAccountLogin`，对应 NetworkCmd 表源、正式 JSON 和生成访问属性中的 `HTTP_POST /v1/user/loginV1`；沿用现有 `GameServer`。Prefab 的 `m_LoginButton` 已绑定 `LoginButton`，广告交互区默认隐藏。广告 SDK 初始化仍由现有预加载流程负责。维护预制体时，登录按钮须正确赋给 `m_LoginButton`，且为 `m_InteractionRoot` 的直接子节点；代码以这个关系互斥显示登录按钮和其他广告控件，不能只新增脚本字段而漏掉 Prefab 绑定。
+导入 AdDemo 前，打开 **Nova → Open PlugPals**。按原样使用示例时，在外网仓库的「SDK」分类安装 MAX（`com.solotopia.nova.framework.sdk.max`）、TGA（`com.solotopia.nova.framework.sdk.tga`）、AppsFlyer（`com.solotopia.nova.framework.sdk.appsflyer`）和 Firebase（`com.solotopia.nova.framework.sdk.firebase`），在「业务核心」分类安装 GameLogin（`com.solotopia.nova.framework.kit.network.gamelogin`）。示例的默认配置启用了这四个 SDK，GameLogin 用于页面登录；正式构建还会按示例清单复制 MAX、TGA 和 GameLogin 的 AOT 元数据。`ConfigMaster` / `ConfigRuntime` 的 `LoginKitConfig.LoginCmdName` 使用 `GameAccountLogin`，对应 NetworkCmd 表源、正式 JSON 和生成访问属性中的 `HTTP_POST /v1/user/loginV1`；沿用现有 `GameServer`。Prefab 的 `m_LoginButton` 已绑定 `LoginButton`，广告交互区默认隐藏。广告 SDK 初始化仍由现有预加载流程负责。维护预制体时，登录按钮须正确赋给 `m_LoginButton`，且为 `m_InteractionRoot` 的直接子节点；代码以这个关系互斥显示登录按钮和其他广告控件，不能只新增脚本字段而漏掉 Prefab 绑定。
 
 ## 广告组配置
 
@@ -18,13 +22,19 @@
 
 配置源为 [Editor/ConfigMaster.asset](./Editor/ConfigMaster.asset)，正式 Config 导出物为 [Configs/ConfigRuntime.asset](./Configs/ConfigRuntime.asset)。旧序列化字段由 `FormerlySerializedAs` 迁移。编辑时选择目标 Platform / Channel / DevelopMode 坐标，保存 Master，再正式导出该坐标的 Runtime 配置，核对原始组串、展开真实 ID 与全局间隔秒数；配置导出受 Unity Active BuildTarget 门禁约束。
 
-当前 Runtime 配置使用启用的 MAX 渠道，激励、插屏和 Banner 各保留一个真实 ID，开屏列表为空。Master 中广告聚合面板当前按 Platform 取数（`ByPlatform=1`，`ByChannel=0`，`ByDevelopMode=0`）；修改时仍应核对当前编辑坐标和实际导出结果。正式配置不包含示例多组广告 ID。
+示例默认启用 MAX。Android、iOS 的 AdMob 渠道配置保留，默认关闭。导入公开示例后，先在当前平台填写自己项目的应用 ID、SDK Key 和广告位，再从 Config 导出运行配置。
+
+要测试独立 AdMob，先安装下文说明的渠道包，在 Config 的「广告聚合」中启用该平台的 AdMob 并填写 ID。使用 HybridCLR 补充该程序集元数据时，在 Config 的 HybridCLR 面板添加 `NovaFramework.SDK.AdMobAdPlugin.Runtime.dll`，源为 `HybridCLRData/AssembliesPostIl2CppStrip/{ActiveBuildTarget}/NovaFramework.SDK.AdMobAdPlugin.Runtime.dll`，目标为导入后示例的 `Dlls/AOTMetas/NovaFramework.SDK.AdMobAdPlugin.Runtime.dll.bytes`，资源地址为 DLL 文件名。保存配置并重新导出该平台的 Runtime 后，再生成并复制 AOT 元数据、构建资源并测试广告。[示例 Runtime 配置](Configs/ConfigRuntime.asset)
+
+iOS 同时测试这两个渠道时，在独立 AdMob 填写 `AppIdIOS`。MAX 如也填写 `AdMobAppIdIOS`，两者须相同。重新导出该坐标的配置并构建后，可在 Xcode 工程的 `Info.plist` 中核对 `GADApplicationIdentifier`。[构建配置说明](#跨包文档定位)
 
 ## 广告收益上报
 
-MAX Banner 后台协议与 ad_ilrd 共用一份累计和存档，当前阈值为 5：前四次保存，第五次在 `TrackMaxAdIlrd` 派发时上传同一批总金额，广告位取本次回调 ID。全部打点目标不可用时保留累计，后台请求同步等待；恢复后只随一次 ILRD 派发触发协议。批次清理不等待网络确认，网络失败只记录警告。AdMob 尚无独立分析 ad_ilrd，在 Paid 处显式使用共享累计入口。非 Banner 不受阈值影响，ad_impression 和原始收益通知仍逐次触发。协议条数按批次计，不携带曝光次数。
+在 Android Logcat 或 iOS 控制台筛选 `AD_OBJ_PRICE`，可查看 AdMob 插屏或激励加载时的单次展示价格。例如 `valueMicros=192` 对应 `revenueUSD=0.000192`、`ecpmUSD=0.192`。取不到价格时加载结果填 0。播放后筛选 `原厂收益回调`，用相同的 `format`、`placement`、`loadTicks` 对照 Google 给出的展示收益。两条日志都需要移动端 Player 启用 Nova Debug 日志。[AdMob 加载价与展示收益](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.admob` 包内 `Nova/Doc/AdMobAdPlugin.md#插屏和激励的加载价格`）
 
-收益上报与广告加载、预载相互独立。当前 Sample 初始化完成后不会自动请求 Rewarded、Interstitial 或 AppOpen，Banner 也不会因初始化自动创建；业务仍需显式调用 `RequestAsync`，再按事件和 `IsReady` 结果决定展示。
+MAX Banner 的 `ad_ilrd` 和后台收益协议共用一份累计。当前阈值为 5，前四笔保存，第五笔在 ILRD 派发时用同一批总金额及最后一笔的广告位上报。打点目标全部不可用时保留累计，恢复后随一次 ILRD 派发。派发后清批，网络失败会记录警告。独立 AdMob 收到 Google `OnAdPaid` 后，在本渠道累计 Banner 收益，全屏收益按笔上报。`RevenuePaid` 逐笔通知业务，协议条数按发送批次计算。
+
+全屏广告按钮通过 `RequestChannelAsync` 请求所选渠道，再用 `IsChannelReady` 检查就绪后展示。Banner 的请求按钮会在加载成功后自动显示所选渠道的横幅。
 
 当前 [Editor/ConfigMaster.asset](Editor/ConfigMaster.asset) 的广告全局配置已将 `m_RevenueReportCmdName` 设置为 `AdRevenueReport`。渠道在自己的收益派发入口显式调用基类 `StartRevenueReport`：MAX 为 `TrackMaxAdIlrd`，AdMob 为 `TrackAdMobRevenue`。基类生成稳定的 `report_id`，由 `Services/AdRevenueReportNetService.cs` 发送 `PbNetIAAReportReq`；业务页面无需直接调用网络接口。`RaiseRevenue` / `RaiseRevenueImmediately` 只通知原始收益。
 
@@ -46,9 +56,9 @@ MAX Banner 后台协议与 ad_ilrd 共用一份累计和存档，当前阈值为
 
 [AdDemo.unity](./AdDemo.unity) 是本地演示场景。`ProcedurePreload` 按顺序加载 Persist、Localization、Network，等待 `Nova.SDK.InitializeTask`，再加载 Table、UI、Sound、Vibrate，之后进入 `ProcedurePlaying` 并通过 `Nova.UI.OpenUIViewAsync<DemoAdView>()` 打开页面。
 
-当前源码通过 `Nova.SDK.TryGet(out AdPlugin adPlugin)` 获取聚合插件；找不到时在反馈区提示不可用。等待聚合 SDK 初始化任务结束，仅表示配置和聚合初始化步骤已执行，不能替代 MAX 原厂初始化或 `IsReady(format)` 检查。
+页面通过 `Nova.SDK.TryGet(out AdPlugin adPlugin)` 获取聚合插件。反馈区会提示插件不可用、所选渠道的请求结果和就绪状态。[Demo 广告调用](Scripts/Runtime/UIs/DemoAdView/DemoAdView.Methods.cs)
 
-当前仓内包清单为 `sdk.ad@1.2.2` 与 `sdk.max@0.2.1`；MAX 包依赖 `com.applovin.mediation.ads@8.6.6` 及其原厂适配器，实际原生依赖由消费工程解析。iOS 接入前还须核对 [MAX 构建处理器](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.max` 包内 `Nova/Doc/MaxAdPluginBuildProcessor.md`） 中适配器声明与 Pod/SPM 归属脚本的一致性，当前版本差异不能用 Editor 初始化成功代替。本 Sample Runtime asmdef 为 `NovaFramework.Sdk.Ad.Samples.Runtime`，`autoReferenced=false`，排除 WebGL 并声明 `!UNITY_WEBGL`。本 Sample 不提供 WebGL 广告运行验证。
+示例使用广告聚合包 `com.solotopia.nova.framework.sdk.ad`。测试独立 AdMob 需要 `com.solotopia.nova.framework.sdk.admob`，该包通过 OpenUPM 引入 `com.google.ads.mobile` 11.7.0。Nova 开发工程使用本地 UPM 包，其他项目可从持有的包源码安装，或在有访问权限的 PlugPals 内部云仓库选择已分发版本。测试 MAX 使用 `com.solotopia.nova.framework.sdk.max` 和其适配器。请在 Android 或 iOS Player 验证广告，Sample 的 Runtime 程序集排除了 WebGL。[渠道包与 iOS 构建说明](#跨包文档定位)
 
 ## 业务调用与参数
 
@@ -56,28 +66,32 @@ MAX Banner 后台协议与 ad_ilrd 共用一份累计和存档，当前阈值为
 
 | 操作 | 当前调用 | 反馈含义 |
 |---|---|---|
-| 请求激励 / 插屏 / 开屏 | `RequestAsync(format, customProps, token)` | 返回 `AdLoadResult`；页面按 `Success` 显示成功或本轮失败 |
-| 查询激励 / 插屏 / 开屏就绪 | `IsReady(format)` | 返回当前任一渠道是否有该格式可播广告 |
-| 展示激励 / 插屏 / 开屏 | `ShowAsync(format, customProps, token)` | 返回 `UniTask`，页面只显示“播放调用完成”；实际展示与奖励看事件 |
-| 请求 Banner | `RequestAsync(AdFormat.Banner, customProps, token)` | 成功后记录预加载候选，不改变已显示实例归属 |
-| 显示 / 隐藏 / 销毁 Banner | `TryShowBanner()` / `HideBanner()` / `DestroyBanner()` | 首次显示重新选择就绪渠道，之后固定控制该实例；Hide 保留归属，Destroy 清除 |
+| 打开广告调试器 | `TryOpenChannelDebugger(channel, onError)` | `true` 表示已向所选渠道发出打开请求。AdMob 打开失败时在反馈区显示原厂原因 |
+| 请求激励 / 插屏 / 开屏 | `RequestChannelAsync(channel, format, customProps, token)` | 返回所选渠道本轮的 `AdLoadResult` |
+| 查询激励 / 插屏 / 开屏就绪 | `IsChannelReady(channel, format)` | 查询所选渠道该格式是否可播 |
+| 展示激励 / 插屏 / 开屏 | `ShowChannelAsync(channel, format, customProps, token)` | 调用所选渠道，展示和奖励结果见事件 |
+| 请求 Banner | `RequestBannerAsync(channel, customProps: customProps, ct: token)` | 加载所选渠道的首个 Banner 广告位，成功后自动显示 |
+| 显示 / 隐藏 / 销毁 Banner | `TryShowChannelBanner(channel)` / `HideChannelBanner(channel)` / `DestroyChannelBanner(channel)` | 显示、隐藏或销毁所选渠道的 Banner |
 
 `BuildAdCustomProps` 每次构造新的 `Dictionary<string, object>`，字段如下：
 
 | key | value |
 |---|---|
 | `debug_ui` | `true` |
-| `debug_ad_channel` | 当前 `m_SelectedAdChannel.ToString()`，本 Demo 为 `"MAX"` |
+| `debug_ad_channel` | 「广告渠道」下拉框所选的 `"MAX"` 或 `"AdMob"` |
 | `debug_format` | `format.ToString()`，如 `"Rewarded"`、`"Interstitial"`、`"Banner"`、`"AppOpen"` |
 | `debug_custom_data` | 对应格式输入框的非空原始文本；空文本或输入框缺失时不写此 key |
 
-`debug_ad_channel` 是调试属性，不是渠道路由参数；下拉框回调固定选择 MAX，实际请求仍由聚合层广播到全部已注册渠道，格式未配置等条件由各渠道返回失败。展示按全局 `EnableBidding` 选择收益最高的就绪渠道，关闭竞价则按渠道配置顺序选择首个就绪渠道。`customProps` 用于渠道广告打点追加属性；`debug_custom_data` 不是已实现的原厂回传参数或奖励凭据，也不替代广告位 ID。
+页面将所选渠道作为 `channel` 参数传入请求、就绪查询和展示。选中 AdMob 后，即使 MAX 已有就绪广告，该次操作也只会使用 AdMob。`debug_ad_channel` 和 `debug_custom_data` 是打点的附加属性。业务需要跨渠道选择时可使用聚合接口 `IAdPlugin.RequestAsync` 和 `ShowAsync`。
 
 本轮所观察的全部有效广告组失败会返回失败，已启动的组继续后台重试；配置错误、格式未配置或渠道不可用不代表存在正在运行的组。单次 `AdLoadFailed` 只代表某个 ID 的尝试失败，后续 ID 仍可能继续成功。
 
-任一全屏广告仍在原生展示时，新全屏 `ShowAsync` 会发布 `ShowFailed`（`Busy(-12)`）并正常返回；没有就绪渠道时会记录警告并跳过。因此页面的“播放调用完成”或 Banner 按钮反馈不能作为原厂广告已展示的证明。
+任一全屏广告仍在原生展示时，新的定向展示也受全局占用限制，触发 `ShowFailed`（`Busy(-12)`）。所选渠道没有就绪广告时，页面会提示并跳过播放。
 
-Banner 显示按钮仅在 `TryShowBanner()` 返回 true 时提示“已发出 Banner 显示调用”；返回 false 时给出警告，不再无条件提示成功。首次请求失败后的后台重试或取消等待后加载成功仍可由该按钮发现。MAX / AdMob 只有首个配置 Banner ID 就绪才可被选择，其他 ID 的原厂 loaded 日志不能证明该首 ID 或聚合显示归属已准备好。
+点一次「请求 Banner」，所选渠道的首个 Banner 加载成功后会自动显示。可以用下面的顺序验证按钮行为。
+
+- 首次加载中点「隐藏」，随后在就绪前点「显示」，反馈区会提示「当前没有可显示的 Banner，请先请求并等待加载成功。」加载成功后横幅仍然隐藏，此时再点一次「显示」即可显示已加载的广告。
+- 加载中点「销毁」会结束当前请求并释放视图。再点「请求 Banner」会创建新视图，等待新视图自己的加载结果。
 
 ## 事件与生命周期
 
@@ -95,7 +109,7 @@ Banner 显示按钮仅在 `TryShowBanner()` 返回 true 时提示“已发出 Ba
 
 后四项使用容量 32 的 Replay 事件，重新打开页面可能补收到历史通知；前三项使用 Sticky 事件，不能把补发记录当作本次按钮操作的新结果。全局事件并非本次请求专属，也没有用 `debug_ad_channel` 过滤。
 
-MAX 激励的 `RewardGranted` 以官方奖励回调为准，关闭结果保留该状态；MAX 插屏展示与关闭结果的 `RewardGranted=true`，开屏为 `false`。本 Demo 只显示结果，没有业务发奖逻辑，不能仅凭 `ShowCompleted` 或 `ShowAsync` 返回为激励发奖。
+在 AdMob 和 MAX 的日志中，插屏和开屏的 `ShowCompleted` 与 `AdClosed` 都显示 `rewardGranted=True`、`Completed=False`。激励视频展示时两个值均为 `False`，收到本次渠道奖励回调后，关闭日志才显示两者均为 `True`。Demo 展示回调结果，实际发奖由业务处理。
 
 关闭 Demo 页面只取消业务等待和事件订阅，不取消已经发出的原生 Load / Show，也不释放聚合插件或终止渠道后台重试。全屏占用保持到真实关闭或展示失败终态，不能通过取消页面等待立即释放。
 
@@ -105,7 +119,7 @@ MAX 激励的 `RewardGranted` 以官方奖励回调为准，关闭结果保留�
 
 ## 验证边界与相关文档
 
-真实填充、断网、切后台、过期广告、全屏互斥、收益和奖励结果需要 Android / iOS 真机及有效广告后台配置验证。编辑器中的配置保存、静态源码对照和按钮调用日志不能替代这些验证；开屏当前未配置真实 ID，不具备本 Sample 的开屏播放验收条件。
+真实填充、展示、收益和奖励结果需要用有效的后台配置在 Android 或 iOS 设备上验证。测试开屏时，启用 AdMob 并填写有效开屏广告位，再在页面选择 AdMob。MAX 的开屏列表为空。[示例 Runtime 配置](Configs/ConfigRuntime.asset)
 
 - [广告聚合文档索引](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/INDEX.md`）
 - [广告聚合配置与统一间隔](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/AdPluginConfig.md`）
@@ -129,5 +143,5 @@ MAX 激励的 `RewardGranted` 以官方奖励回调为准，关闭结果保留�
 |---|---|---|
 | `com.solotopia.nova.framework` | `Docs/INDEX.md` | `Docs/Onboarding/PROJECT_STRUCTURE.md` |
 | `com.solotopia.nova.framework.sdk.ad` | `Nova/Doc/INDEX.md` | `Nova/Doc/AdPluginConfig.md`<br>`Nova/Doc/AdPluginEvents.md`<br>`Nova/Doc/INDEX.md`<br>`Nova/Doc/INDEX.md#广告收益上报-proto-协议层` |
-| `com.solotopia.nova.framework.sdk.admob` | `Nova/Doc/INDEX.md` | `Nova/Doc/INDEX.md` |
+| `com.solotopia.nova.framework.sdk.admob` | `Nova/Doc/INDEX.md` | `README.md`<br>`Nova/Doc/AdMobAdPlugin.md#插屏和激励的加载价格` |
 | `com.solotopia.nova.framework.sdk.max` | `Nova/Doc/INDEX.md` | `Nova/Doc/MaxAdPlugin.md`<br>`Nova/Doc/MaxAdPluginBuildProcessor.md` |

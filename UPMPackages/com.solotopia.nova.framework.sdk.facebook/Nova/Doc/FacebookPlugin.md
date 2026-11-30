@@ -19,6 +19,7 @@
 | `SetUserId(string userId)` | Syncs the Nova business user id to Facebook App Events through `FB.Mobile.UserID`. |
 | `TrackEvent(TrackEvent evt)` | Logs a Facebook App Event from the common Nova event payload. |
 | `TrackEvent(string eventName, Dictionary<string, object> parameters)` | Logs a Facebook App Event through `FB.LogAppEvent`. |
+| `TrackEvent(string eventName, float? valueToSum, Dictionary<string, object> parameters)` | Logs a Facebook App Event with an explicit numeric value, such as revenue from one ad impression. |
 
 ## Config
 
@@ -91,6 +92,27 @@ me/friends?fields=id,name,picture
 ## Acquisition Tracking
 
 `FacebookPlugin` implements `IAcquisitionTrackPlugin` for 投放 / 买量转化事件. `TrackEvent` forwards events to Facebook App Events through `FB.LogAppEvent`; empty event names are ignored. Parameter dictionaries may be `null`; empty keys and `null` values are skipped, primitive values are preserved, and unsupported objects are converted with `ToString()`.
+
+上报 `AdImpression` 的本次展示收入时，获取已就绪的具体 `FacebookPlugin`，调用三参数重载：
+
+```csharp
+using System.Collections.Generic;
+using Facebook.Unity;
+using NovaFramework.Runtime;
+using NovaFramework.SDK.Facebook;
+
+var parameters = new Dictionary<string, object>
+{
+    [AppEventParameterName.Currency] = "USD"
+};
+
+float adImpressionValue = 0.0025f; // 替换为本次广告展示收入，单位与币种一致。
+Nova.SDK.Get<FacebookPlugin>().TrackEvent("AdImpression", adImpressionValue, parameters);
+```
+
+三参数重载将 `valueToSum` 原样传给 `FB.LogAppEvent` 的第二参数；`0` 会保留，`null` 表示不提供数值。参数字典里的币种不会自动设置金额。原有二参数调用及 `TrackEvent` 通用载荷仍以 `valueToSum = null` 上报；通用 `IAcquisitionTrackPlugin` 接口不提供金额入口。三参数重载的字典参数必须显式传入，无附加参数时传 `null`，以保持旧写法 `TrackEvent(eventName, null)` 无歧义。
+
+Facebook SDK 必须已初始化；无需先进行 Facebook 登录。未初始化时本次事件会跳过，不排队补发。日志“已交给 SDK”仅证明本地调用，Meta 后台接收和金额仍需通过真机事件验证。
 
 This interface intentionally does not expose `SetUserProperty`, because Facebook App Events integration in this package only needs user id sync and event logging.
 

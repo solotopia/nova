@@ -69,10 +69,17 @@ namespace NovaFramework.Editor
             public static async UniTask<IReadOnlyList<ToolchainItem>> ProvisionHostToolsAsync(CancellationToken cancellationToken = default)
             {
                 await UniTask.SwitchToMainThread(cancellationToken);
+                var context = CaptureHostProvisioningContext();
+                return await UniTask.RunOnThreadPool(() => ProvisionHostTools(context, cancellationToken), cancellationToken: cancellationToken);
+            }
+
+            /// <summary>在主线程冻结本工程身份和宿主路径，供工具部署及快照只读探测共用。</summary>
+            private static HostProvisioningContext CaptureHostProvisioningContext()
+            {
                 string userDirectory = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
                 string codexHome = System.Environment.GetEnvironmentVariable("CODEX_HOME");
                 string projectRoot = ResolveProjectRoot();
-                var context = new HostProvisioningContext
+                return new HostProvisioningContext
                 {
                     ProjectRoot = projectRoot,
                     UserDirectory = userDirectory,
@@ -89,7 +96,27 @@ namespace NovaFramework.Editor
                         .Any(package => package != null && package.name == "com.unity.pipeline"
                             && (package.errors == null || package.errors.Length == 0)),
                 };
-                return await UniTask.RunOnThreadPool(() => ProvisionHostTools(context, cancellationToken), cancellationToken: cancellationToken);
+            }
+
+            /// <summary>现场核对 Unity CLI 的安装和指定工程的连接；只执行版本和状态查询。</summary>
+            internal static async UniTask<string> ObserveSnapshotUnityCliAsync()
+            {
+                var context = CaptureHostProvisioningContext();
+                return await UniTask.RunOnThreadPool(() =>
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                    string state = "unverified";
+                    try
+                    {
+                        string unity = FindVerifiedHostCli(context, false, timeout.Token, out _);
+                        if (unity == null) return state;
+                        state = "installed";
+                        if (context.PipelineRegistered && ReadHostUnityCliBinding(context, unity, timeout.Token).Status == "success")
+                            state = "connected";
+                    }
+                    catch (Exception) { /* 只保留此次探测已经核实的状态。 */ }
+                    return state;
+                });
             }
 
             /// <summary>在同一后台线程持有跨进程互斥锁，避免多个 Editor 或重载后的新调用重复安装主机工具。</summary>
@@ -251,12 +278,7 @@ namespace NovaFramework.Editor
                     items.Add(new ToolchainItem("unity-pipeline", name, "success", "当前 Editor 已实际注册 com.unity.pipeline，未重复安装。"));
                     if (!string.IsNullOrEmpty(unity))
                     {
-                        HostProvisioningProcessResult connection = RunHostProvisioningProcess(context, unity,
-                            new[] { "command", "editor", "status", "--project-path", context.ProjectRoot, "--result-only", "--timeout", "10", "--non-interactive", "--format", "json" },
-                            15000, cancellationToken);
-                        // 命令清单可能在未连接 Editor 时也成功，不能把清单或退出码当作项目连接证据。
-                        items.Add(InspectHostUnityCliBinding(context.ProjectRoot, context.Windows, connection.ExitCode,
-                            connection.TimedOut, connection.OutputTruncated, connection.Stdout));
+                        items.Add(ReadHostUnityCliBinding(context, unity, cancellationToken));
                     }
                     return;
                 }
@@ -326,6 +348,16 @@ namespace NovaFramework.Editor
                 }
                 version = string.Empty;
                 return null;
+            }
+
+            /// <summary>执行只读状态查询，按返回的项目路径和 Editor 就绪状态确认本次连接。</summary>
+            private static ToolchainItem ReadHostUnityCliBinding(HostProvisioningContext context, string unity, CancellationToken cancellationToken)
+            {
+                HostProvisioningProcessResult connection = RunHostProvisioningProcess(context, unity,
+                    new[] { "command", "editor", "status", "--project-path", context.ProjectRoot, "--result-only", "--timeout", "10", "--non-interactive", "--format", "json" },
+                    15000, cancellationToken);
+                return InspectHostUnityCliBinding(context.ProjectRoot, context.Windows, connection.ExitCode,
+                    connection.TimedOut, connection.OutputTruncated, connection.Stdout);
             }
 
             /// <summary>下载固定官方入口的安装脚本，再用主机原生解释器非交互执行，禁止 shell 插值。</summary>

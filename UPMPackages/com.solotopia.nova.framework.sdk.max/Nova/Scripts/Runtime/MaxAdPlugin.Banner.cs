@@ -21,11 +21,18 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         /// <summary>
         /// Banner 控制固定操作配置首个 ID，就绪和收益查询必须使用同一广告位。
         /// </summary>
-        /// <returns>配置首个 Banner ID；未配置时返回空字符串，避免选择其他槽位。</returns>
-        protected override string GetBannerControlPlacementId() => BannerPlacementId ?? string.Empty;
+        protected override string ManagedBannerPlacementId => BannerPlacementId ?? string.Empty;
+
+        /// <inheritdoc/>
+        protected override string BannerLogTag => LogTag.Max;
+
+        /// <summary>读取当前视图的身份标识。MAX 的全局回调只提供广告位 ID。</summary>
+        /// <param name="placementId">已注册的真实广告位。</param>
+        protected override object GetBannerView(string placementId)
+            => m_IsSdkInitialized && m_CreatedBannerViews.TryGetValue(placementId, out var view) ? view : null;
 
         /// <summary>
-        /// 创建并配置 Banner 广告位。
+        /// 首次请求时创建 Banner 并登记视图；原厂创建失败时撤回登记，允许下一次请求重建。
         /// </summary>
         /// <param name="placementId">广告位 ID。</param>
         private void RequestBanner(string placementId)
@@ -35,73 +42,44 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 return;
             }
 
-            if (m_CreatedBannerViews.TryAdd(placementId, new object()))
+            if (m_CreatedBannerViews.TryGetValue(placementId, out var existing))
             {
-                MaxSdk.CreateBanner(placementId, new MaxSdkBase.AdViewConfiguration(m_BannerPosition));
-                MaxSdk.SetBannerBackgroundColor(placementId, Color.white);
+                RestoreBannerVisibility(placementId, existing);
+                return;
             }
-            else if (m_BannerDesiredVisible && placementId == BannerPlacementId)
-            {
-                Log.Debug(LogTag.Max, $"Banner 发起原厂展示：format={AdFormat.Banner}，placement={placementId}。");
-                MaxSdk.ShowBanner(placementId);
-            }
-        }
-
-        /// <summary>
-        /// 显示 Banner 广告；不可用或原厂调用失败时只记录警告。
-        /// </summary>
-        public override void ShowBanner() => TryShowBanner();
-
-        /// <summary>
-        /// 尝试显示配置首个 Banner，失败时恢复可见期望，不向业务调用方抛异常。
-        /// </summary>
-        /// <returns>成功发出原厂显示调用时为 true，不表示已产生曝光。</returns>
-        public override bool TryShowBanner()
-        {
-            string placementId = BannerPlacementId;
-            if (!m_IsSdkInitialized || string.IsNullOrEmpty(placementId) || !m_CreatedBannerViews.ContainsKey(placementId))
-            {
-                Log.Warning(LogTag.Max, "MAX Banner 尚未创建或渠道不可用，请先请求 Banner。");
-                return false;
-            }
-            bool previousVisible = m_BannerDesiredVisible;
-            m_BannerDesiredVisible = true;
+            if (!m_CreatedBannerViews.TryAdd(placementId, new object())) return;
             try
             {
-                StartBannerAutoRefresh();
+                MaxSdk.CreateBanner(placementId, new MaxSdkBase.AdViewConfiguration(m_BannerPosition));
+            }
+            catch
+            {
+                m_CreatedBannerViews.TryRemove(placementId, out _);
+                throw;
+            }
+            try { MaxSdk.SetBannerBackgroundColor(placementId, Color.white); }
+            catch (Exception ex) { Log.Warning(LogTag.Max, $"Banner 背景色设置失败：placement={placementId}，{ex.Message}"); }
+        }
+
+        /// <inheritdoc/>
+        protected override void SetBannerViewVisible(string placementId, object view, bool visible, bool afterLoad)
+        {
+            if (visible)
+            {
                 Log.Debug(LogTag.Max, $"Banner 发起原厂展示：format={AdFormat.Banner}，placement={placementId}。");
                 MaxSdk.ShowBanner(placementId);
-                return true;
             }
-            catch (Exception ex)
+            else if (!afterLoad)
             {
-                m_BannerDesiredVisible = previousVisible && m_CreatedBannerViews.ContainsKey(placementId);
-                Log.Warning(LogTag.Max, $"MAX Banner 显示失败：placement={placementId}，{ex.Message}");
-                return false;
+                // MAX 新建视图保持隐藏，被动刷新时无需再次停止或隐藏它。
+                MaxSdk.HideBanner(placementId);
             }
         }
 
-        /// <summary>
-        /// 隐藏 Banner 广告。
-        /// </summary>
-        public override void HideBanner()
+        /// <inheritdoc/>
+        protected override void DestroyBannerView(string placementId)
         {
-            m_BannerDesiredVisible = false;
-            StopBannerAutoRefresh();
-            MaxSdk.HideBanner(BannerPlacementId);
-        }
-
-        /// <summary>
-        /// 销毁 Banner 广告并通知状态机。
-        /// </summary>
-        public override void DestroyBanner()
-        {
-            m_BannerDesiredVisible = false;
-            string placementId = BannerPlacementId;
-            if (string.IsNullOrEmpty(placementId)) return;
-            bool created = m_CreatedBannerViews.TryRemove(placementId, out _);
-            MarkBannerHidden(placementId);
-            if (created) MaxSdk.DestroyBanner(placementId);
+            if (m_CreatedBannerViews.TryRemove(placementId, out _)) MaxSdk.DestroyBanner(placementId);
         }
 
         /// <summary>
@@ -149,12 +127,12 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             => MaxSdk.SetBannerWidth(BannerPlacementId, (int)width);
 
         /// <summary>
-        /// 获取 Banner 自适应高度；传 -1 表示使用当前屏幕宽度。
+        /// 获取 Banner 自适应高度，缺省时由原厂读取当前方向的屏幕逻辑宽度。
         /// </summary>
-        /// <param name="width">参考宽度（像素），传 -1 使用屏幕宽度。</param>
-        /// <returns>Banner 自适应高度（像素）。</returns>
+        /// <param name="width">参考宽度，Android 使用 dp，iOS 使用 points。负值使用原厂全屏宽度。</param>
+        /// <returns>原厂返回的逻辑高度。</returns>
         public override float GetAdaptiveBannerHeight(float width = -1f)
-            => MaxSdkUtils.GetAdaptiveBannerHeight(width < 0 ? Screen.width : (int)width);
+            => MaxSdkUtils.GetAdaptiveBannerHeight(width < 0f ? -1f : width);
 
         /// <summary>
         /// 设置 Banner 背景色。
@@ -188,33 +166,18 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             Log.Debug(LogTag.Max, $"收到原厂 Banner 加载成功回调：format={AdFormat.Banner}，placement={adUnitId}，network={info?.NetworkName}，revenueUSD={FormatRevenue((decimal)GetMaxRevenue(info))}，precision={info?.RevenuePrecision}。");
             if (!AcceptMaxCallback(AdFormat.Banner, adUnitId, nameof(OnBannerLoaded))) return;
-            if (!m_CreatedBannerViews.TryGetValue(adUnitId, out object view)) return;
-            var snapshot = new MaxAdInfoSnapshot(info);
-            var result = new AdLoadResult
-            {
-                Success = true,
-                Format = AdFormat.Banner,
-                PlacementId = adUnitId,
-                Network = snapshot.NetworkName,
-                Revenue = snapshot.Revenue,
-                Currency = "USD",
-                CustomProps = BuildMaxLoadProps(snapshot),
-            };
+            if (!m_CreatedBannerViews.TryGetValue(adUnitId, out var view)) return;
+            var result = BuildMaxLoadResult(AdFormat.Banner, adUnitId, info);
             PostAdCallbackToMainThread(() =>
             {
                 // 入队后可能销毁并重建同 ID 视图，只有原身份仍有效时才接受结果。
-                if (!m_CreatedBannerViews.TryGetValue(adUnitId, out object current) || !ReferenceEquals(current, view)) return;
+                if (!m_CreatedBannerViews.TryGetValue(adUnitId, out var current) || !ReferenceEquals(current, view)) return;
                 RaiseAdLoaded(result);
-                if (m_BannerDesiredVisible && adUnitId == BannerPlacementId && m_CreatedBannerViews.TryGetValue(adUnitId, out current) && ReferenceEquals(current, view))
-                {
-                    Log.Debug(LogTag.Max, $"Banner 发起原厂展示：format={AdFormat.Banner}，placement={adUnitId}。");
-                    MaxSdk.ShowBanner(adUnitId);
-                }
             });
         }
 
         /// <summary>
-        /// 复制 Banner 加载错误后于主线程推进既有刷新状态。
+        /// 复制 Banner 加载错误，主线程仅处理回调到达时所属视图的失败。
         /// </summary>
         /// <param name="adUnitId">失败 Banner 真实 ID。</param>
         /// <param name="err">原厂错误，保留错误码和消息。</param>
@@ -222,6 +185,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             Log.Debug(LogTag.Max, $"Banner 加载失败回调：format={AdFormat.Banner}，placement={adUnitId}，code={(err == null ? -1 : (int)err.Code)}，message={err?.Message}。");
             if (!AcceptMaxCallback(AdFormat.Banner, adUnitId, nameof(OnBannerLoadFailed))) return;
+            if (!m_CreatedBannerViews.TryGetValue(adUnitId, out var view)) return;
             var result = new AdLoadResult
             {
                 Success = false,
@@ -230,7 +194,11 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 ErrorCode = err == null ? -1 : (int)err.Code,
                 ErrorMessage = err?.Message ?? "MAX 未提供 Banner 加载错误。",
             };
-            PostAdCallbackToMainThread(() => RaiseAdLoadFailed(result));
+            PostAdCallbackToMainThread(() =>
+            {
+                if (m_CreatedBannerViews.TryGetValue(adUnitId, out var current) && ReferenceEquals(current, view))
+                    RaiseAdLoadFailed(result);
+            });
         }
 
         /// <summary>
@@ -271,15 +239,14 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         }
 
         /// <summary>
-        /// Banner 折叠只影响已注册视图，于主线程通知本地状态，不触发全屏续杯。
+        /// 记录展开页收起。原厂继续展示同一横幅，保留其就绪状态和报价。
         /// </summary>
         /// <param name="adUnitId">折叠的 Banner 真实 ID。</param>
         /// <param name="info">厂商响应，此处不保留。</param>
         private void OnBannerCollapsed(string adUnitId, MaxSdkBase.AdInfo info)
         {
-            Log.Debug(LogTag.Max, $"Banner 折叠/隐藏回调：format={AdFormat.Banner}，placement={adUnitId}，network={info?.NetworkName}。");
-            if (!AcceptMaxCallback(AdFormat.Banner, adUnitId, nameof(OnBannerCollapsed))) return;
-            PostAdCallbackToMainThread(() => MarkBannerHidden(adUnitId));
+            Log.Debug(LogTag.Max, $"Banner 展开页收起回调：format={AdFormat.Banner}，placement={adUnitId}，network={info?.NetworkName}。");
+            AcceptMaxCallback(AdFormat.Banner, adUnitId, nameof(OnBannerCollapsed));
         }
 #endif
     }

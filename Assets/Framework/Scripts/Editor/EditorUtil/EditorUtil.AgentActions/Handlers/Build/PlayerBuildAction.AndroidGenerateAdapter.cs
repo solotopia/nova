@@ -165,7 +165,7 @@ namespace NovaFramework.Editor
                     AndroidGenerateAppsFlyerScope observedAppsFlyer = null;
                     try
                     {
-                    using (var prepared = NovaAndroidParentBuildContract.PrepareOutputs(BuildActionCommon.ProjectRoot, settings, models.Select(model => model.effect).ToArray(), token))
+                    using (var prepared = NovaAndroidParentBuildContract.PrepareOutputs(BuildActionCommon.ProjectRoot, settings, models.Select(model => model.effect).ToArray(), token, plan.factory.sourcePins))
                     using (var appsFlyer = observedAppsFlyer = plan.appsFlyer == null ? null : AndroidGenerateAppsFlyerScope.Begin(plan.appsFlyer, plan.factory, token))
                     using (var parent = observedParent = NovaAndroidParentBuildObserverScope.Begin(plan.factory, prepared, token))
                     using (var native = observedNative = AndroidGenerateNativePreviewScope.Begin(plan.nativePreview, plan.factory, token))

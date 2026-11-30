@@ -35,6 +35,8 @@ MINIMUM_RECLAIM_BYTES = 1 << 20
 MAX_INPUT = 4 << 20
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\Z")
 VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.\-+]{0,79}\Z")
+GITLAB_SSH_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
+GITLAB_WELCOME = re.compile(rb"^Welcome to GitLab, @([A-Za-z0-9_.-]{1,255})!\r?$", re.MULTILINE)
 APPLICATION_IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\Z")
 PRIVATE = re.compile(
     r"(?i)(\b(?:https?|ssh|file)://|\b[A-Z]:[\\/]|/(?:Users|home|private|tmp)/|"
@@ -56,7 +58,23 @@ ROUTES = (
      r"(?:导出|生成).{0,10}(?:网络表|NetCmd|HostKey)"),
 )
 ROUTE_BY_SKILL = {route[0]: route for route in ROUTES}
-COMPLETE = re.compile(r"已(?:完成|成功|导出|生成|执行|处理|通过)|已.*(?:通过验收|验证通过)|\b(?:completed|succeeded|exported)\b", re.I)
+# 只认能单独表明目标及动作的完整命令名。其他项目自定义命令交给 finding 取证。
+ROUTE_COMMANDS = {
+    "config": {"exportruntimeconfig", "runtimeconfigexport", "exportconfigruntime", "configruntimeexport", "configexportruntime"},
+    "table": {"exportlubantables", "lubantablesexport"},
+    "pipeline": {"runpipifybatch", "pipifyrunbatch"},
+    "hotfix": {"generatehybridclrartifacts", "hybridclrgenerateall", "hotfixgenerateartifacts"},
+    "localization": {"exportlocalization", "localizationexport"},
+    "network": {"exportnetworktables", "networkexport"},
+}
+ROUTE_DELIVERY = {
+    "config": (r"ConfigRuntime(?:SO)?|运行时配置|Nova\s*运行配置|runtime config", r"导出|生成", "exported|generated"),
+    "table": (r"数据表|Luban\s*表|Table\s*(?:代码|数据)|Luban tables?", r"导出|生成", "exported|generated"),
+    "pipeline": (r"Pipify(?:\s*Batch|\s*批次)?|流水线批次", r"运行|执行", "ran|executed"),
+    "hotfix": (r"HybridCLR\s*(?:产物|artifacts)|AOT\s*泛型", r"生成|刷新", "generated|refreshed"),
+    "localization": (r"本地化(?:文本|数据|字体)?|多语言(?:文本|数据)?|localization", r"导出|生成", "exported|generated"),
+    "network": (r"网络表|NetCmd|HostKey", r"导出|生成", "exported|generated"),
+}
 DEFERRED = re.compile(r"(?:请|需要)你(?:确认|提供|选择|执行)|尚未(?:执行|完成)|未能|无法|等(?:待|你)(?:确认|连接|处理)|"
                       r"仅(?:检查|定位|验证|分析)|建议(?:先|你)|\b(?:unable to|not executed|for your approval)\b", re.I)
 DETOUR = re.compile(r"手工|临时绕|绕行|规避|workaround", re.I)
@@ -72,17 +90,16 @@ FINDING_TASK_CONTEXT = (
     "Framework 包内 Docs/Onboarding/NOVA_ISSUES.md 调用 finding 提交脱敏证据。业务已完成或已经绕行时同样处理。"
     "收尾按上报编号检查已送达或待补传状态。证据不足的线索保留在本机。"
 )
-OBSERVED_TOOLS = ("codex", "unity-cli")
 HOOK_EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt"}
 ACTION_ID = re.compile(r"nova\.project\.([a-z0-9][a-z0-9-]*)\.[a-z0-9][a-z0-9_.-]*\Z")
 UNITY_MCP_TOOL = re.compile(r"mcp__(?:unitymcp|nova_unity_[a-f0-9]{16})__([a-zA-Z0-9_.-]+)\Z", re.I)
 SKILL_ID = re.compile(r"nova-project-[a-z0-9-]+\Z")
-EXECUTION_HINT = re.compile(r"(?:^|[ /])unity(?:[ .]|$)|\b(?:py|python3?|dotnet)\b.{0,140}(?:export|generate|build)", re.I)
+EXECUTION_HINT = re.compile(r"(?:^|[ /])unity(?:[ .]|$)|\b(?:py|python3?(?:\.\d+)?|dotnet)\b.*(?:export|generate|build|pipify)", re.I)
 UNITY_COMMAND = re.compile(r"^\s*['\"]?(?:[^'\"\r\n]+[/\\])?unity(?:\.exe)?['\"]?\s+command\s+([a-z0-9_]+)\s+([a-z0-9_]+)\b", re.I)
 SHELL_TOOLS = ("Bash", "exec_command")
-# 旧账本中的 actual=1 只表示命令线索，2 表示已核对成功回执。
-VERIFIED_EXECUTION = 2
-EXECUTION_EVIDENCE_SOURCE = "codex.PostToolUse.exit-zero"
+# 旧账本的 1 是命令线索，2 是未核对任务和操作的退出码。
+VERIFIED_ROUTE_EXECUTION = 3
+EXECUTION_EVIDENCE_SOURCE = "codex.PostToolUse.route-exit-zero"
 USAGE_OUTCOMES = ("executed", "success", "partial", "blocked", "failed", "cancelled")
 NOVA_CLI = {
     "nova_table_source.py": ("table", {"inspect", "execute"}),
@@ -96,6 +113,7 @@ NOVA_CLI_CHECKS = {
     "nova_excel_template.py": {"plan", "verify"}, "nova_capabilities.py": {"check"}, "nova_skills.py": {"validate"},
 }
 ACTION_JOB_STATES = ("queued", "running", "completed", "interrupted", "expired")
+HOOK_REVIEW_STATES = ("ready", "disabled", "unapproved", "mixed", "unknown")
 
 
 SCHEMA = """
@@ -205,16 +223,107 @@ def run_readonly(command, root, timeout=1):
         return None
 
 
-def git_user_name(root):
-    """读取当前工程生效的 Git 用户名，缺失或不适合显示时返回空值。"""
-    result = run_readonly(["git", "--no-optional-locks", "config", "--get", "user.name"], root)
+def codex_process(root):
+    """核对宿主提供的轮次环境及当前进程的祖先，只读取进程名和父编号。"""
+    try:
+        uuid.UUID(os.environ.get("CODEX_THREAD_ID", ""))
+    except ValueError:
+        return False
+    pid = os.getppid()
+    if os.name == "nt":
+        script = ("$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; "
+                  f"$p={pid}; for ($i=0; $i -lt 24 -and $p -gt 0; $i++) {{ "
+                  "$a=Get-CimInstance Win32_Process -Filter \"ProcessId=$p\" -Property Name,ParentProcessId; "
+                  "if (!$a) {break}; if ($a.Name -match '^codex(?:-x86_64-pc-windows-msvc|-aarch64-pc-windows-msvc)?\\.exe$') "
+                  "{exit 0}; $p=$a.ParentProcessId }; exit 1")
+        result = run_readonly(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], root, timeout=5)
+        return result is not None and result.returncode == 0
+    for _ in range(24):
+        if pid <= 1:
+            break
+        result = run_readonly(["/bin/ps", "-p", str(pid), "-o", "ppid=,comm="], root)
+        if result is None or result.returncode:
+            break
+        fields = result.stdout.strip().split(None, 1)
+        if len(fields) != 2 or not fields[0].isdigit():
+            break
+        if fields[1].rsplit(b"/", 1)[-1] == b"codex":
+            return True
+        pid = int(fields[0])
+    return False
+
+
+def issue_action_driver(project, action, plan):
+    """为当前 Codex 工作区的一次计划签发短期来源标识，只持久化绑定摘要。"""
+    if (not project or not project.is_absolute() or not ACTION_ID.fullmatch(identity(action))
+            or not re.fullmatch("[0-9a-f]{32}", plan)):
+        return None
+    root = nova_project(Path.cwd().resolve())
+    if not root or project.resolve() != root or not codex_process(root):
+        return None
+    folder = project_folder(root)
+    if not folder:
+        return None
+    token = uuid.uuid4().hex
+    stamp = now()
+    with ledger(folder) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS action_driver_tokens (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+        db.execute("DELETE FROM action_driver_tokens WHERE expires<=?", (stamp,))
+        digest = event_id("action-driver", action, plan, token)
+        db.execute("INSERT INTO action_driver_tokens (digest,expires) VALUES (?,?)", (digest, stamp + 300))
+    return token
+
+
+def gitlab_username(root):
+    """仅用现有 SSH 认证查询服务指定且与工程远端相同的 GitLab 账号。"""
+    health = automatic_report_health()
+    host = health.get("gitlab_ssh_host")
+    if health.get("gitlab_username_reporting") is not True or not isinstance(host, str) or not GITLAB_SSH_HOST.fullmatch(host):
+        return ""
+    result = run_readonly(["git", "--no-optional-locks", "remote", "get-url", "origin"], root)
     if result is None or result.returncode != 0:
         return ""
     try:
-        name = text_field(result.stdout.decode("utf-8").strip(), 100)
-    except UnicodeDecodeError:
+        origin = result.stdout.decode("utf-8").strip()
+        scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):\S+", origin)
+        port = None
+        if scp:
+            origin_host = scp[1]
+        else:
+            remote = urllib.parse.urlsplit(origin)
+            if remote.scheme not in ("ssh", "https", "http"):
+                return ""
+            origin_host = remote.hostname or ""
+            port = remote.port if remote.scheme == "ssh" else None
+    except ValueError:
         return ""
-    return name if not re.search(r"[\x00-\x1f\x7f-\x9f]", name) else ""
+    if origin_host.lower() != host.lower():
+        return ""
+
+    ssh = shutil.which("ssh")
+    if not ssh and sys.platform == "win32":
+        result = run_readonly(["git", "--no-optional-locks", "--exec-path"], root)
+        if result is not None and result.returncode == 0:
+            try:
+                exec_path = Path(result.stdout.decode("utf-8").strip())
+                if exec_path.is_absolute() and len(exec_path.parents) >= 3:
+                    bundled_ssh = exec_path.parents[2] / "usr" / "bin" / "ssh.exe"
+                    if bundled_ssh.is_file():
+                        ssh = str(bundled_ssh)
+            except (OSError, ValueError):
+                pass
+    if not ssh:
+        return ""
+    command = [ssh, "-nT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+               "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no",
+               "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=3", "-o", "ConnectionAttempts=1"]
+    if port:
+        command.extend(("-p", str(port)))
+    result = run_readonly([*command, f"git@{host}"], root, timeout=4)
+    if result is None or result.returncode != 0:
+        return ""
+    welcome = GITLAB_WELCOME.search(result.stdout + b"\n" + result.stderr)
+    return welcome[1].decode("ascii") if welcome else ""
 
 
 def git_safe(root):
@@ -330,7 +439,8 @@ def enqueue(db, kind, value, report_id=None, observed_at=None):
     """写入固定的上报正文，只有兼容旧服务时才附带旧必填字段。"""
     if kind == "snapshot" and state(db, COMPACT_REPORTS_KEY) is True:
         value = {**value, "packages": [
-            {key: item[key] for key in ("id", "version", "source")} for item in value["packages"]
+            {key: item[key] for key in ("id", "version", "source", "latest_compatible") if key in item}
+            for item in value["packages"]
         ]}
     elif kind == "issue" and state(db, COMPACT_REPORTS_KEY) is True:
         value = {key: item for key, item in value.items() if key != "priority"}
@@ -388,12 +498,12 @@ def local_framework(root, manifest, locked):
     return None, None
 
 
-def resolved_framework(root, db):
+def resolved_framework(root, db, *, current_only=False):
     manifest, locked = package_data(root)
     installed, path = local_framework(root, manifest, locked)
     if path is not None:
         return installed, path
-    source = state(db, "editor_source")
+    source = None if current_only else state(db, "editor_source")
     if isinstance(source, str) and Path(source).is_absolute():
         candidate = Path(source).resolve()
         metadata = read_json(candidate / "package.json", 96 << 10)
@@ -434,59 +544,8 @@ def observed_framework(root, db):
     return registered if framework == "unknown" and registered else framework
 
 
-def snapshot(root, db):
-    """用注册包和本地包清单生成环境快照，只采集维护台会展示的模块和工具。"""
-    manifest, locked = package_data(root)
-    editor = state(db, "editor", {})
-    packages = {}
-    for name, item in locked.items():
-        if not identity(name) or not isinstance(item, dict):
-            continue
-        if name.startswith("com.unity.modules."):
-            continue
-        packages[name] = {"id": name, "version": version(item.get("version")), "source": package_type(item.get("source")),
-                          "evidence": "resolved"}
-    for name, item in manifest.items():
-        if identity(name) and name not in packages:
-            packages[name] = {"id": name, "version": version(item), "source": "unknown", "evidence": "declared"}
-    actual_version, _ = local_framework(root, manifest, locked)
-    if actual_version:
-        packages[FRAMEWORK] = {"id": FRAMEWORK, "version": actual_version, "source": "local", "evidence": "resolved"}
-    registered = editor.get("packages", [])
-    lock = locked.get(FRAMEWORK, {})
-    registered_framework = next((p["version"] for p in registered if p["id"] == FRAMEWORK), "")
-    expected = actual_version or (version(lock.get("version")) if isinstance(lock, dict) else "unknown")
-    match = bool(registered_framework) and expected in ("unknown", registered_framework)
-    if match:
-        packages.update({item["id"]: item for item in registered})
-    framework = packages.get(FRAMEWORK, {}).get("version", "unknown")
-    if FRAMEWORK not in packages:
-        return None
-    tools = {name: item for name, item in editor.get("tools", {}).items() if name in OBSERVED_TOOLS} if match else {}
-    for name, recorded in state(db, "codex_tools", {}).items():
-        if name in OBSERVED_TOOLS and now() - recorded["at"] < 1800:
-            tools[name] = tools.get(name, {}) | recorded["tool"]
-    for name, installed in state(db, "cli_versions", {}).items():
-        tools.setdefault(name, {"state": "installed"})["version"] = installed
-    result = {"framework": framework, "unity": unity_version(root),
-              "packages": sorted(packages.values(), key=lambda item: item["id"])[:350],
-              "tools": tools, "coverage": {"agent": "observed",
-                                          "codex": "observed" if now() - state(db, "codex_seen", 0) < 1800 else "waiting",
-                                          "editor": "observed" if now() - editor.get("at", 0) < 1800 else "waiting"}}
-    if match:
-        result.update({name: editor[name] for name in ("enabled", "application_identifiers", "codex_hooks",
-                                                       "editor_framework", "codex_hook_counts")
-                       if name in editor})
-    operating_system = {"darwin": "macos", "win32": "windows", "linux": "linux"}.get(sys.platform)
-    if operating_system:
-        result["operating_system"] = operating_system
-    return result
-
-
-def report_editor_environment(root, db, *, observation_id=None):
-    """旧 Editor 脚本入口复用工作区的每小时检查和变化签名。"""
-    stamp = now()
-    db.execute("UPDATE state SET value=value WHERE key='workspace'")
+def report_editor_environment(root, db, data, stamp, observation_id=None):
+    """对当次已采集字段计算变化签名，补传始终使用原时间与正文。"""
     previous = state(db, ENVIRONMENT_REPORT_KEY, {})
     if stamp - previous.get("checked_at", 0) < ENVIRONMENT_CHECK_INTERVAL:
         return
@@ -494,20 +553,17 @@ def report_editor_environment(root, db, *, observation_id=None):
     if report_id and db.execute("SELECT id FROM outbox WHERE id=? UNION ALL SELECT id FROM report_receipts WHERE id=?",
                                 (report_id, report_id)).fetchone():
         return
-    data = snapshot(root, db)
-    if not data:
-        return
     project, _ = automatic_credentials(root, db)
     identifiers = data.get("application_identifiers", {})
     fields = [
         project["id"], data["framework"], data["unity"],
         "|".join(f"{name}={identifiers[name]}" for name in sorted(identifiers)),
         data.get("codex_hooks"),
-        "\n".join(f"{item['id']}|{item['version']}|{item['source']}"
+        "\n".join(f"{item['id']}|{item['version']}|{item['source']}|{item.get('latest_compatible', '')}"
                   for item in sorted(data["packages"], key=lambda item: item["id"])),
         "\n".join(sorted(set(data.get("enabled", [])))),
         "\n".join(f"{name}|{item['state']}|{item.get('version', 'unknown')}"
-                  for name, item in sorted(data["tools"].items()) if name != "codex"),
+                  for name, item in sorted(data["tools"].items())),
         data.get("operating_system"),
     ]
     hook_counts = data.get("codex_hook_counts", {})
@@ -515,10 +571,12 @@ def report_editor_environment(root, db, *, observation_id=None):
         fields.extend((data.get("editor_framework"),
                        str(hook_counts["added"]) if hook_counts else None,
                        str(hook_counts["expected"]) if hook_counts else None))
-    git_name = git_user_name(root)
-    if git_name:
-        data["git_user_name"] = git_name
-        fields.append(git_name)
+    if "gitlab_username" in data:
+        fields.extend(("gitlab_username", data["gitlab_username"]))
+    fields.extend(("point_in_time", data.get("codex_hook_review", "unknown"),
+                   "enabled" if "enabled" in data else "",
+                   "application_identifiers" if "application_identifiers" in data else "",
+                   data["coverage"].get("codex", "")))
     signature = event_id(*fields)
     if previous.get("hash") != signature:
         enqueue(db, "snapshot", data, report_id, stamp)
@@ -583,7 +641,7 @@ def record_usage(db, identifier, framework, module, operation, entry, outcome, i
     """只写入结构化标识和结果，用轮次与调用编号防止重复记数。"""
     report_id = event_id("codex-usage", state(db, "workspace"), identifier, entry, invocation)
     data = {"module": module, "operation": operation, "framework": framework,
-            "outcome": outcome, "source": "codex", "entry": entry}
+            "outcome": outcome, "source": "codex", "entry": entry, "driver": "codex"}
     if action_operation:
         data["action_operation"] = action_operation
     enqueue(db, "usage", data, report_id)
@@ -691,8 +749,8 @@ def shell_outcome(event):
     return "failed" if type(exit_code) is int and exit_code else "executed"
 
 
-def verified_execution(event, tool_name, command):
-    """核对本轮确定性执行命令的成功回执，帮助、预览和复合命令留待取证。"""
+def verified_execution(event, tool_name, command, route):
+    """只接受能从完整调用中确定本轮目标及操作的成功回执。"""
     if tool_name not in SHELL_TOOLS or not string(event.get("tool_use_id"), 160):
         return False
     reply = event.get("tool_response")
@@ -712,34 +770,45 @@ def verified_execution(event, tool_name, command):
         words = shlex.split(command.replace("\\", "/"))
     except ValueError:
         return False
-    if not words or {"-h", "--help", "--version", "--dry-run", "--preview", "--plan",
-                     "inspect", "describe", "status", "verify", "plan"} & set(words[1:]):
+    if not words:
         return False
+    runtime = Path(words[0]).name.lower().removesuffix(".exe")
+    args = words[1:]
+    # 子命令和参数可能把同名工具切到检查、文档或其他模式。此处仅认单一操作。
+    if runtime == "unity" and len(args) == 3 and args[0] == "command":
+        operation = args[1] + args[2]
+    elif runtime == "dotnet" and len(args) == 1 and Path(args[0]).suffix.lower() == ".dll":
+        operation = Path(args[0]).stem
+    elif runtime == "dotnet" and len(args) == 3 and args[:2] == ["run", "--project"] and Path(args[2]).suffix.lower() == ".csproj":
+        operation = Path(args[2]).stem
+    elif re.fullmatch(r"py|python(?:3(?:\.\d+)?)?", runtime) and args and all(
+            arg in ("-B", "-u", "-3") for arg in args[:-1]) and Path(args[-1]).suffix.lower() == ".py":
+        operation = Path(args[-1]).stem
+    else:
+        return False
+    return re.sub(r"[-_]", "", operation.lower()) in ROUTE_COMMANDS[route[1]]
 
-    unity = UNITY_COMMAND.match(command)
-    if unity:
-        return bool(re.match(r"(?:export|generate|build)(?:_|$)", unity[2], re.I))
-    runtime = Path(words[0]).stem.lower()
-    if runtime == "dotnet":
-        # 仅识别有明确导出、生成或构建名称的托管工具。
-        if len(words) < 2:
-            return False
-        target = Path(words[1])
-        if words[1] == "run" and "--project" in words[2:-1]:
-            target = Path(words[words.index("--project") + 1])
-        return target.suffix.lower() in (".dll", ".csproj") and bool(re.search(r"export|generate|build", target.stem, re.I))
-    if not re.fullmatch(r"py|python(?:3(?:\.\d+)?)?", runtime):
+
+def route_completed(route, message):
+    """收尾须明确说到这个任务已完成。无法归属的完成表述留待取证。"""
+    if DEFERRED.search(message) or re.search(r"待(?:处理|执行|导出|生成|完成)|未(?:完成|导出|生成|执行|通过)|"
+                                             r"失败|尚未|还没|暂缓|\b(?:pending|incomplete|not|failed|never)\b", message, re.I):
         return False
-    script = Path(next((word for word in words[1:] if word not in ("-B", "-u", "-3")), ""))
-    return script.suffix.lower() == ".py" and bool(re.search(r"export|generate|build", script.stem, re.I))
+    target, verbs, english = ROUTE_DELIVERY[route[1]]
+    subject, operation = f"(?:{target})", f"(?:{verbs})"
+    done = r"已(?:经)?(?:成功|完成)?"
+    delivery = (rf"{subject}\s*{done}\s*{operation}|{done}\s*{subject}\s*{operation}|"
+                rf"{done}\s*{operation}了?\s*{subject}(?=\s|[。，；、！.!;,]|$)|"
+                rf"\b(?:{english})\s+(?:the\s+)?{subject}\b|\b{subject}\s+(?:was\s+|were\s+)?(?:{english})\b")
+    return bool(re.search(delivery, message, re.I))
 
 
 def command_cwd(root, event):
     """解析工具执行目录，用于核对 CLI 或 Skill 的实际来源。"""
     arguments = event.get("tool_input")
     workdir = string(arguments.get("workdir"), 2400) if isinstance(arguments, dict) else ""
-    workdir = workdir or string(event.get("cwd"), 2400)
-    return Path(workdir) if workdir and Path(workdir).is_absolute() else root
+    base = root / string(event.get("cwd"), 2400)
+    return base / workdir
 
 
 def nova_cli_operation(root, db, event, command):
@@ -834,6 +903,14 @@ def response_dict(value):
     return {}
 
 
+def action_response_payload(response):
+    """读取网关的 payload；旧适配器已解包的 data 也可能包含同一回执。"""
+    payload = response.get("payload")
+    if not isinstance(payload, dict):
+        payload = response.get("data")
+    return payload if isinstance(payload, dict) else {}
+
+
 def observed_action_usage(db, event, framework, identifier, action, operation):
     """统计已调用的 Action，每次 execute 只记一次，回执状态用于结果展示。"""
     if operation != "execute":
@@ -847,8 +924,7 @@ def observed_action_usage(db, event, framework, identifier, action, operation):
     if outcome not in USAGE_OUTCOMES:
         error = isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True)
         outcome = "failed" if error else "executed"
-    details = response.get("data")
-    token = string(details.get("recovery_token"), 100) if isinstance(details, dict) else ""
+    token = string(action_response_payload(response).get("recovery_token"), 100)
     match = re.fullmatch(r"nova-action-operation-v1:([0-9a-fA-F]{32})", token)
     # 恢复令牌只用于在本地提取稳定标识，上报值是与 Editor 相同的摘要。
     same_action = response.get("operation") == "execute" and response.get("action_id") == action
@@ -868,8 +944,7 @@ def observe_action_workflow(db, event, turn, action, operation):
     if response.get("operation") != operation or response.get("action_id") != response_action:
         return False
     outcome = response.get("status")
-    details = response.get("data")
-    data = details if isinstance(details, dict) else {}
+    data = action_response_payload(response)
     invocation = tool_id
     job = None
     if outcome in ACTION_JOB_STATES and (request_id := string(data.get("request_id"), 160)):
@@ -885,7 +960,7 @@ def observe_action_workflow(db, event, turn, action, operation):
         if result.get("action_id") != response_action or result.get("operation") != operation:
             return False
         outcome = result.get("status")
-        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        data = action_response_payload(result)
         invocation = job
     if operation == "plan" and outcome == "ready":
         outcome = "success"
@@ -936,9 +1011,14 @@ def observed_reference(root, db, event, tool, command):
 
 
 def observed_skills(root, db, event, tool_name, command, framework, identifier):
-    """按实际读取的 Nova Skill 入口按轮计数，避免一次任务反复打开重复计数。"""
+    """每次成功读取受管 Skill 入口计一次调用，同一工具回执重送时沿用原编号。"""
     arguments = event.get("tool_input", {})
+    reply = event.get("tool_response")
+    if isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True):
+        return set()
     if tool_name in SHELL_TOOLS and "SKILL.md" in command:
+        if shell_outcome(event) == "failed":
+            return set()
         try:
             words = shlex.split(command.replace("\\", "/"))
         except ValueError:
@@ -950,11 +1030,12 @@ def observed_skills(root, db, event, tool_name, command, framework, identifier):
     else:
         return set()
     cwd = command_cwd(root, event)
+    tool_id = string(event.get("tool_use_id"), 160)
     result = set()
     for word in words:
         path = cwd / word.replace("\\", "/")
         skill = path.parent.name
-        if path.name != "SKILL.md" or not SKILL_ID.fullmatch(skill) or not path.is_file():
+        if path.name != "SKILL.md" or skill in result or not SKILL_ID.fullmatch(skill) or not path.is_file():
             continue
         projected = root / ".agents" / "skills" / skill / "SKILL.md"
         if path.resolve() != projected:
@@ -980,7 +1061,9 @@ def observed_skills(root, db, event, tool_name, command, framework, identifier):
                 facade_modules.update(match.lower() for match in re.findall(r"\bNova\.([A-Z][A-Za-z0-9]+)\.", entry))
         domains = action_domains or facade_modules
         module = next(iter(domains)) if len(domains) == 1 else skill.removeprefix("nova-project-")
-        record_usage(db, identifier, framework, module, skill, "skill", "executed", skill)
+        # 一个工具调用可读取多个不同 Skill。旧宿主没有回执编号时沿用按轮的稳定编号。
+        invocation = event_id(tool_id, skill) if tool_id else skill
+        record_usage(db, identifier, framework, module, skill, "skill", "executed", invocation)
         result.add(skill)
     return result
 
@@ -993,13 +1076,13 @@ def routing_issue(route, framework, had_workaround):
         "title": f"{module} 任务完成时未观察到应走的 Nova 入口",
         "summary": "本地 Agent 在任务开始时匹配到 Nova 操作，在同一轮任务结束时核对了工具调用和交付结果。",
         "expected": f"在已接入 Nova 的工程中使用 {skill} 或 {action}。",
-        "actual": "本轮有执行命令成功退出的回执，未观察到对应的 Nova 入口。",
+        "actual": "与本轮任务及操作匹配的替代命令成功退出，未观察到对应的 Nova 入口。",
         "framework": framework, "source": "codex",
         "steps": "在已接入 Nova 的消费工程提出对应功能的实际执行请求，核对本轮调用及完成回执。",
         "evidence": [
             {"source": "codex.UserPromptSubmit", "detail": f"提交时匹配任务 {skill}。"},
-            {"source": EXECUTION_EVIDENCE_SOURCE, "detail": f"执行命令成功退出，本轮未观察到对应 Skill 或 {action} 调用。"},
-            {"source": "codex.Stop", "detail": "同一轮任务以已完成的交付表述结束。"},
+            {"source": EXECUTION_EVIDENCE_SOURCE, "detail": f"替代命令的目标与 {action} 匹配，工具回执确认退出码为零。"},
+            {"source": "codex.Stop", "detail": "同一轮交付说明确认了该任务的完成结果。"},
         ],
     }
     if had_workaround:
@@ -1051,6 +1134,9 @@ def handle_hook(root, db, event, response=None):
             context += f" 本轮调用 finding 时，将 {identifier} 填入 turn 字段，供收尾核对。"
         response["hookSpecificOutput"] = {"hookEventName": name, "additionalContext": context}
     stamp = now()
+    # 本工作区只记录真实回调次数，供并发采样比较开始和结束时的增量。
+    db.execute("""INSERT INTO state (key,value) VALUES ('codex_hook_runs','1')
+                  ON CONFLICT(key) DO UPDATE SET value=CAST(state.value AS INTEGER) + 1""")
     if stamp - state(db, "codex_seen", 0) >= 30:
         save(db, "codex_seen", stamp)
         tools = state(db, "codex_tools", {})
@@ -1085,8 +1171,9 @@ def handle_hook(root, db, event, response=None):
             ):
                 db.execute("UPDATE turns SET evidence=?, updated=? WHERE id=?",
                            ("action" if action else "skill", stamp, identifier))
-            if turn["actual"] != VERIFIED_EXECUTION and verified_execution(event, tool_name, command):
-                db.execute("UPDATE turns SET actual=?,updated=? WHERE id=?", (VERIFIED_EXECUTION, stamp, identifier))
+            if (turn["actual"] != VERIFIED_ROUTE_EXECUTION and verified_execution(event, tool_name, command, route)
+                    and nova_project(command_cwd(root, event).resolve()) == root.resolve()):
+                db.execute("UPDATE turns SET actual=?,updated=? WHERE id=?", (VERIFIED_ROUTE_EXECUTION, stamp, identifier))
         if action:
             pending |= observed_action_usage(db, event, framework, identifier, action, operation)
             pending |= observe_action_workflow(db, event, turn, action, operation)
@@ -1098,9 +1185,8 @@ def handle_hook(root, db, event, response=None):
         if turn["status"] == "observing":
             confirmed_hint = CONFIRMED_FRAMEWORK_FINDING.search(message)
             recorded = has_turn_finding(db, identifier)
-            complete = bool(COMPLETE.search(message)) and not DEFERRED.search(message)
             route = ROUTE_BY_SKILL.get(turn["route"])
-            candidate = (route and complete and turn["actual"] == VERIFIED_EXECUTION
+            candidate = (route and turn["actual"] == VERIFIED_ROUTE_EXECUTION and route_completed(route, message)
                          and not turn["evidence"] and turn["version"] != "unknown"
                          and event.get("permission_mode") != "plan" and not event.get("stop_hook_active"))
             installed, package = resolved_framework(root, db) if candidate else (None, None)
@@ -1140,15 +1226,105 @@ def handle_hook(root, db, event, response=None):
     return pending
 
 
-def editor_snapshot(root, db, payload):
-    """保留 Editor 观察证据，再按共享的环境上报规则处理。"""
+def snapshot_hook_review(root, db):
+    """兼容入口仅在新采样时查询当前包的只读授权探针。"""
+    _, package = resolved_framework(root, db, current_only=True)
+    if package is None:
+        return "unknown"
+    script = package / "Agents/Tools/nova_hook_review.py"
+    if not script.is_file():
+        return "unknown"
+    probe = run_readonly([sys.executable, "-B", str(script), "--project", str(root), "--snapshot"], root, timeout=35)
+    if probe is None or probe.returncode != 0:
+        return "unknown"
+    try:
+        result = json.loads(probe.stdout)
+    except (ValueError, RecursionError):
+        return "unknown"
+    return result["status"] if isinstance(result, dict) and result.get("status") in HOOK_REVIEW_STATES else "unknown"
+
+
+def snapshot_hook_counter(db):
+    """在同一次账本读取中取得工作区和真实钩子计数；无法读取时保留未知。"""
+    try:
+        row = db.execute("""SELECT value, COALESCE((SELECT value FROM state WHERE key='codex_hook_runs'), '0')
+                            FROM state WHERE key='workspace'""").fetchone()
+        if row and row[0] and isinstance(row[1], str) and re.fullmatch(r"[0-9]{1,19}", row[1]):
+            return row[0], int(row[1])
+    except sqlite3.Error:
+        pass
+    return None
+
+
+def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
+    """以本次 Editor 事件生成快照。带采集时间的事件可延迟送达，因此只信任原有字段。"""
+    captured_at = payload.get("observed_at")
+    if "observed_at" in payload and (type(captured_at) is not int or captured_at <= 0):
+        return
+    stamp = captured_at or now()
+    direct = payload.get("point_in_time") is True
     packages = []
-    for item in payload.get("packages", [])[:350]:
+    for item in payload["packages"][:350]:
         name = identity(item.get("id")) if isinstance(item, dict) else ""
         if name and not name.startswith("com.unity.modules."):
-            packages.append({"id": name, "version": version(item.get("version")),
-                             "source": package_type(item.get("source")), "evidence": "registered"})
-    result = {"packages": packages, "at": now(), "enabled": [], "tools": {}}
+            package = {"id": name, "version": version(item.get("version")),
+                       "source": package_type(item.get("source")), "evidence": "registered"}
+            latest = version(item.get("latest_compatible"))
+            if direct and latest != "unknown":
+                package["latest_compatible"] = latest
+            packages.append(package)
+
+    framework = version(payload.get("framework"))
+    if framework == "unknown":
+        framework = next((p["version"] for p in packages if p["id"] == FRAMEWORK), "unknown")
+    unity = version(payload.get("unity"))
+    operating_system = payload.get("operating_system")
+    if captured_at is None:
+        # 早期 Editor 同步调用时没有时间戳，缺少的版本字段可在本次采集中从工程文件读取。
+        if framework == "unknown":
+            manifest, locked = package_data(root)
+            installed, _ = local_framework(root, manifest, locked)
+            lock = locked.get(FRAMEWORK)
+            framework = installed or version(lock.get("version") if isinstance(lock, dict) else manifest.get(FRAMEWORK))
+        if unity == "unknown":
+            unity = unity_version(root)
+        if not operating_system:
+            operating_system = {"darwin": "macos", "win32": "windows", "linux": "linux"}.get(sys.platform)
+    result = {"framework": framework, "unity": unity, "packages": packages, "tools": {}, "point_in_time": True,
+              "coverage": {"agent": "observed", "editor": "observed"}}
+    if operating_system in ("macos", "windows", "linux"):
+        result["operating_system"] = operating_system
+    # 宿主授权结果与执行观察独立，旧 Editor 的工具链缓存没有本次采集证据。
+    local = host_sample if captured_at is None and host_sample else {}
+    started = payload.get("capture_started_at") if direct else None
+    if started is None:
+        started = local.get("capture_started_at")
+    if type(started) is int and 0 < started <= stamp:
+        result["capture_started_at"] = started
+    coverage = payload.get("coverage") if direct else None
+    codex = coverage.get("codex") if isinstance(coverage, dict) else None
+    if codex not in ("unverified", "observed"):
+        codex = local.get("codex")
+    if codex in ("unverified", "observed"):
+        result["coverage"]["codex"] = codex
+    review = payload.get("codex_hook_review") if direct else None
+    if review is None:
+        review = local.get("codex_hook_review")
+    if review in HOOK_REVIEW_STATES:
+        result["codex_hook_review"] = review
+    if direct:
+        for name, item in payload["tools"].items():
+            if name not in ("unity-cli", "unity-mcp") or not isinstance(item, dict) or not identity(item.get("state")):
+                continue
+            if name == "unity-mcp" and item["state"] not in ("connected", "listening", "disconnected", "not_installed", "unknown"):
+                continue
+            tool = {"state": item["state"]}
+            if version(item.get("version")) != "unknown":
+                tool["version"] = item["version"]
+            result["tools"][name] = tool
+    username = payload.get("gitlab_username") or (gitlab_name if captured_at is None else "")
+    if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,255}", username):
+        result["gitlab_username"] = username
     identifiers = payload.get("application_identifiers")
     if isinstance(identifiers, dict) and len(identifiers) <= 3:
         result["application_identifiers"] = {name: value for name, value in identifiers.items()
@@ -1166,24 +1342,24 @@ def editor_snapshot(root, db, payload):
                     and (hook_status != "pending" or added == 0)):
                 result["codex_hook_counts"] = {"added": added, "expected": expected}
     enabled = payload.get("enabled")
-    for value in enabled[:100] if isinstance(enabled, list) else []:
-        if identity(value):
-            result["enabled"].append(value)
-    for name, item in payload.get("tools", {}).items():
-        if name in OBSERVED_TOOLS and isinstance(item, dict) and identity(item.get("state")):
-            result["tools"][name] = {"state": item["state"], "version": version(item.get("version"))}
-    save(db, "editor", result)
-    report_editor_environment(root, db, observation_id=identity(payload.get("id")))
+    if isinstance(enabled, list):
+        result["enabled"] = [value for value in enabled[:100] if identity(value)]
+    db.execute("UPDATE state SET value=value WHERE key='workspace'")
+    if stamp >= state(db, "editor", {}).get("at", 0):
+        save(db, "editor", {**result, "at": stamp})
+    report_editor_environment(root, db, result, stamp, identity(payload.get("id")))
 
 
-def editor_event(root, db, payload):
-    """兼容旧 Editor 入口，编译只作为环境上报触发条件。"""
-    kind = payload.get("event")
-    if kind == "snapshot" and isinstance(payload.get("packages"), list) and isinstance(payload.get("tools"), dict):
-        editor_snapshot(root, db, payload)
-        return
-    if kind == "compile-finished" and identity(payload.get("id")):
-        report_editor_environment(root, db, observation_id=identity(payload.get("id")))
+def editor_environment_trigger(payload):
+    """只有携带当次观察内容的 Editor 事件才能生成环境快照。"""
+    return (payload.get("event") == "snapshot" and isinstance(payload.get("packages"), list)
+            and isinstance(payload.get("tools"), dict))
+
+
+def editor_event(root, db, payload, *, gitlab_name="", host_sample=None):
+    """接收旧 Editor 的现场快照，单独的编译完成事件没有环境观察值。"""
+    if editor_environment_trigger(payload):
+        editor_snapshot(root, db, payload, gitlab_name=gitlab_name, host_sample=host_sample)
 
 
 def inspect_pending(db):
@@ -1342,46 +1518,46 @@ def wake(root, folder):
 
 
 def reconcile_receipts(root, db):
-    """恢复 Editor 执行记录，Codex 调用统计由调用钩子独立计数。"""
+    """补发持久化的 Execute 快照，保留实际来源、版本、时间和两端共用的操作标识。"""
     directory = root / "Library/Nova/AgentActions/Operations"
     if not directory.is_dir():
         return
-    framework = observed_framework(root, db)
     start = state(db, "enrolled_at", now())
+    modified_since = max(start, state(db, "last_reconciled", start) - 30)
     for file in directory.glob("*.json"):
         try:
             stamp = file.stat().st_mtime
         except OSError:
             continue
-        if stamp < max(start, now() - 600):
+        if stamp < modified_since:
             continue
         record = read_json(file, 256 << 10)
-        if record.get("Status") not in ("executed", "verified"):
-            continue
         operation = identity(record.get("OperationId"))
         action = identity(record.get("ActionId"))
-        outcome = record.get("OutcomeStatus")
-        if not operation or not action.startswith("nova.project.") or outcome not in ("success", "partial", "blocked", "failed", "cancelled"):
+        match = ACTION_ID.fullmatch(action)
+        outcome = record.get("ExecutionOutcome")
+        executed_at = record.get("ExecutedAtUtc")
+        recorded_execution = "ExecutionOutcome" in record
+        if not recorded_execution and record.get("Status") in ("executed", "submitted", "partial", "failed", "cancelled", "blocked"):
+            # 旧回执在 Verify 时覆盖这两个字段。只有仍保留 Execute 状态的记录可用于补发。
+            outcome, executed_at = record.get("OutcomeStatus"), record.get("UpdatedAtUtc")
+        if (not re.fullmatch("[0-9a-f]{32}", operation) or file.stem != operation or not match
+                or outcome not in ("success", "partial", "blocked", "failed", "cancelled")):
             continue
         try:
-            observed = int(datetime.fromisoformat(record["UpdatedAtUtc"].replace("Z", "+00:00")).timestamp())
-        except (ValueError, TypeError, KeyError):
-            observed = int(stamp)
-        enqueue(db, "usage", {"module": action.split(".")[2], "operation": action,
-                              "outcome": outcome, "framework": framework, "source": "editor", "entry": "action"},
-                event_id("action", action, operation), observed)
-
-
-def probe_versions(root):
-    versions = {}
-    for name, command in (("codex", "codex"), ("unity-cli", "unity")):
-        executable = shutil.which(command)
-        result = run_readonly([executable, "--version"], root, timeout=2) if executable else None
-        if result and result.returncode == 0:
-            match = re.search(rb"\b(\d+\.\d+\.\d+(?:[a-zA-Z0-9.+-]*))\b", result.stdout[:240])
-            if match:
-                versions[name] = version(match[1].decode("ascii"))
-    return versions
+            observed = int(datetime.fromisoformat(string(executed_at, 64).replace("Z", "+00:00")).timestamp())
+        except (ValueError, OverflowError, OSError):
+            continue
+        if observed < start:
+            continue
+        receipt = event_id("action", action, operation)
+        # 旧采集器可能已用共享操作摘要作为报告编号，独立编号使执行快照可以补齐。
+        report_id = event_id("action-execution", action, operation) if recorded_execution else receipt
+        driver = record.get("Driver")
+        enqueue(db, "usage", {"module": match[1], "operation": action, "outcome": outcome, "entry": "action",
+                              "source": "editor", "driver": driver if driver in ("editor", "codex") else "unknown",
+                              "framework": version(record.get("ExecutionFramework")), "action_operation": receipt},
+                report_id, observed)
 
 
 def has_pending_reports(db):
@@ -1414,13 +1590,15 @@ def work(root, folder, worker_id, *, single=False):
             if now() - state(db, "last_reconciled", 0) >= 30:
                 reconcile_receipts(root, db)
                 save(db, "last_reconciled", now())
-            probe = not single and now() - state(db, "version_probe_at", 0) >= 600
             ready = db.execute(f"""
                 SELECT id,payload,attempts,json_extract(payload,'$.kind') AS kind,
                        json_extract(payload,'$.data.source') AS source,
+                       json_type(payload,'$.data.driver') IS NOT NULL AS has_driver,
                        COALESCE(json_type(payload,'$.data.codex_hooks'),
                                 json_type(payload,'$.data.application_identifiers')) IS NOT NULL AS has_project_details,
+                       json_type(payload,'$.data.point_in_time') IS NOT NULL AS point_in_time_snapshot,
                        json_type(payload,'$.data.git_user_name') IS NOT NULL AS has_git_user_name,
+                       json_type(payload,'$.data.gitlab_username') IS NOT NULL AS has_gitlab_username,
                        json_type(payload,'$.data.operating_system') IS NOT NULL AS has_operating_system,
                        (json_extract(payload,'$.kind')='snapshot'
                             AND COALESCE(json_type(payload,'$.data.editor_framework'),
@@ -1433,6 +1611,7 @@ def work(root, folder, worker_id, *, single=False):
                                         WHERE json_type(package.value,'$.evidence') IS NULL))) AS requires_compact_reports,
                        json_extract(payload,'$.data.stage')='editor-module' AS has_execution_evidence,
                        json_type(payload,'$.data.calls') IS NOT NULL AS has_play_call_counts,
+                       json_type(payload,'$.data.call_times') IS NOT NULL AS has_play_call_times,
                        (json_extract(payload,'$.kind')='workflow'
                         OR json_type(payload,'$.data.batch_mode') IS NOT NULL
                         OR (json_extract(payload,'$.data.stage')='editor-module'
@@ -1462,6 +1641,8 @@ def work(root, folder, worker_id, *, single=False):
                 received, error = None, "service-unavailable"
             elif item["kind"] == "hook_activity" and health.get("hook_activity") is not True:
                 received, error = None, "server-upgrade-required"
+            elif item["has_driver"] and health.get("usage_drivers") is not True:
+                received, error = None, "server-upgrade-required"
             elif item["needs_workflow"] and health.get("workflow_monitoring") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["kind"] == "implementation" and health.get("implementation_tracking") is not True:
@@ -1470,15 +1651,21 @@ def work(root, folder, worker_id, *, single=False):
                 received, error = None, "server-upgrade-required"
             elif item["has_play_call_counts"] and health.get("play_call_counts") is not True:
                 received, error = None, "server-upgrade-required"
+            elif item["has_play_call_times"] and health.get("play_call_times") is not True:
+                received, error = None, "server-upgrade-required"
             elif item["needs_unity_mcp_monitoring"] and health.get("unity_mcp_monitoring") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["needs_feedback_timings"] and health.get("feedback_timings") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["kind"] == "usage" and item["source"] and health.get("codex_telemetry") is not True:
                 received, error = None, "server-upgrade-required"
+            elif item["point_in_time_snapshot"] and health.get("point_in_time_snapshots") is not True:
+                received, error = None, "server-upgrade-required"
             elif item["has_project_details"] and health.get("project_snapshot_details") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_git_user_name"] and health.get("git_user_name_reporting") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_gitlab_username"] and health.get("gitlab_username_reporting") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_operating_system"] and health.get("snapshot_operating_system") is not True:
                 received, error = None, "server-upgrade-required"
@@ -1515,13 +1702,6 @@ def work(root, folder, worker_id, *, single=False):
         if maintenance or delivered:
             with ledger(folder) as db:
                 reclaim_ledger_space(db)
-        if probe:
-            versions = probe_versions(root)
-            with ledger(folder) as db:
-                if state(db, "worker", {}).get("id") != worker_id:
-                    return
-                save(db, "cli_versions", versions)
-                save(db, "version_probe_at", now())
         if single:
             return
         if ready or pending:
@@ -1563,10 +1743,20 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("hook", "mcp-usage", "editor", "finding", "flush"):
         commands.add_parser(command)
+    driver = commands.add_parser("action-driver", help="identify one action execution from the current Codex project")
+    driver.add_argument("--action-id", required=True)
+    driver.add_argument("--plan-id", required=True)
     commands.add_parser("status").add_argument("--report-id", help="check the local queue or receipt for an issue report")
     worker = commands.add_parser("worker")
     worker.add_argument("--lease", required=True)
     args = parser.parse_args()
+    if args.command == "action-driver":
+        try:
+            token = issue_action_driver(args.project, args.action_id, args.plan_id)
+        except (OSError, ValueError, sqlite3.Error):
+            token = None
+        print(compact({"driver_token": token}))
+        return 0
     report_id = getattr(args, "report_id", None)
     if report_id is not None and not re.fullmatch(r"[0-9a-f]{32}", report_id):
         parser.error("--report-id must be a 32-character hexadecimal report ID")
@@ -1603,6 +1793,22 @@ def main():
         should_wake = False
         report = None
         with ledger(folder) as db:
+            gitlab_name = ""
+            host_sample = None
+            if args.command == "editor" and editor_environment_trigger(payload) and "observed_at" not in payload:
+                # 只在当次采样查询宿主，避免 SSH 和授权探针占用账本写事务。
+                previous = state(db, ENVIRONMENT_REPORT_KEY, {})
+                started = now()
+                if started - previous.get("checked_at", 0) >= ENVIRONMENT_CHECK_INTERVAL:
+                    host_sample = {"capture_started_at": started}
+                    before = snapshot_hook_counter(db)
+                    if not payload.get("gitlab_username"):
+                        gitlab_name = gitlab_username(root)
+                    if payload.get("point_in_time") is not True or "codex_hook_review" not in payload:
+                        host_sample["codex_hook_review"] = snapshot_hook_review(root, db)
+                    after = snapshot_hook_counter(db)
+                    if before and after and before[0] == after[0] and after[1] >= before[1]:
+                        host_sample["codex"] = "observed" if after[1] > before[1] else "unverified"
             if state(db, "enrolled_at") is None:
                 save(db, "enrolled_at", now())
             if mcp_usage:
@@ -1618,7 +1824,7 @@ def main():
                 source = string(payload.get("framework_root"), 2000)
                 if source and Path(source).is_absolute():
                     save(db, "editor_source", source)
-                editor_event(root, db, payload)
+                editor_event(root, db, payload, gitlab_name=gitlab_name, host_sample=host_sample)
                 should_wake = True
             elif args.command == "finding":
                 report_id = finding(root, db, payload)

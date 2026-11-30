@@ -86,7 +86,7 @@
       "url": "https://unity.packages.applovin.com"
     },
     "com.applovin.mediation.adapters.google.ios": {
-      "version": "13110000.0.0",
+      "version": "13120000.0.0",
       "depth": 1,
       "source": "registry",
       "dependencies": {},
@@ -100,7 +100,7 @@
       "url": "https://unity.packages.applovin.com"
     },
     "com.applovin.mediation.adapters.googleadmanager.ios": {
-      "version": "13110000.0.0",
+      "version": "13120000.0.0",
       "depth": 1,
       "source": "registry",
       "dependencies": {},
@@ -276,12 +276,72 @@
         "com.unity.nuget.mono-cecil": "1.11.6"
       }
     },
+    "com.demigiant.dotween": {
+      "version": "1.0.0",
+      "depth": 0,
+      "source": "registry",
+      "dependencies": {
+        "com.unity.ugui": "1.0.0",
+        "com.unity.modules.audio": "1.0.0",
+        "com.unity.modules.physics": "1.0.0",
+        "com.unity.modules.physics2d": "1.0.0"
+      },
+      "url": "http://172.16.22.175:4874"
+    },
+    "com.esotericsoftware.spine.spine-csharp": {
+      "version": "1.0.0",
+      "depth": 0,
+      "source": "registry",
+      "dependencies": {},
+      "url": "http://172.16.22.175:4874"
+    },
+    "com.esotericsoftware.spine.spine-unity": {
+      "version": "1.0.0",
+      "depth": 0,
+      "source": "registry",
+      "dependencies": {
+        "com.unity.ugui": "1.0.0",
+        "com.unity.modules.animation": "1.0.0",
+        "com.unity.modules.physics": "1.0.0",
+        "com.unity.modules.physics2d": "1.0.0",
+        "com.esotericsoftware.spine.spine-csharp": "1.0.0",
+        "com.unity.2d.sprite": "1.0.0"
+      },
+      "url": "http://172.16.22.175:4874"
+    },
+    "com.esotericsoftware.spine.urp-shaders": {
+      "version": "1.0.0",
+      "depth": 0,
+      "source": "registry",
+      "dependencies": {
+        "com.unity.render-pipelines.universal": "7.1.5",
+        "com.esotericsoftware.spine.spine-unity": "1.0.0"
+      },
+      "url": "http://172.16.22.175:4874"
+    },
+    "com.google.ads.mobile": {
+      "version": "11.7.0",
+      "depth": 1,
+      "source": "registry",
+      "dependencies": {
+        "com.unity.external-dependency-manager": "2.1.1",
+        "com.unity.modules.androidjni": "1.0.0"
+      },
+      "url": "https://package.openupm.com"
+    },
     "com.google.external-dependency-manager": {
       "version": "1.2.190",
       "depth": 0,
       "source": "registry",
       "dependencies": {},
       "url": "https://package.openupm.com"
+    },
+    "com.onevcat.uniwebview": {
+      "version": "5.11.1",
+      "depth": 0,
+      "source": "registry",
+      "dependencies": {},
+      "url": "http://172.16.22.175:4874"
     },
     "com.singularitygroup.hotreload": {
       "version": "file:../../Nova-internal/UPMPackages/com.singularitygroup.hotreload",
@@ -339,7 +399,7 @@
         "com.solotopia.nicevibrations": "10.0.6",
         "com.solotopia.luban": "10.1.0",
         "com.solotopia.yooasset": "1.2.3",
-        "com.solotopia.nova.framework.mcp": "0.1.9"
+        "com.solotopia.nova.framework.mcp": "0.1.11"
       }
     },
     "com.solotopia.nova.framework.kit.network.gamebind": {
@@ -400,6 +460,16 @@
       "source": "local",
       "dependencies": {
         "com.solotopia.nova.framework": "0.7.9"
+      }
+    },
+    "com.solotopia.nova.framework.sdk.admob": {
+      "version": "file:../UPMPackages/com.solotopia.nova.framework.sdk.admob",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {
+        "com.google.ads.mobile": "11.7.0",
+        "com.solotopia.nova.framework": "0.7.11",
+        "com.solotopia.nova.framework.sdk.ad": "1.2.5"
       }
     },
     "com.solotopia.nova.framework.sdk.aihelp": {
@@ -520,7 +590,7 @@
       "depth": 0,
       "source": "local",
       "dependencies": {
-        "com.solotopia.nova.framework.sdk.ad": "1.2.3",
+        "com.solotopia.nova.framework.sdk.ad": "1.2.5",
         "com.solotopia.nova.framework": "0.7.3",
         "com.applovin.mediation.ads": "8.6.6",
         "com.applovin.mediation.adapters.bidmachine.android": "3080001.0.0",
@@ -534,9 +604,9 @@
         "com.applovin.mediation.adapters.fyber.android": "8050000.0.0",
         "com.applovin.mediation.adapters.fyber.ios": "8050100.0.0",
         "com.applovin.mediation.adapters.google.android": "25050000.0.0",
-        "com.applovin.mediation.adapters.google.ios": "13110000.0.0",
+        "com.applovin.mediation.adapters.google.ios": "13120000.0.0",
         "com.applovin.mediation.adapters.googleadmanager.android": "25050000.0.0",
-        "com.applovin.mediation.adapters.googleadmanager.ios": "13110000.0.0",
+        "com.applovin.mediation.adapters.googleadmanager.ios": "13120000.0.0",
         "com.applovin.mediation.adapters.inmobi.android": "11050100.0.0",
         "com.applovin.mediation.adapters.inmobi.ios": "11050000.0.0",
         "com.applovin.mediation.adapters.ironsource.android": "907000000.0.0",
@@ -760,6 +830,15 @@
       "source": "builtin",
       "dependencies": {}
     },
+    "com.unity.external-dependency-manager": {
+      "version": "2.1.1",
+      "depth": 2,
+      "source": "registry",
+      "dependencies": {
+        "com.unity.modules.uielements": "1.0.0"
+      },
+      "url": "https://packages.unity.com"
+    },
     "com.unity.feature.2d": {
       "version": "2.0.2",
       "depth": 0,
@@ -881,6 +960,24 @@
         "com.unity.collections": "2.4.3",
         "com.unity.modules.terrain": "1.0.0",
         "com.unity.modules.jsonserialize": "1.0.0"
+      }
+    },
+    "com.unity.render-pipelines.universal": {
+      "version": "17.4.0",
+      "depth": 1,
+      "source": "builtin",
+      "dependencies": {
+        "com.unity.render-pipelines.core": "17.4.0",
+        "com.unity.shadergraph": "17.4.0",
+        "com.unity.render-pipelines.universal-config": "17.4.0"
+      }
+    },
+    "com.unity.render-pipelines.universal-config": {
+      "version": "17.4.0",
+      "depth": 2,
+      "source": "builtin",
+      "dependencies": {
+        "com.unity.render-pipelines.core": "17.4.0"
       }
     },
     "com.unity.scriptablebuildpipeline": {

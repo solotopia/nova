@@ -57,6 +57,9 @@ namespace NovaFramework.Mcp.UnityMcp.Editor
             [ToolParameter("execute 的计划绑定令牌；不代表传输层已验证人类授权。", Required = false)]
             public string confirmation_token { get; set; }
 
+            [ToolParameter("Codex 执行 ready 计划时运行该计划返回的 driver_token_command，将结果中的 driver_token 填在这里。仅用于归属统计。", Required = false)]
+            public string driver_token { get; set; }
+
             [ToolParameter("verify 的 Core RecoveryToken 或兼容 Receipt 字符串。", Required = false)]
             public string receipt { get; set; }
         }

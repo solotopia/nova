@@ -20,7 +20,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
 #if NOVA_APPLOVIN_MAX
         /// <summary>
         /// 订阅各格式 MaxSdk 回调；计划注册完成后、SDK 初始化成功后调用，不创建组或槽位。
-        /// 每种格式独立判断 placementId 是否有效，无效则跳过该格式的注册。
+        /// 只订阅已配置广告位的格式，同一格式的回调通过 adUnitId 区分广告位。
         /// </summary>
         private void RegisterCallbacks()
         {
@@ -39,15 +39,23 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             if (m_RVPlacementIds == null || m_RVPlacementIds.Count == 0) return;
 
-            // SDK 回调只注册一次，通过 adUnitId 参数路由到对应 AdUnit
+            // 激励视频加载成功时，将广告位和本次加载报价交给广告组。
             MaxSdkCallbacks.Rewarded.OnAdLoadedEvent += OnRVLoaded;
+            // 加载失败时，将 MAX 的错误码和原因交给广告组。
             MaxSdkCallbacks.Rewarded.OnAdLoadFailedEvent += OnRVLoadFailed;
+            // 激励视频开始展示时，通知业务展示成功。
             MaxSdkCallbacks.Rewarded.OnAdDisplayedEvent += OnRVDisplayed;
+            // 展示失败时，返回失败结果并结束本次展示等待。
             MaxSdkCallbacks.Rewarded.OnAdDisplayFailedEvent += OnRVDisplayFailed;
+            // 玩家点击激励视频时，上报该广告位的点击事件。
             MaxSdkCallbacks.Rewarded.OnAdClickedEvent += OnRVClicked;
+            // 激励视频关闭时，把本次奖励状态随关闭结果通知业务。
             MaxSdkCallbacks.Rewarded.OnAdHiddenEvent += OnRVHidden;
+            // 收到 MAX 的奖励通知时，标记本次展示已满足奖励条件。
             MaxSdkCallbacks.Rewarded.OnAdReceivedRewardEvent += OnRVReceivedReward;
+            // 收到展示收益时，逐笔上报激励视频的曝光收入。
             MaxSdkCallbacks.Rewarded.OnAdRevenuePaidEvent += OnRVRevenuePaid;
+            // 缓存的激励视频过期并重新加载后，更新广告信息和报价。
             MaxSdkCallbacks.Rewarded.OnExpiredAdReloadedEvent += OnRVExpiredAdReloaded;
         }
 
@@ -60,29 +68,49 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             if (m_InterPlacementIds == null || m_InterPlacementIds.Count == 0) return;
 
+            // 插屏加载成功时，将广告位和本次加载报价交给广告组。
             MaxSdkCallbacks.Interstitial.OnAdLoadedEvent += OnInterLoaded;
+            // 加载失败时，将 MAX 的错误码和原因交给广告组。
             MaxSdkCallbacks.Interstitial.OnAdLoadFailedEvent += OnInterLoadFailed;
+            // 插屏开始展示时，通知业务展示成功。
             MaxSdkCallbacks.Interstitial.OnAdDisplayedEvent += OnInterDisplayed;
+            // 展示失败时，返回失败结果并结束本次展示等待。
             MaxSdkCallbacks.Interstitial.OnAdDisplayFailedEvent += OnInterDisplayFailed;
+            // 玩家点击插屏时，上报该广告位的点击事件。
             MaxSdkCallbacks.Interstitial.OnAdClickedEvent += OnInterClicked;
+            // 插屏关闭时，通知业务并结束本次展示等待。
             MaxSdkCallbacks.Interstitial.OnAdHiddenEvent += OnInterHidden;
+            // 收到展示收益时，逐笔上报插屏的曝光收入。
             MaxSdkCallbacks.Interstitial.OnAdRevenuePaidEvent += OnInterRevenuePaid;
+            // 缓存的插屏过期并重新加载后，更新广告信息和报价。
             MaxSdkCallbacks.Interstitial.OnExpiredAdReloadedEvent += OnInterExpiredAdReloaded;
         }
 
         /// <summary>
-        /// 注册 Banner 广告事件回调；m_BannerPlacementIds 为空时跳过。
-        /// Banner 无展示/关闭生命周期回调，通过 OnAdCollapsedEvent 感知收起状态。
+        /// 渠道初始化成功后订阅 Banner 事件。销毁或重建单个视图时沿用同一组订阅。
         /// </summary>
         private void RegisterBannerCallbacks()
         {
-            if (m_BannerPlacementIds == null || m_BannerPlacementIds.Count == 0) return;
-
-            MaxSdkCallbacks.Banner.OnAdLoadedEvent += OnBannerLoaded;
-            MaxSdkCallbacks.Banner.OnAdLoadFailedEvent += OnBannerLoadFailed;
-            MaxSdkCallbacks.Banner.OnAdClickedEvent += OnBannerClicked;
-            MaxSdkCallbacks.Banner.OnAdRevenuePaidEvent += OnBannerRevenuePaid;
-            MaxSdkCallbacks.Banner.OnAdCollapsedEvent += OnBannerCollapsed;
+            if (m_BannerCallbacksRegistered || m_BannerPlacementIds == null || m_BannerPlacementIds.Count == 0) return;
+            m_BannerCallbacksRegistered = true;
+            try
+            {
+                // 横幅首次加载或刷新成功时，核对视图身份后交给基类处理。
+                MaxSdkCallbacks.Banner.OnAdLoadedEvent += OnBannerLoaded;
+                // 横幅加载失败时，核对视图身份后传递 MAX 的错误码和原因。
+                MaxSdkCallbacks.Banner.OnAdLoadFailedEvent += OnBannerLoadFailed;
+                // 玩家点击横幅时，上报该广告位的点击事件。
+                MaxSdkCallbacks.Banner.OnAdClickedEvent += OnBannerClicked;
+                // 收到横幅展示收益时，逐笔上报曝光收入，并计入本渠道的 Banner 累计收益。
+                MaxSdkCallbacks.Banner.OnAdRevenuePaidEvent += OnBannerRevenuePaid;
+                // 玩家收起横幅展开页时，记录收起事件，保留横幅的就绪状态。
+                MaxSdkCallbacks.Banner.OnAdCollapsedEvent += OnBannerCollapsed;
+            }
+            catch
+            {
+                UnregisterBannerCallbacks();
+                throw;
+            }
         }
 
         /// <summary>
@@ -94,13 +122,21 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         {
             if (m_AppOpenPlacementIds == null || m_AppOpenPlacementIds.Count == 0) return;
 
+            // 开屏广告加载成功时，将广告位和本次加载报价交给广告组。
             MaxSdkCallbacks.AppOpen.OnAdLoadedEvent += OnAppOpenLoaded;
+            // 加载失败时，将 MAX 的错误码和原因交给广告组。
             MaxSdkCallbacks.AppOpen.OnAdLoadFailedEvent += OnAppOpenLoadFailed;
+            // 开屏广告开始展示时，通知业务展示成功。
             MaxSdkCallbacks.AppOpen.OnAdDisplayedEvent += OnAppOpenDisplayed;
+            // 展示失败时，返回失败结果并结束本次展示等待。
             MaxSdkCallbacks.AppOpen.OnAdDisplayFailedEvent += OnAppOpenDisplayFailed;
+            // 玩家点击开屏广告时，上报该广告位的点击事件。
             MaxSdkCallbacks.AppOpen.OnAdClickedEvent += OnAppOpenClicked;
+            // 开屏广告关闭时，通知业务并结束本次展示等待。
             MaxSdkCallbacks.AppOpen.OnAdHiddenEvent += OnAppOpenHidden;
+            // 收到展示收益时，逐笔上报开屏广告的曝光收入。
             MaxSdkCallbacks.AppOpen.OnAdRevenuePaidEvent += OnAppOpenRevenuePaid;
+            // 缓存的开屏广告过期并重新加载后，更新广告信息和报价。
             MaxSdkCallbacks.AppOpen.OnExpiredAdReloadedEvent += OnAppOpenExpiredAdReloaded;
         }
 
@@ -136,11 +172,10 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             UnregisterAppOpenCallbacks();
             foreach (string placementId in m_CreatedBannerViews.Keys)
             {
-                try { MaxSdk.DestroyBanner(placementId); }
+                try { DestroyBannerView(placementId); }
                 catch (System.Exception ex) { Log.Warning(LogTag.Max, $"MAX Banner 释放失败：placement={placementId}，{ex.Message}"); }
             }
             m_CreatedBannerViews.Clear();
-            m_BannerDesiredVisible = false;
             m_CountryCode = null;
             m_IsUserConsentSet = false;
             m_HasUserConsent = false;
@@ -171,6 +206,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             MaxSdkCallbacks.Rewarded.OnAdReceivedRewardEvent -= OnRVReceivedReward;
             // 反注册激励视频收益回调
             MaxSdkCallbacks.Rewarded.OnAdRevenuePaidEvent -= OnRVRevenuePaid;
+            // 退订激励视频过期后重新加载的回调。
             MaxSdkCallbacks.Rewarded.OnExpiredAdReloadedEvent -= OnRVExpiredAdReloaded;
         }
 
@@ -195,25 +231,26 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             MaxSdkCallbacks.Interstitial.OnAdHiddenEvent -= OnInterHidden;
             // 反注册插屏广告收益回调
             MaxSdkCallbacks.Interstitial.OnAdRevenuePaidEvent -= OnInterRevenuePaid;
+            // 退订插屏过期后重新加载的回调。
             MaxSdkCallbacks.Interstitial.OnExpiredAdReloadedEvent -= OnInterExpiredAdReloaded;
         }
 
         /// <summary>
-        /// 反注册 Banner 广告事件回调；m_BannerPlacementIds 为空时跳过。
+        /// 渠道释放或注册过程中抛出异常时，成对解除本渠道的 Banner 订阅。
         /// </summary>
         private void UnregisterBannerCallbacks()
         {
-            if (m_BannerPlacementIds == null || m_BannerPlacementIds.Count == 0) return;
-
-            // 反注册 Banner 加载成功回调
+            if (!m_BannerCallbacksRegistered) return;
+            m_BannerCallbacksRegistered = false;
+            // 退订 Banner 加载和刷新成功回调。
             MaxSdkCallbacks.Banner.OnAdLoadedEvent -= OnBannerLoaded;
-            // 反注册 Banner 加载失败回调
+            // 退订 Banner 加载失败回调。
             MaxSdkCallbacks.Banner.OnAdLoadFailedEvent -= OnBannerLoadFailed;
-            // 反注册 Banner 点击回调
+            // 退订 Banner 点击打点回调。
             MaxSdkCallbacks.Banner.OnAdClickedEvent -= OnBannerClicked;
-            // 反注册 Banner 收益回调
+            // 退订 Banner 单次展示收益回调。
             MaxSdkCallbacks.Banner.OnAdRevenuePaidEvent -= OnBannerRevenuePaid;
-            // 反注册 Banner 收起回调
+            // 退订 Banner 展开页收起回调。
             MaxSdkCallbacks.Banner.OnAdCollapsedEvent -= OnBannerCollapsed;
         }
 
@@ -238,6 +275,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             MaxSdkCallbacks.AppOpen.OnAdHiddenEvent -= OnAppOpenHidden;
             // 反注册开屏广告收益回调
             MaxSdkCallbacks.AppOpen.OnAdRevenuePaidEvent -= OnAppOpenRevenuePaid;
+            // 退订开屏广告过期后重新加载的回调。
             MaxSdkCallbacks.AppOpen.OnExpiredAdReloadedEvent -= OnAppOpenExpiredAdReloaded;
         }
 #endif

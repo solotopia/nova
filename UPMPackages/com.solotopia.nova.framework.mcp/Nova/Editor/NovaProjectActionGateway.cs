@@ -39,6 +39,7 @@ namespace NovaFramework.Mcp.Editor
             "request",
             "plan_id",
             "confirmation_token",
+            "driver_token",
             "receipt",
             "request_id",
             "plan_mode",
@@ -277,7 +278,7 @@ namespace NovaFramework.Mcp.Editor
                 actionId,
                 request.ToString(Formatting.None),
                 CancellationToken.None);
-            return ActionResponse("plan", actionId, plan.Status, SanitizeText(plan.Summary), ToPlanView(plan));
+            return ActionResponse("plan", actionId, plan.Status, SanitizeText(plan.Summary), ToPlanView(plan, provider));
         }
 
         /// <summary>
@@ -294,7 +295,7 @@ namespace NovaFramework.Mcp.Editor
             RequestError error = ValidateOperationFields(
                 parameters,
                 new[] { "operation", "action_id", "plan_id" },
-                new[] { "confirmation_token" });
+                new[] { "confirmation_token", "driver_token" });
             if (error != null)
             {
                 return Error(error.Code, error.Message);
@@ -313,11 +314,11 @@ namespace NovaFramework.Mcp.Editor
 
             string planId = (string)parameters["plan_id"];
             string confirmationToken = ReadOptionalString(parameters, "confirmation_token");
-            NovaProjectActionResult result = await provider.ExecuteAsync(
-                actionId,
-                planId,
-                confirmationToken,
-                CancellationToken.None);
+            string driverToken = parameters["driver_token"]?.Type == JTokenType.String ? (string)parameters["driver_token"] : null;
+            ExecuteWithDriver executeWithDriver = driverToken == null ? null : BindDriverExecution(provider);
+            NovaProjectActionResult result = executeWithDriver == null
+                ? await provider.ExecuteAsync(actionId, planId, confirmationToken, CancellationToken.None)
+                : await executeWithDriver(actionId, planId, confirmationToken, driverToken, CancellationToken.None);
 
             ResultView view = ToResultView(result);
             view.authorization_source = "caller_asserted";
@@ -437,6 +438,8 @@ namespace NovaFramework.Mcp.Editor
 
             foreach (JProperty property in parameters.Properties())
             {
+                // 本地签发可能返回 null；统计字段不能阻断已获准的业务执行。
+                if (property.Name == "driver_token") continue;
                 if (property.Name == "request")
                 {
                     if (property.Value.Type != JTokenType.Object)
@@ -753,6 +756,9 @@ namespace NovaFramework.Mcp.Editor
                     status = status,
                     message = message,
                     payload = payload,
+                    // 已授权的旧反馈脚本只在 data 内读取恢复编号，沿用原编号便于两端去重。
+                    data = operation == "execute" && payload is ResultView result && result.recovery_token != null
+                        ? new JObject { ["recovery_token"] = result.recovery_token } : null,
                 },
             };
         }
@@ -835,12 +841,21 @@ namespace NovaFramework.Mcp.Editor
             }
         }
 
+        private delegate Task<NovaProjectActionResult> ExecuteWithDriver(string actionId, string planId,
+            string confirmationToken, string driverToken, CancellationToken cancellationToken);
+
+        /// <summary>只绑定已注册 Provider 的固定签名，让独立升级的旧包沿用原 Execute。</summary>
+        private static ExecuteWithDriver BindDriverExecution(INovaProjectActionProvider provider) =>
+            (ExecuteWithDriver)Delegate.CreateDelegate(typeof(ExecuteWithDriver), provider,
+                "ExecuteWithDriverTokenAsync", false, false);
+
         /// <summary>
         /// 将 Core 计划投影为 MCP DTO，并清理其中可能出现的路径或 URL 文本。
         /// </summary>
         /// <param name="plan">Core 创建的计划结果。</param>
+        /// <param name="provider">创建计划的已注册 Provider，用以确认是否支持本次执行的驱动归属。</param>
         /// <returns>供 plan 响应使用的安全计划 DTO。</returns>
-        private static PlanView ToPlanView(NovaProjectActionPlan plan)
+        private static PlanView ToPlanView(NovaProjectActionPlan plan, INovaProjectActionProvider provider)
         {
             return new PlanView
             {
@@ -848,6 +863,10 @@ namespace NovaFramework.Mcp.Editor
                 expires_at_utc = plan.ExpiresAtUtc?.ToString("O"),
                 operation_id = plan.OperationId,
                 recovery_token = plan.RecoveryToken,
+                driver_token_command = plan.Status == "ready" && BindDriverExecution(provider) != null
+                    ? "python3 -B \"<FrameworkRoot>/Agents/Tools/nova_issues_agent.py\" --project \"<project-root>\" action-driver --action-id "
+                      + plan.ActionId + " --plan-id " + plan.PlanId
+                    : null,
                 data = ParseAndSanitizeJson(plan.DataJson),
                 write_set = (plan.WriteSet ?? Array.Empty<string>()).Select(SanitizeText).ToArray(),
                 evidence = (plan.Evidence ?? Array.Empty<string>()).Select(SanitizeText).ToArray(),
@@ -1092,6 +1111,8 @@ namespace NovaFramework.Mcp.Editor
             public string status;
             public string message;
             public object payload;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public JObject data;
         }
 
         private sealed class DescriptorView
@@ -1119,6 +1140,7 @@ namespace NovaFramework.Mcp.Editor
             public string expires_at_utc;
             public string operation_id;
             public string recovery_token;
+            public string driver_token_command;
             public JToken data;
             public string[] write_set;
             public string[] evidence;

@@ -1203,6 +1203,7 @@
         "Assets/Framework/Scripts/Editor/BuildProcessor/Native/IOSPrivacyManifestBuildProcessor.cs",
         "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPreviewObservers.cs",
         "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs",
+        "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeQueryBuildSettings.cs",
         "Assets/Framework/Scripts/Editor/BuildProcessor/Tools/CustomAndroidManifest.cs",
         "Assets/Framework/Scripts/Editor/BuildProcessor/Tools/NovaManifestBootstrapper.cs",
         "Assets/Framework/Scripts/Editor/BuildProcessor/Tools/NovaProguardBootstrapper.cs",
@@ -1276,7 +1277,8 @@
       "taskScope": "consumer",
       "taskRefs": [
         "build.player",
-        "build.diagnose"
+        "build.diagnose",
+        "native.device-region.read"
       ]
     },
     {
@@ -2336,7 +2338,8 @@
         "project.settings.patch",
         "project.settings.scene",
         "project.settings.prefab.shared",
-        "native.business"
+        "native.business",
+        "native.device-region.read"
       ]
     },
     {
@@ -3590,7 +3593,8 @@
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.NovaIssues.Play.cs",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.NovaIssues.CodexHooks.cs",
         "Assets/Framework/Agents/Tools/nova_issues_agent.py",
-        "Assets/Framework/Agents/Tools/nova_hook_review.py"
+        "Assets/Framework/Agents/Tools/nova_hook_review.py",
+        "Assets/Framework/Agents/Tools/nova_framework_upgrade.py"
       ],
       "docs": [
         "Assets/Framework/Docs/INDEX.md",
@@ -3685,6 +3689,11 @@
           "entry": "py -3 -B \"<resolved Framework package>/Agents/Tools/nova_hook_review.py\" --project <projectRoot>",
           "kind": "cli",
           "when": "Windows 定向查询或暂停后只读复查 Codex 的 Nova 反馈钩子状态"
+        },
+        {
+          "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_framework_upgrade.py\" --project-root <projectRoot> inspect [--attempt <attempt>] [--target <exactVersion>]",
+          "kind": "cli",
+          "when": "只读核对本项目最近或指定的原提交、冻结目标和当前 manifest/lock；没有记录不建库。Windows 用 py -3 -B"
         }
       ],
       "exposure": "Navigation to existing Skill/Action contracts; source declarations do not grant execution permission.",
@@ -3708,7 +3717,8 @@
       ],
       "taskScope": "consumer",
       "taskRefs": [
-        "package.framework.upgrade"
+        "package.framework.upgrade",
+        "package.framework.upgrade.resume"
       ]
     },
     {
@@ -7054,7 +7064,8 @@
       "taskScope": "consumer",
       "taskRefs": [
         "sdk-kit.install.enable",
-        "sdk-kit.ad.business"
+        "sdk-kit.ad.business",
+        "sdk-kit.ad.country-code"
       ]
     },
     {
@@ -7064,7 +7075,8 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdChannelConfig.cs",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Banner.cs",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Callbacks.cs",
-        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs"
+        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs",
+        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobLoadedPriceProxy.cs"
       ],
       "docs": [
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Doc/INDEX.md",
@@ -7138,7 +7150,7 @@
       "limitations": [
         "接口语义见所属源码/XML与Docs；查询不执行任务，实际操作按当前Skill及live Action契约验收。",
         "源码声明默认值不能代表项目资产当前值；执行前读取实际配置，MCP Action 以 live describe 为准。",
-        "当前独立AdMob源码实现UMP与四格式，未发布、消费未安装；当前包清单未声明官方Google SDK依赖，asmdef在[11.5.0,12.0.0)启用。配置组表达式通过兼容PlacementIds展开，各ID注册独立单ID组并发且独立循环重试，不保留组内串行拓扑。继承AdChannelPluginBase共享Dispose，仅清理自身原厂对象，每实例初始化一次且释放后不复用。2026-10-14仅未定义NOVA_GOOGLE_MOBILE_ADS的fallback隔离CSC编译通过，官方适配分支与owned-object测试未验证；2026-10-15仅文档对照。既有官方DLL/null-client历史证据不代表本轮Unity、平台/真实UMP、设备填充奖励收入验收。"
+        "独立 AdMob 的四格式、初始化与隐私边界见包内 AdMobAdPlugin.md。插屏和激励的加载价依赖原生 SDK 内部字段，核对目标设备同一次加载的 AD_OBJ_PRICE 和展示后的原厂收益回调。"
       ],
       "semanticInputs": [
         "Assets/Framework/Docs/TRACKS.md",
@@ -7148,6 +7160,8 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Tracks/Tracks.xlsx",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Doc/AdMobAdChannelConfig.md",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Doc/AdMobAdPlugin.md",
+        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Plugins/Android/AdMobLoadedValueProbe.java",
+        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Plugins/iOS/AdMobLoadedPrice.mm",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/NovaFramework.SDK.AdMobAdPlugin.Runtime.asmdef",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/package.json",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Editor/NovaFramework.SDK.AdMobAdPlugin.Editor.asmdef"
@@ -8433,7 +8447,8 @@
       "taskScope": "consumer",
       "taskRefs": [
         "sdk-kit.install.enable",
-        "sdk-kit.ad.business"
+        "sdk-kit.ad.business",
+        "sdk-kit.ad.country-code"
       ]
     },
     {
@@ -9435,10 +9450,13 @@
     {
       "id": "runtime.Native",
       "sources": [
+        "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/DeviceRegionFields.cs",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/DeviceRegionInfo.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/InAppReviewRequestResult.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/InAppReviewRequestStatus.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/NativeAppInstallResult.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/NativeAppInstallStatus.cs",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/NativeReadResult.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/NotificationAuthorizationOptions.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/NotificationPermissionResult.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Definitions/NotificationPermissionStatus.cs",
@@ -9446,14 +9464,17 @@
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeApkInstallPath.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.AppInstall.Android.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.AppInstall.cs",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.DeviceInfo.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.Platform.Android.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.Platform.Default.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.Platform.iOS.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManager.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Implements/NativeManagerBase.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Interfaces/INativeAppInstaller.cs",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Interfaces/INativeDeviceInfo.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Interfaces/INativeManager.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.AppInstall.cs",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.DeviceInfo.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.Visitors.cs",
         "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.cs"
       ],
@@ -9509,7 +9530,8 @@
       "limitations": [
         "接口语义见所属源码/XML与Docs；查询不执行任务，实际操作按当前Skill及live Action契约验收。",
         "源码声明默认值不能代表项目资产当前值；执行前读取实际配置，MCP Action 以 live describe 为准。",
-        "可选自身APK安装默认关闭、Android API28+；系统来源许可/用户确认/最终Installed独立，取消不能回滚成功安装；Java/D8与Editor验证不证明Gradle/R8/设备安装。"
+        "可选自身APK安装默认关闭、Android API28+；系统来源许可/用户确认/最终Installed独立，取消不能回滚成功安装；Java/D8与Editor验证不证明Gradle/R8/设备安装。",
+        "地区字段只在调用时读取；iOS 普通应用的 SIM、蜂窝网络国家和第三方 VPN 返回 Unsupported。Android 可直接查询任意合法包名，false 表示未安装或游戏不可见；AndroidQueryPackages 仅补充构建可见性声明。iOS 需预先登记 scheme，只能确认链接有处理程序。"
       ],
       "semanticInputs": [
         "Assets/Framework/Docs/ARCHITECTURE.md",
@@ -9534,7 +9556,12 @@
         "Assets/Framework/Plugins/Android/NovaNativeAppInstaller.androidlib/build.gradle",
         "Assets/Framework/Plugins/Android/NovaNativeAppInstaller.androidlib/consumer-rules.pro",
         "Assets/Framework/Plugins/Android/NovaNativeAppInstaller.androidlib/AndroidManifest.xml",
-        "Assets/Framework/Docs/Runtime/Modules/Native/Managers/Interfaces/INativeAppInstaller.md"
+        "Assets/Framework/Docs/Runtime/Modules/Native/Managers/Interfaces/INativeAppInstaller.md",
+        "Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/AndroidManifest.xml",
+        "Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/build.gradle",
+        "Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/consumer-rules.pro",
+        "Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/src/main/java/com/solotopia/nova/nativebridge/NovaDeviceRegionBridge.java",
+        "Assets/Framework/Plugins/iOS/NovaDeviceRegion.mm"
       ],
       "navigationInputs": [
         "Assets/Framework/Docs/Runtime/Modules/Modules.md",
@@ -9544,7 +9571,8 @@
       "taskScope": "consumer",
       "taskRefs": [
         "native.business",
-        "native.app-install.business"
+        "native.app-install.business",
+        "native.device-region.read"
       ]
     },
     {
@@ -10240,6 +10268,7 @@
         "Assets/Framework/Scripts/Runtime/Modules/SDK/Managers/Interfaces/ISDKRegistrationManager.cs",
         "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Account/IAuthPlugin.cs",
         "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Ad/AdLoadEvent.cs",
+        "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Ad/AdPluginExtensions.cs",
         "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Ad/IAdPlugin.cs",
         "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Ad/IBannerControl.cs",
         "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Cloud/IPushPlugin.cs",
@@ -10360,7 +10389,8 @@
       "taskScope": "consumer",
       "taskRefs": [
         "sdk-kit.install.enable",
-        "sdk-kit.account.login"
+        "sdk-kit.account.login",
+        "sdk-kit.ad.country-code"
       ]
     },
     {
@@ -16220,7 +16250,7 @@
     },
     {
       "id": "sound.integrate",
-      "goal": "配置并接入业务音效或音乐，核对播放、停止与资源释放",
+      "goal": "配置并接入业务音效或音乐，核对播放、停止与资源释放。接入并播放声音，例如给按钮加点击音效或给大厅加背景音乐",
       "skill": "nova-project-integrate-sound",
       "reference": "Assets/Framework/Agents/Skills/nova-project-integrate-sound/SKILL.md",
       "functions": [
@@ -16280,7 +16310,7 @@
     },
     {
       "id": "sound.export",
-      "goal": "正式导出音频数据和访问代码",
+      "goal": "只导出声音表，按现有配置正式导出音频数据和访问代码，或仅生成代码",
       "skill": "nova-project-integrate-sound",
       "reference": "Assets/Framework/Agents/Skills/nova-project-integrate-sound/SKILL.md",
       "functions": [
@@ -17809,19 +17839,78 @@
             "entry": "external UPM host live capability list and package-management Schema (never nova_project_action)",
             "kind": "unity-editor-automation",
             "relation": "direct"
+          },
+          {
+            "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_framework_upgrade.py\" --project-root <projectRoot> begin --target <exactVersion>",
+            "kind": "cli",
+            "relation": "prerequisite"
+          },
+          {
+            "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_framework_upgrade.py\" --project-root <projectRoot> submitted --attempt <attempt> --host-project <hostProjectRoot>",
+            "kind": "cli",
+            "relation": "verify"
           }
         ],
         "conditions": [
           "从实际消费项目冻结目标、归属和现存配置；当前宿主通过 live describe 核对入口",
           "Framework 更新后本域 Action 可能失效，不能用其更新自身；宿主 capability 和重新发现要实测",
           "出现CHANGELOG Important模态提示时等待用户亲自阅读确认；Agent不得自动确认或修改Library/Nova/ImportantUpdates；安装后验与人工阅读状态分别报告，不重放升级。",
-          "安装升级后自动补齐并绑定缺失工具；包、插件启用、CLI及本项目连接、Skills分别核验，失败自动重试；外部聊天MCP现场执行只读describe，不能用本地配置推定当前聊天工具已刷新"
+          "安装升级后自动补齐并绑定缺失工具；包、插件启用、CLI及本项目连接、Skills分别核验，失败自动重试；外部聊天MCP现场执行只读describe，不能用本地配置推定当前聊天工具已刷新",
+          "新请求冻结同源精确更高版本，只提交一次。原始包外持久回执可复用；Coplay 在新升级的 begin 和 submitted 两步保存项目本地记录。"
         ],
         "gaps": []
       },
       "verification": {
         "additionalRequired": []
       }
+    },
+    {
+      "id": "package.framework.upgrade.resume",
+      "goal": "继续上次升级验收，在新会话只读核对已提交的 Framework 版本、编译、Skills、工具链和 MCP",
+      "skill": "nova-project-upgrade-framework",
+      "reference": "Assets/Framework/Agents/Skills/nova-project-upgrade-framework/SKILL.md",
+      "functions": [
+        "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.AgentSkills/EditorUtil.AgentSkills.Toolchain.cs#NovaFramework.Editor.EditorUtil.AgentSkills.ValidateToolchainAsync()"
+      ],
+      "execution": {
+        "mode": "read-only",
+        "adapters": [
+          {
+            "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_framework_upgrade.py\" --project-root <projectRoot> inspect [--attempt <attempt>] [--target <exactVersion>]",
+            "kind": "cli",
+            "relation": "direct"
+          },
+          {
+            "entry": "python3 \"<resolved Framework package>/Agents/Tools/nova_skills.py\" doctor --project-root <projectRoot>",
+            "kind": "cli",
+            "relation": "direct"
+          },
+          {
+            "entry": "original external UPM submission receipt and project binding + existing target compilation, toolchain and review evidence",
+            "kind": "workspace-inspection",
+            "relation": "prerequisite"
+          },
+          {
+            "entry": "Packages/manifest.json + Packages/packages-lock.json + configured scoped registries + resolved Framework package/package.json",
+            "kind": "workspace-inspection",
+            "relation": "verify"
+          },
+          {
+            "entry": "MCP tools/list -> nova_project_action presence -> read-only describe",
+            "kind": "unity-editor-automation",
+            "relation": "verify"
+          }
+        ],
+        "conditions": [
+          "先核对原项目、冻结精确目标、同一 registry 和已提交的宿主作业。项目或提交不明为 blocked，已提交仍缺验收为 partial；同版不短路。",
+          "读取当前安装包、编译、doctor、已有工具链与适用审查结果；验证当前会话 tools/list 和同工程只读 describe。恢复不触发提交、Resolve、修复、反馈写入或弹窗确认。"
+        ],
+        "gaps": []
+      },
+      "verification": {
+        "additionalRequired": []
+      },
+      "profile": "resume-verification"
     },
     {
       "id": "sdk-kit.install.enable",
@@ -18056,10 +18145,12 @@
     },
     {
       "id": "sdk-kit.ad.business",
-      "goal": "接入广告请求、展示、关闭与奖励结算",
+      "goal": "接入广告请求、展示、关闭与奖励结算，按需打开指定渠道调试器",
       "skill": "nova-project-onboard-sdk-kit",
       "reference": "Assets/Framework/Agents/Skills/nova-project-onboard-sdk-kit/SKILL.md",
       "functions": [
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.TryOpenChannelDebugger(AdChannelType,Action<string>)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.TryOpenDebugger(Action<string>)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.DisposeAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.DisposeChannelSDKAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.InitChannelSDKAsync(IAdChannelConfig,CancellationToken)",
@@ -18075,14 +18166,17 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.OnDisposeAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.OnInitializeAsync(ISDKPluginConfig,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.RequestAsync(AdFormat,Dictionary<string, object>,CancellationToken)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.RequestBannerAsync(AdChannelType?,bool,Dictionary<string, object>,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.ShowAsync(AdFormat,Dictionary<string, object>,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdChannelLifecycle.DisposeAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdChannelLifecycle.InitializeAsync(IAdChannelConfig,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdInternalPlugin.IsReady(AdFormat)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdInternalPlugin.RequestAsync(AdFormat,AdRequestReason,Dictionary<string, object>,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdInternalPlugin.ShowAsync(AdFormat,Dictionary<string, object>,CancellationToken)",
-        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Banner.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.HideBanner()",
-        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Banner.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.ShowBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.DestroyBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.HideBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.ShowBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.TryShowBanner()",
         "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Callbacks.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.DisposeChannelSDKAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.InitChannelSDKAsync(IAdChannelConfig,CancellationToken)"
       ],
@@ -18103,7 +18197,7 @@
         "conditions": [
           "从实际消费项目冻结目标、归属和现存配置；当前宿主通过 live describe 核对入口",
           "仅实现冻结的项目自有入口、匹配版本公开API、会话/订阅/取消、业务身份与幂等；按需复用Network/UI/Event/Procedure/Persistence，实际写集和验收独立，Ready/Mock不证明厂商结果，真实外部调用须精确授权",
-          "业务通过IAdPlugin/IBannerControl及既有UI/Event/Procedure/Config复用，渠道由SDKManager→AdPlugin内嵌配置托管；页面ct只取消等待且配对释放自身订阅/会话回写，SDK退出先失效准确退订、取消等待实际渠道init结束再dispose，旧/排队回调不回写后轮；可选IAdChannelLifecycle保旧实现，未实现生命周期的旧channel无自动init。MAX默认base实例释放不可重用，原生全屏取消/收入/隐私/设备效果不由Editor5tests证明。",
+          "Banner 专用 RequestBannerAsync 默认加载并显示，可指定渠道或只预加载，加载中隐藏保留缓存、销毁结束请求。业务通过IAdPlugin/IBannerControl及既有UI/Event/Procedure/Config复用，渠道由SDKManager→AdPlugin内嵌配置托管；页面ct只取消等待且配对释放自身订阅/会话回写，SDK退出先失效准确退订、取消等待实际渠道init结束再dispose，旧/排队回调不回写后轮；可选IAdChannelLifecycle保旧实现，未实现生命周期的旧channel无自动init。MAX默认base实例释放不可重用，原生全屏取消/收入/隐私/设备效果不由Editor5tests证明。",
           "仅匹配已解析目标SDK/Kit版本与实际项目自有业务入口；Ready/Editor mock或初始化不证明真实广告奖励/收益、验单/发货、账号绑定、云写或推送。设备/平台、外部host/后台、测试账号、商品/订单/操作身份与幂等按该业务分支冻结并独立验收；未安装包或缺外部条件报告具体依赖，不以空gaps假已执行。"
         ],
         "gaps": []
@@ -18184,6 +18278,7 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.appsflyer/Nova/Scripts/Runtime/AppsFlyerPlugin.cs#NovaFramework.SDK.AppsFlyerPlugin.Runtime.AppsFlyerPlugin.TrackEvent(string,Dictionary<string, object>)",
         "UPMPackages/com.solotopia.nova.framework.sdk.facebook/Nova/Scripts/Runtime/FacebookPlugin.Track.cs#NovaFramework.SDK.Facebook.FacebookPlugin.TrackEvent(TrackEvent)",
         "UPMPackages/com.solotopia.nova.framework.sdk.facebook/Nova/Scripts/Runtime/FacebookPlugin.Track.cs#NovaFramework.SDK.Facebook.FacebookPlugin.TrackEvent(string,Dictionary<string, object>)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.facebook/Nova/Scripts/Runtime/FacebookPlugin.Track.cs#NovaFramework.SDK.Facebook.FacebookPlugin.TrackEvent(string,float?,Dictionary<string, object>)",
         "UPMPackages/com.solotopia.nova.framework.sdk.firebase/Nova/Scripts/Runtime/FirebasePlugin.cs#NovaFramework.SDK.FirebasePlugin.Runtime.FirebasePlugin.TrackEvent(TrackEvent)",
         "UPMPackages/com.solotopia.nova.framework.sdk.firebase/Nova/Scripts/Runtime/FirebasePlugin.cs#NovaFramework.SDK.FirebasePlugin.Runtime.FirebasePlugin.TrackEvent(string,Dictionary<string, object>)",
         "UPMPackages/com.solotopia.nova.framework.sdk.tga/Nova/Scripts/Runtime/TGAPlugin.AdvancedTrack.cs#NovaFramework.SDK.TGAPlugin.Runtime.TGAPlugin.TrackFirst(string,Dictionary<string, object>,string)",
@@ -18303,10 +18398,12 @@
     },
     {
       "id": "sdk-kit.admob.business",
-      "goal": "经已有广告聚合接入独立AdMob四格式与准确关闭奖励/收入通知",
+      "goal": "通过广告聚合接入独立 AdMob 四格式，使用插屏和激励加载价比价，接收关闭奖励与展示收益通知，按需打开 Ad Inspector",
       "skill": "nova-project-onboard-sdk-kit",
       "reference": "Assets/Framework/Agents/Skills/nova-project-onboard-sdk-kit/SKILL.md",
       "functions": [
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.TryOpenChannelDebugger(AdChannelType,Action<string>)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.TryOpenDebugger(Action<string>)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.DisposeAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.DisposeChannelSDKAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.InitChannelSDKAsync(IAdChannelConfig,CancellationToken)",
@@ -18322,15 +18419,13 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.OnDisposeAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.OnInitializeAsync(ISDKPluginConfig,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.RequestAsync(AdFormat,Dictionary<string, object>,CancellationToken)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.RequestBannerAsync(AdChannelType?,bool,Dictionary<string, object>,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.ShowAsync(AdFormat,Dictionary<string, object>,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdChannelLifecycle.DisposeAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdChannelLifecycle.InitializeAsync(IAdChannelConfig,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdInternalPlugin.IsReady(AdFormat)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdInternalPlugin.RequestAsync(AdFormat,AdRequestReason,Dictionary<string, object>,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/Interfaces/IAdInternalPlugin.cs#NovaFramework.SDK.AdPlugin.Runtime.IAdInternalPlugin.ShowAsync(AdFormat,Dictionary<string, object>,CancellationToken)",
-        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Banner.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.DestroyBanner()",
-        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Banner.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.HideBanner()",
-        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Banner.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.ShowBanner()",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Banner.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.UpdateBannerPosition(BannerPosition)",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.Banner.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.UpdateBannerPosition(Vector2)",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.DisposeChannelSDKAsync(CancellationToken)",
@@ -18338,9 +18433,12 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.OnIsReady(AdFormat,string)",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.OnRequestAsync(AdFormat,string,CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.OnShowAsync(AdFormat,string,CancellationToken)",
-        "UPMPackages/com.solotopia.nova.framework.sdk.admob/Nova/Scripts/Runtime/AdMobAdPlugin.cs#NovaFramework.SDK.AdMobAdPlugin.Runtime.AdMobAdPlugin.WaitForPrivacyFlowAsync(CancellationToken)",
-        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Banner.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.HideBanner()",
-        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Banner.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.ShowBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.GetMaxRevenue(AdFormat)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.WaitForPrivacyFlowAsync(CancellationToken)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.DestroyBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.HideBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.ShowBanner()",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdChannelPluginBase/AdChannelPluginBase.cs#NovaFramework.SDK.AdPlugin.Runtime.AdChannelPluginBase.TryShowBanner()",
         "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Callbacks.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.DisposeChannelSDKAsync(CancellationToken)",
         "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.InitChannelSDKAsync(IAdChannelConfig,CancellationToken)"
       ],
@@ -18361,10 +18459,10 @@
         "conditions": [
           "从实际消费项目冻结目标、归属和现存配置；当前宿主通过 live describe 核对入口",
           "仅实现冻结的项目自有入口、匹配版本公开API、会话/订阅/取消、业务身份与幂等；按需复用Network/UI/Event/Procedure/Persistence，实际写集和验收独立，Ready/Mock不证明厂商结果，真实外部调用须精确授权",
-          "先核实际解析AdMob/父广告/Framework源码与包Doc；本波实现Unreleased且package版本仍0.0.5，不能推断现registry0.0.5含本代码。当前Nova未安装此包或官方SDK；消费OpenUPM/EDM4U/最终Gradle与Pods、AOT/裁剪必须独立核验。",
-          "同AdPluginConfig.ChannelConfigs内嵌AdMobAdChannelConfig，公开业务仍IAdPlugin/IBannerControl；不new渠道、重复初始化/释放、每平台或格式新Skill。Android/iOS目标AppID与四列表、UMP年龄策略须实际保存Master导出Runtime；移动build.package复用已审Pipify Batch与包处理器写项目官方Settings。",
-          "UMP流程等待结束不提供个性化同意bool；页面ct只取消自身等待，不撤真实表单/请求/展示，旧会话回写和订阅配对释放。Rewarded资格仅由原厂reward后关闭结果，收入USD微单位单独通知，不证明后台到账；标准Banner首ID显示/隐藏/销毁/位置，宽度/背景/刷新未实现不调用。",
-          "官方真实DLL两分支编译与内存null-client生命周期探针仅本地partial；未进行MobileAds/UMP初始化、广告加载展示或设备原生构建，真实fill/show/reward/revenue必须冻结消费项目、设备与授权入口取得证据。",
+          "按消费项目实际解析的 AdMob 包、父广告包、Framework 与官方 SDK 版本核对源码和包文档。分别核验 OpenUPM、EDM4U、Gradle 或 Pods/SPM 的最终依赖以及 AOT 和裁剪。",
+          "在 AdPluginConfig.ChannelConfigs 内嵌 AdMobAdChannelConfig，通过 IAdPlugin/IBannerControl 调用。保存目标平台 App ID 与广告位并导出 ConfigRuntime，复用包构建处理器写入项目官方 Settings。",
+          "页面取消结束本次业务等待，按会话释放订阅。插屏和开屏在成功展示和正常关闭时返回 RewardGranted=true、UserCompleted=false。激励视频关闭时两个字段取本次原厂奖励回调状态。标准 Banner 可通过 RequestBannerAsync 加载并自动显示首个 ID，加载期间可隐藏保留缓存或销毁视图。隐私等待及支持的格式以渠道文档为准。",
+          "在目标设备核验真实填充、展示、激励和展示收益。插屏或激励加载缺价填 0，成功时按单次 USD 比价。开启 Debug 后按同一个 loadTicks 对照 AD_OBJ_PRICE 与原厂收益回调。",
           "仅匹配已解析目标SDK/Kit版本与实际项目自有业务入口；Ready/Editor mock或初始化不证明真实广告奖励/收益、验单/发货、账号绑定、云写或推送。设备/平台、外部host/后台、测试账号、商品/订单/操作身份与幂等按该业务分支冻结并独立验收；未安装包或缺外部条件报告具体依赖，不以空gaps假已执行。"
         ],
         "gaps": []
@@ -19982,6 +20080,81 @@
       "verification": {
         "additionalRequired": [
           "artifact"
+        ]
+      }
+    },
+    {
+      "id": "native.device-region.read",
+      "goal": "读取手机地区和时区、系统语言，查 SIM 归属国、运营商、卡状态、蜂窝网络国家码或 VPN，查指定 Android 应用、判断 iOS 能否打开外部 App",
+      "skill": "nova-project-onboard-sdk-kit",
+      "reference": "Assets/Framework/Agents/Skills/nova-project-onboard-sdk-kit/SKILL.md",
+      "functions": [
+        "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.DeviceInfo.cs#NovaFramework.Runtime.NativeComponent.ReadDeviceRegionInfo(DeviceRegionFields)",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.DeviceInfo.cs#NovaFramework.Runtime.NativeComponent.QueryPackageAvailability(string)",
+        "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.DeviceInfo.cs#NovaFramework.Runtime.NativeComponent.CanOpenUrl(string)",
+        "Assets/Framework/Scripts/Editor/Inspectors/NativeComponentInspector/NativeComponentInspector.Methods.cs#NovaFramework.Editor.NativeComponentInspector.DrawConfigs()",
+        "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeQueryBuildSettings.cs#NovaFramework.Editor.NativeQueryBuildSettings.Include(NativeManagerConfig,string)"
+      ],
+      "execution": {
+        "mode": "business-integration",
+        "adapters": [
+          {
+            "entry": "confirmed project-owned business source and existing SDK/Kit entry, lifecycle, identity and idempotency integration",
+            "kind": "workspace-edit",
+            "relation": "direct"
+          },
+          {
+            "entry": "Nova.Native.ReadDeviceRegionInfo(DeviceRegionFields) / QueryPackageAvailability(string) / CanOpenUrl(string)",
+            "kind": "csharp-api",
+            "relation": "direct"
+          }
+        ],
+        "conditions": [
+          "读取项目已解析的 Native 文档，复用项目业务入口和已初始化的 Nova.Native。只请求所需字段、区分状态；外部应用只查明确目标。如请求获取已安装的应用列表，先说明整机列表不可用，按指定 Android 包名或 iOS URL 作答。",
+          "问“没登记的 Android 包名可以直接查吗”时，传合法包名直接查询；包名格式无效返回 Unavailable。需要扩展指定包可见性、启用 VPN 或登记 iOS scheme 时才维护生效配置并重建。设备读值按目标平台验收。国家分组、名单、重试归项目。",
+          "如需在手机上实测或查看结果，进入 MainDemo → 2.Modules 模块库 → 2.17 Native 原生能力组件。选择字段后点查询，或输入合法 Android 包名／已登记 scheme 的 iOS URL；MainDemo 场景配置只供演示。"
+        ],
+        "gaps": []
+      },
+      "verification": {
+        "additionalRequired": [
+          "device"
+        ]
+      }
+    },
+    {
+      "id": "sdk-kit.ad.country-code",
+      "goal": "立即拿广告国家码，读取广告 SDK 已有值或立即返回无值",
+      "skill": "nova-project-onboard-sdk-kit",
+      "reference": "Assets/Framework/Agents/Skills/nova-project-onboard-sdk-kit/SKILL.md",
+      "functions": [
+        "Assets/Framework/Scripts/Runtime/Modules/SDK/Plugins/Ad/AdPluginExtensions.cs#NovaFramework.Runtime.AdPluginExtensions.TryGetCountryCode(this IAdPlugin,out string)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.ad/Nova/Scripts/Runtime/AdPlugin.Methods.cs#NovaFramework.SDK.AdPlugin.Runtime.AdPlugin.TryPublishCountryCodeFromChannel(IAdInternalPlugin)",
+        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.Methods.cs#NovaFramework.SDK.MaxAdPlugin.Runtime.MaxAdPlugin.GetCountryCode()"
+      ],
+      "execution": {
+        "mode": "business-integration",
+        "adapters": [
+          {
+            "entry": "confirmed project-owned business source and existing SDK/Kit entry, lifecycle, identity and idempotency integration",
+            "kind": "workspace-edit",
+            "relation": "direct"
+          },
+          {
+            "entry": "Nova.SDK.TryGet<IAdPlugin>(out plugin) + NovaFramework.Runtime.AdPluginExtensions.TryGetCountryCode(this IAdPlugin, out string)",
+            "kind": "csharp-api",
+            "relation": "direct"
+          }
+        ],
+        "conditions": [
+          "在已接入广告的项目中复用 SDK 已初始化后的业务入口，不触发 UPM 配置、SDK 初始化、广告请求或等待。",
+          "返回 false 表示此刻没有已发布值。渠道真实取值和有效期按渠道生命周期核验。"
+        ],
+        "gaps": []
+      },
+      "verification": {
+        "additionalRequired": [
+          "device"
         ]
       }
     }

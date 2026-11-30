@@ -10,7 +10,7 @@
 
 | 业务目标 | 既有执行入口与必须绑定的参数 | 结果、生命周期与重复调用边界 |
 |---|---|---|
-| 请求/展示广告、控制 Banner | `IAdPlugin.RequestAsync(format, customProps, ct)`、`IsReady(format)`、`ShowAsync(format, customProps, ct)`；Banner 加载后使用 `IBannerControl.ShowBanner/HideBanner/DestroyBanner()`，具体 `AdPlugin.TryShowBanner()` 可检查是否正常发出显示调用。`format` 取实际启用格式，`customProps` 是附加属性字典，不是渠道选择或奖励凭据 | `RequestAsync` 返回 `AdLoadResult`；全屏 `ShowAsync` 无结果值，`ShowCompleted` 是 displayed，关闭及奖励看各自通知；`TryShowBanner=true` 也不证明曝光。页面只释放自己的订阅与等待，业务奖励沿用幂等入口，渠道由 SDKManager 持有 |
+| 请求/展示广告、控制 Banner | `IAdPlugin.RequestAsync(format, customProps, ct)`、`IsReady(format)`、`ShowAsync(format, customProps, ct)`；Banner 一步加载并显示使用具体类 `AdPlugin.RequestBannerAsync(channel, autoShow: true, ct: ct)`，可省略渠道。只预加载可传 `false`。加载中 `HideBanner()` 保留缓存，`DestroyBanner()` 结束请求，之后可重新请求，具体 `AdPlugin.TryShowBanner()` 可检查是否正常发出显示调用。`format` 取实际启用格式，`customProps` 是附加属性字典，不是渠道选择或奖励凭据 | `RequestAsync` 返回 `AdLoadResult`；全屏 `ShowAsync` 无结果值，`ShowCompleted` 是 displayed，关闭及奖励看各自通知；`TryShowBanner=true` 也不证明曝光。页面只释放自己的订阅与等待，业务奖励沿用幂等入口，渠道由 SDKManager 持有 |
 | 购买、恢复与补单 | `IAPPlugin.PayAsync<IAPResult>(request, ct)`；request 使用实际 Store 的请求类型，`TableId` 对应正式商品表行 ID，`StoreType` 由具体请求决定。恢复与扫描分别使用 `RestorePurchasesAsync<IAPResult>(ct)`、`CheckLocalOrdersAsync(ct)`，专属查询走 `TryGetCapability<T>` | `IsSuccess` 与 `CanDeliver` 分别判断；返回值、Replay 事件和补单结果共用项目订单幂等消费者。`CustomData` 与 `ReceiptParam` 角色不同，后者还受目标 Store 编码/长度约束；恢复/扫描会有真实副作用，不为查询配置自动执行 |
 | 打开客服、更新资料与未读查询 | `AIHelpPlugin.Show(entranceId, welcomeMessage)`；`entranceId` 是当前应用后台入口，欢迎语可空且仅在线客服页有效。语言走 `SetLanguage(languageCode)`，资料走 `UpdateUserInfo(name, serverId, userTags, customDataJsonString)`；未读查询走 `FetchUnreadMessageCount/FetchUnreadTaskCount()` | `Show` 返回 bool；`OnMessageArrived`、`OnUnreadTaskCountChanged` 均交付原厂 JSON `string`，按页面生命周期成对订阅/退订，不当作 int 数量。统一登录已交付 UID 时不重复 `Login`；登出仍调用已就绪实例的 `ResetUserInfo()`，日志上传路径不自动配置 |
 | 统计事件、属性与归因查询 | `ITrackPlugin.TrackEvent(eventName, Dictionary<string, object>)`、`SetUserProperty(key, stringValue)`；归因走 `IAttributionPlugin.TrackEvent(...)`、`GetAttributionAsync(ct)` 与 `OnAttributionResolved`。事件/字段/目标从既有 Tracks 和项目触发点读取 | 所有调用由 Unity 主线程的项目入口发起；归因查询等待使用页面取消令牌，事件成对退订。统一登录通知已设置用户身份时不重复同步；不重复发送框架内置注册、登录或广告事件，不借一次查询触发额外上报 |
@@ -20,27 +20,31 @@
 
 ## 广告与支付
 
+需要在手机上检查广告渠道时，待目标渠道启用并成功初始化，在 Unity 主线程调用 `Nova.SDK.Get<AdPlugin>().TryOpenChannelDebugger(channel, onError)`。MAX 打开 Mediation Debugger，AdMob 在测试设备上打开 Google Ad Inspector。返回值表示是否发出打开请求，AdMob 的异步错误通过 `onError` 返回。调试器独立于当前请求或展示的广告渠道。
+
 包前缀为 `com.solotopia.nova.framework.`。
 
 | 包后缀 | 配置入口与按需文档 | 运行探针和边界 |
 |---|---|---|
 | `sdk.ad` + `sdk.max` | 顶层 `AdPluginConfig.ChannelConfigs` 内加入 `MaxAdChannelConfig`；父 [Nova/Doc/AdPlugin.md/AdPluginConfig.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)，MAX [Nova/Doc/MaxAdPlugin.md/MaxAdPluginBuildProcessor.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) | `IAdPlugin` 请求结果、目标格式 Ready 和对应展示/关闭事件；MAX 包安装不证明广告位可用，iOS 还须核对适配器清单与 Pod/SPM 后处理版本一致性 |
-| `sdk.admob` | 同父广告列表，内嵌 `AdMobAdChannelConfig`；[Nova/Doc/AdMobAdPlugin.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) | 独立官方 `com.google.ads.mobile` 四格式适配；asmdef 当前在 `[11.5.0,12.0.0)` 启用适配，包清单不直接安装官方 SDK。先核显式安装/配置/原生产物，源码与编译不代替真实 UMP、填充、奖励和收入 |
+| `sdk.admob` | 在父广告列表内嵌 `AdMobAdChannelConfig`。[Nova/Doc/AdMobAdPlugin.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) | 包清单直接依赖 `com.google.ads.mobile` 11.7.0。插屏和激励的加载价为单次美元，缺价填 0。用 `AD_OBJ_PRICE` 和同一 `loadTicks` 的原厂收益回调核对。 |
 | `sdk.iap` + `sdk.iap.mobile` | 顶层 `IAPPluginConfig` 内 `Products/StoreConfigs`，加入 `MobileStoreConfig`；父 [Nova/Doc/IAPPlugin.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)，Mobile [Nova/DOCS/MobileStore.md/MobileInitService.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) | 目标 Store `IAPInitResult`、商品可用与真实平台回调分别核对；核心 Ready 不证明商品已获取 |
 | `sdk.iap.thirdpay` | 同 IAP 列表内 `ThirdPayStoreConfig`；[Nova/Doc/ThirdPayStore.md/ThirdPayStoreConfig.md/PlatformPaymentPolicy.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) | 登录后的国家与配置、商品和订单结果分别验收；按目标商店地区核对平台计划、选择与披露、API 和上报要求，未满足时保持第三方支付入口关闭 |
 | `sdk.iap.voucher` | 同 IAP 列表内 `VoucherStoreConfig`；[Nova/Doc/VoucherStore.md/VoucherStoreConfig.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) | 只读报价/钱包与扣减结果分别验收；默认不调用测试发放或扣减 |
 
 首次接入先区分补内嵌引用与改现有字段：已注册的 IAP Mobile/ThirdPay/Voucher Store 可按共用契约使用 `nova.project.config.ensure-panel-references`，补齐后重新读取字段、patch 并导出。广告渠道不是顶层 SDK Config，该 Action 当前也不承诺补广告渠道；缺少内嵌渠道对象时核对包文档化 Inspector 和当前受控入口，没有可用入口则报告具体配置前提，不用任意对象 JSON、类型字符串或反射补齐。独立 AdMob 另核其包及官方 SDK 实际安装状态，既有 MAX 配置或广告模块业务验收不改变这些事实。
 
-独立 AdMob 使用 `AppIdAndroid/AppIdIOS/TagForUnderAgeOfConsent` 和四类广告位列表，复用相同广告业务/Config Operation；其初始化依次执行 UMP 更新/必要表单、检查 `CanRequestAds()`、等待 `MobileAds.Initialize` 状态后注册四格式真实 ID；Editor / 非移动平台不自动请求测试广告。UMP 流程用 `WaitForPrivacyFlowAsync`，无法从官方状态取得明确个性化同意，通用授权 bool 保持不支持查询。全屏组表达式当前经兼容 `PlacementIds` 展开后注册单 ID 槽位，尚未保留 `RegisterAdGroups` 的组内串行拓扑。标准 Banner 只支持显示、隐藏、销毁和位置；刷新、宽度、背景方法不因接口存在就认定支持。官方 Settings 注入复用包内 Nova 构建处理器，不在业务重复写原生 Manifest/plist，设备未验收保持 `partial`。
+独立 AdMob 使用目标平台 App ID 和对应格式的广告位。移动端在 `MobileAds.Initialize` 成功后应用静音配置并注册广告位。隐私等待立即完成，UMP 年龄字段仅作旧配置兼容。全屏组展开后按单 ID 注册，标准 Banner 支持显示、隐藏、销毁和位置。Android 构建读取已启用独立 AdMob 的 `AppIdAndroid`。iOS 优先读取已启用独立 AdMob 的 `AppIdIOS`，仅启用 MAX 且已安装独立 AdMob 包时使用 MAX 配置中有效的 `AdMobAppIdIOS`。双渠道的 iOS ID 都填写时须相同。Google Settings 通过 `LoadInstance()` 定位，iOS 最终值写入 `Info.plist` 的 `GADApplicationIdentifier`。定向验证时通过具体的 `AdPlugin` 依次调用 `RequestChannelAsync`、`IsChannelReady`、`ShowChannelAsync`，均传 `AdChannelType.AdMob`。
 
-MAX 当前包声明与 iOS 所有权后处理所期望的 UnityAds 适配器及 Pod/SPM 版本存在差异；按包内 [MaxAdPluginBuildProcessor.md（包内定位）](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现) 核对实际安装版本和脚本契约，未对齐时不要把 Editor 初始化或包解析当作 iOS 构建已就绪。具体版本由包清单及包内构建文档维护，本指引不另建版本清单。
+验证插屏或激励时，在目标手机开启 Debug 日志，按 `loadTicks` 对照 `AD_OBJ_PRICE` 和「原厂收益回调」。加载结果用 `revenueUSD` 表示单次美元，缺价填 0。实际展示和收益需取得设备回调证据。
 
-MAX 配置读 `AppKey/AdMobAppIdAndroid/AdMobAppIdIOS`、启用状态和所需 `RVPlacementGroups/InterPlacementGroups/AppOpenPlacementGroups`、`BannerPlacementIds`；旧 `RVPlacementIds/InterPlacementIds/AppOpenPlacementIds` 是展开后的兼容真实 ID 快照。空广告位列表不靠重试补齐；构建处理器和官方 UPM adapters 自动处理的项复用既有 Player 构建，不复制到业务代码。MAX 保留配置组内串行拓扑，统一 `GroupRetryIntervalsSeconds` 默认 `2、4、8、16、32` 秒；只有整组失败推进下标，任一 ID 成功归零，末项后循环。AdMob 当前将组表达式展开为独立单 ID 组并行调度，不能继承 MAX 的组内串行承诺。广告普通业务统一 `Nova.SDK.Get<IAdPlugin>()`；先 `RequestAsync(format, ..., ct)` 并检查结果/`IsReady`。`ShowAsync` 返回 `UniTask`，结果从事件取得；Banner 预加载后走 `IBannerControl`，奖励按渠道和格式核对 `RewardGranted` 与 `UserCompleted`，前者表示奖励资格，后者表示原厂完成状态，二者均不证明业务已实际发奖；MAX 插屏展示成功即满足当前奖励条件，激励以官方奖励回调为准。订阅按生命周期释放。
+MAX 的 Google 和 Google Ad Manager 两项 iOS adapter 与独立 AdMob 共用原生 Google Mobile Ads SDK。导出时核对实际解析的原生版本。MAX 对 LINE 和 Unity Ads 的 Pod/SPM 处理从已安装适配器的依赖 XML 读取版本。包内 `Nova/Doc/MaxAdPluginBuildProcessor.md` 列有实际核对项。[MAX 包文档定位](../../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)
+
+MAX 配置读 `AppKey/AdMobAppIdAndroid/AdMobAppIdIOS`、启用状态和所需 `RVPlacementGroups/InterPlacementGroups/AppOpenPlacementGroups`、`BannerPlacementIds`；旧 `RVPlacementIds/InterPlacementIds/AppOpenPlacementIds` 是展开后的兼容真实 ID 快照。空广告位列表不靠重试补齐；构建处理器和官方 UPM adapters 自动处理的项复用既有 Player 构建，不复制到业务代码。MAX 保留配置组内串行拓扑，统一 `GroupRetryIntervalsSeconds` 默认 `2、4、8、16、32` 秒；只有整组失败推进下标，任一 ID 成功归零，末项后循环。AdMob 当前将组表达式展开为独立单 ID 组并行调度，不能继承 MAX 的组内串行承诺。广告普通业务统一 `Nova.SDK.Get<IAdPlugin>()`；先 `RequestAsync(format, ..., ct)` 并检查结果/`IsReady`。`ShowAsync` 返回 `UniTask`，结果从事件取得；Banner 预加载后走 `IBannerControl`，MAX 和 AdMob 的插屏、开屏在成功展示与正常关闭时均返回 `RewardGranted=true`、`UserCompleted=false`。激励视频关闭时两个字段取本次渠道奖励回调状态，实际发奖由业务处理。订阅按生命周期释放。
 
 广告渠道由 `SDKManager → AdPlugin` 按内嵌配置持有，复用 `IAdPlugin/IBannerControl` 与既有 UI、Event、Procedure、Config Operation，业务不重复 `new`、初始化或释放渠道，不为同一接口创建逐广告格式 Skill。新增渠道沿用 `AdChannelPluginBase` 的槽位、批次、重试、事件与释放链；独立可选 `IAdChannelLifecycle` 保持旧 `IAdInternalPlugin` 实现兼容，初始化须响应取消并实际退出任务。只实现旧内部接口的渠道仍可完成配置、桥接与登记并保持活跃，但不自动初始化。聚合先在主线程失效桥接身份、冻结拥有者快照并清空公开查询列表，随后取消生命周期；逐项等待准备和真实初始化退出，再准确退订七类事件并释放渠道，最后清事件缓冲、配置与令牌，重复释放共享同一完成结果。释放优先调用 `IAdChannelLifecycle.DisposeAsync(CancellationToken.None)`，未实现该接口时才调用 `IDisposable.Dispose()`；兼具二者不重复释放，二者均未实现的旧渠道须自管原厂资源。单项取消、退订或释放异常不跳过后续清理。当前 AdPlugin 聚合与 AdChannelPluginBase 渠道实例释放后不复用；完整释放后，新的 SDKManager 初始化周期重新创建聚合和渠道，业务重新获取插件并建立订阅。这是当前广告实现的生命周期边界，不推广为所有 ISDKPlugin 实现的统一限制。
 
-页面 `ct` 不撤销已发起的原生广告动作。聚合 RequestAsync 自身提供业务等待取消；标准基类渠道的 ShowAsync 自带调用方和渠道生命周期取消，MAX/AdMob 的隐私等待响应传入令牌并在初始化退出或释放时结束。当前聚合 ShowAsync、WaitForPrivacyFlowAsync 直接等待渠道任务，旧自定义渠道若忽略令牌且不结算等待，页面取消或聚合释放不能保证这些等待结束。聚合初始化令牌只控制渠道准备与初始化等待，成功退出后再取消它不会关闭聚合事件桥接或取消后续请求；整轮结束须由统一所有者释放。页面关闭先取消自身会话、释放自己的订阅句柄，等待后核对当前会话再回写；SDK 整体释放交给统一所有者，页面不 `Clear()` 共享事件。MAX 初始化保留方法内的准确委托和局部 TCS：原厂 handler 只完成本轮等待，`AttachExternalCancellation(ct)` 后由 `SwitchToMainThread(ct)` 阻止取消后的状态更新，`finally` 精确退订；不另维护初始化 session 字段。释放先摘并清空展示完成源再取消，注销格式回调并销毁全部已创建 Banner，最后清国家码与授权缓存；不撤回已经发布的 SDK 数据或原生全屏展示。源审查与本地取消/退订探针不能替代设备广告显示、奖励回调、收入或厂商后台证据。
+页面 `ct` 不撤销已发起的原生广告动作。聚合 RequestAsync 自身提供业务等待取消；标准基类渠道的 ShowAsync 自带调用方和渠道生命周期取消，MAX 的隐私等待响应传入令牌，独立 AdMob 的隐私等待立即完成。当前聚合 ShowAsync、WaitForPrivacyFlowAsync 直接等待渠道任务，旧自定义渠道若忽略令牌且不结算等待，页面取消或聚合释放不能保证这些等待结束。聚合初始化令牌只控制渠道准备与初始化等待，成功退出后再取消它不会关闭聚合事件桥接或取消后续请求；整轮结束须由统一所有者释放。页面关闭先取消自身会话、释放自己的订阅句柄，等待后核对当前会话再回写；SDK 整体释放交给统一所有者，页面不 `Clear()` 共享事件。MAX 初始化保留方法内的准确委托和局部 TCS：原厂 handler 只完成本轮等待，`AttachExternalCancellation(ct)` 后由 `SwitchToMainThread(ct)` 阻止取消后的状态更新，`finally` 精确退订；不另维护初始化 session 字段。释放先摘并清空展示完成源再取消，注销格式回调并销毁全部已创建 Banner，最后清国家码与授权缓存；不撤回已经发布的 SDK 数据或原生全屏展示。源审查与本地取消/退订探针不能替代设备广告显示、奖励回调、收入或厂商后台证据。
 
 IAP 商品位于内联 `Products`，通过 ConfigWindow/Inspector 既有 `导出 SKU 模板`、`导入 SKU Excel` 批量维护。导入会全量覆盖当前列表，先核对源、行数、SKU/类型/价格/币种及删除差异；它不走 Luban Table 导出。随后保存 Master→导出目标 Runtime→核对 ProductTable 与 Store 消费。商品为空不能称支付接入完成。
 
@@ -85,6 +89,20 @@ AIHelp 当前不实现 `ISDKLoginSessionEndReceiver`，项目登出除统一 `En
 新增埋点复用 `ITrackPlugin/IAttributionPlugin` 和项目既有事件路径，读取现有 Tracks 登记与字段归属，不把请求点击当广告素材点击，不重复上报统一注册/登录。客服只在项目已有入口使用公开 Plugin；不直接引入原厂 API。
 
 登记和汇总按[Tracks 维护](tracks-maintenance.md)分清权威 Workbook、业务 source、已有生成接口与尚无受控执行器的范围。
+
+## 地区、时区和指定外部应用
+
+| 直接对项目 Agent 说 | 对应执行路径 |
+|---|---|
+| “读取手机地区和时区。” | 选择 `native.device-region.read`。在已有业务入口调用 `Nova.Native.ReadDeviceRegionInfo`，组合 `RegionCode`、`TimeZoneId`，只使用状态为 `Available` 的字段。 |
+| “查 SIM 归属国和当前蜂窝网国家；查 VPN。” | 同一入口分别请求 `SimCountryCode`、`CellularNetworkCountryCode`、`VpnActive`。Android 查可见的当前系统数据；iOS 让上层收到 `Unsupported`。 |
+| “Android 查指定应用是否可见，包名没登记可以直接查吗？” | 直接将合法包名传给 `Nova.Native.QueryPackageAvailability(packageName)`。状态为 `Available` 且值为 `false` 表示应用未安装或游戏看不到它；包名格式无效返回 `Unavailable`。只有要扩大指定包的可见性时才维护 `AndroidQueryPackages` 并重建。 |
+| “iOS 能否打开合作方的 App？” | 在生效 Native 组件登记 URL scheme 并重新构建，传完整 URL 调用 `Nova.Native.CanOpenUrl(url)`。结果只代表有程序能处理该链接。问“获取已安装的应用列表”时，说明框架提供单个目标查询。 |
+| “立即拿广告国家码，没值就继续。” | 已接入广告时选 `sdk-kit.ad.country-code`。在 SDK 就绪的业务入口用 `Nova.SDK.TryGet<IAdPlugin>(out var ad)` 和 `ad.TryGetCountryCode(out string countryCode)`。本次没有值就将缺值交还业务；不启动轮询、广告请求或后台服务。 |
+| “怎么在手机上实测或查看 Native 地区、VPN 或指定应用？” | 打开 MainDemo → 2.Modules 模块库 → 2.17 Native 原生能力组件。勾选字段，点“读取所选字段”；也可“切换示例目标”或填写包名／完整 URL，再查询并记录状态。示例配置只属于 MainDemo 场景。 |
+| “查玩家当前出口 IP 的国家。” | 选[业务网络接口](../../nova-project-integrate-network-api/SKILL.md)，使用项目已确认的 IP 地区服务。先从项目协议核对 Host、路由和有效期。没有服务时指出缺项，不能拿系统地区填入同一个结果。 |
+
+Native 接入直接复用项目自有业务源码。需要开启 VPN 查询、新增 Android 包可见性声明或登记 iOS scheme 时，再用[已有对象设置](../../nova-project-edit-settings/SKILL.md)维护生效的项目资产。手机地区或时区无需额外配置。项目可从[字段、状态和可复制示例](../../../../Docs/Runtime/Modules/Native/NativeComponent.md#读取手机地区时区和外部应用)核对时效和缺值；平台声明核对最终 Android Manifest 或 iOS Info.plist，设备取值另行验证。国家分组、品牌名单、重试与返回策略由项目组自行组织。
 
 ## 通知权限、应用内评价与系统设置
 

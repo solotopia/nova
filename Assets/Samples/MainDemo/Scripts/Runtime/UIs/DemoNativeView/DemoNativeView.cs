@@ -5,7 +5,7 @@
  * filename:  DemoNativeView.cs
  * author:    taoye
  * created:   2026/8/7
- * descrip:   Modules 2.17 — Native 通知权限演示 View
+ * descrip:   Modules 2.17 — Native 原生能力演示 View
  ***************************************************************/
 
 using System;
@@ -19,10 +19,10 @@ using UnityEngine.UI;
 namespace NovaFramework.Samples.Runtime
 {
     /// <summary>
-    /// Native 模块完整演示页：查询和请求通知权限、打开系统设置，以及测试 Android / iOS 应用内评价。
+    /// 演示本机地区、指定外部应用、通知权限、系统设置和 Android / iOS 应用内评价。
     /// 所有系统权限和应用内评价请求均由用户点击显式触发，页面打开时不会自动弹窗。
     /// </summary>
-    public sealed class DemoNativeView : BaseDemoView
+    public sealed partial class DemoNativeView : BaseDemoView
     {
         [SerializeField] private TextMeshProUGUI m_StatusText;
         [SerializeField] private TextMeshProUGUI m_InAppReviewStatusText;
@@ -40,13 +40,14 @@ namespace NovaFramework.Samples.Runtime
         private int m_ViewGeneration;
 
         /// <summary>
-        /// 注册七个显式操作按钮，并就近显示对应公开 API。
+        /// 绑定本页显式操作，准备字段选择与平台输入。
         /// </summary>
         /// <param name="userData">用户自定义数据，本 View 不使用。</param>
         protected override void OnInit(object userData)
         {
             base.OnInit(userData);
             SetTitle("Native");
+            InitializeDeviceControls();
 
             if (m_QueryButton != null)
             {
@@ -116,6 +117,7 @@ namespace NovaFramework.Samples.Runtime
             SetStatusText("未查询");
             SetInAppReviewStatusText("未请求");
             RefreshInAppReviewButtonAvailability();
+            ResetDeviceControls();
         }
 
         /// <summary>

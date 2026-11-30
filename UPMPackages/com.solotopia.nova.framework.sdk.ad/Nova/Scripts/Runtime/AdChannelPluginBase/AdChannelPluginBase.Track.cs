@@ -262,7 +262,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         }
 
         /// <summary>
-        /// 只在主线程更新收益状态和业务通知；协议由渠道收益派发入口显式调用，避免重复上报。
+        /// 在主线程通知本次展示的实收收益，保留下一条就绪广告自己的加载报价。
         /// </summary>
         /// <param name="e">收益载荷，将复制后排队。</param>
         protected void RaiseRevenue(AdEvent e)
@@ -274,7 +274,6 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                 var unit = FindAdUnit(snapshot.PlacementId);
                 if (unit != null && unit.Format == snapshot.Format)
                 {
-                    MarkRevenue(snapshot.PlacementId, snapshot.Revenue);
                     unit.RewardGranted = true;
                 }
                 OnAdRevenuePaid?.Invoke(snapshot);

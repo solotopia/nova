@@ -24,6 +24,7 @@ iOS 应用的 `Info.plist` 用途说明取决于项目实际调用的权限和�
 
 - 在现有 ConfigWindow「通用配置 → 隐私配置」详情页维护应用级 `InfoPlistUsageDescriptions` JSON；沿用 `PrivacyConfigs` 的 `Platform × Channel × DevelopMode` 保存、投影和单格导出链，仅 iOS 可编辑并参与构建。
 - JSON 键使用对应的 `UsageDescription` 键，值由项目组填写面向用户的真实用途。默认 `{}`；框架不预填通用文案，不根据已安装或已启用 SDK 推断必需键，暂不为各 SDK 暴露独立配置界面。
+- 项目要查询某个外部应用链接时，在生效 Native 组件的 `IOSQuerySchemes` 填写业务确需的 scheme；构建时合并到应用 `Info.plist` 的 `LSApplicationQueriesSchemes` 数组。这个数组描述允许询问的链接类型，系统不会为该查询弹授权框。用户可见的 `UsageDescription` 文案仍由 Config 管理。跨平台接入时需分别处理：iOS 要登记 scheme；Android 可直接查询合法包名，`AndroidQueryPackages` 仅在构建时用 `<queries>` 扩大对已知包的可见范围。见 [NativeManagerConfig](../../../Docs/Runtime/Modules/Native/Managers/Definitions/NativeManagerConfig.md#地区与外部应用查询)。
 - iOS 构建后处理从已导出的 `ConfigRuntimeSO.PrivacyConfigs` 写入应用 `Info.plist`。`PrivacyInfoConfig` 仍单独合并到应用级 `PrivacyInfo.xcprivacy`。
 - 项目组在构建或上传时发现具体缺项后，补充当前 iOS 坐标的配置，重新导出 Config、构建并检查最终归档中的应用 `Info.plist`。键名格式校验不能证明 Apple 认可该键，也不能保证声明已覆盖项目实际使用的全部权限。
 

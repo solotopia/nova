@@ -1,0 +1,8 @@
+<linker>
+  <!-- 插屏和激励加载取价、开屏加载诊断均需读取包装的客户端字段。平台客户端由原厂 link.xml 保留。 -->
+  <assembly fullname="GoogleMobileAds" ignoreIfMissing="1">
+    <type fullname="GoogleMobileAds.Api.RewardedAd" preserve="fields" />
+    <type fullname="GoogleMobileAds.Api.InterstitialAd" preserve="fields" />
+    <type fullname="GoogleMobileAds.Api.AppOpenAd" preserve="fields" />
+  </assembly>
+</linker>

@@ -4,7 +4,7 @@
 **命名空间**：`NovaFramework.Runtime`  
 **全局访问**：`Nova.Native`
 
-`NativeComponent` 是 Nova 访问操作系统原生能力的场景门面。当前正式能力覆盖**通知授权状态查询、显式请求、打开应用设置、精准打开通知设置、应用内评价请求与可选自身 APK 安装**；JNI、P/Invoke、平台状态映射、并发请求协调与回调清理由 `NativeManager` 承担。
+`NativeComponent` 是 Nova 访问操作系统原生能力的场景门面。当前正式能力覆盖**通知授权状态查询、显式请求、打开应用设置、精准打开通知设置、应用内评价请求、可选自身 APK 安装、设备地区信息和指定外部应用查询**；JNI、P/Invoke、平台状态映射、并发请求协调与回调清理由 `NativeManager` 承担。
 
 它不负责 APNs / FCM Token 注册、远程消息接收、通知展示策略或业务弹窗策略。这些能力属于对应 SDK 或业务层。
 
@@ -40,6 +40,10 @@ public UniTask<bool> OpenAppSettingsAsync();
 
 public UniTask<bool> OpenNotificationSettingsAsync();
 
+public DeviceRegionInfo ReadDeviceRegionInfo(DeviceRegionFields fields);
+public NativeReadResult<bool> QueryPackageAvailability(string packageName);
+public NativeReadResult<bool> CanOpenUrl(string url);
+
 public bool IsAppInstallEnabled { get; }
 public UniTask<bool> CanRequestPackageInstallsAsync(CancellationToken ct = default);
 public UniTask<bool> OpenPackageInstallSettingsAsync();
@@ -53,6 +57,47 @@ public UniTask<NativeAppInstallResult> InstallApkAsync(string apkPath, Cancellat
 - `OpenNotificationSettingsAsync` 只打开当前应用的通知设置页；不支持或无法精准跳转时直接返回 `false`，绝不回退到应用设置页。
 - 两个设置入口返回 `true` 都只表示框架已成功发起对应的系统跳转请求，不保证用户已经看到目标页面或修改了任何设置。
 - 通知/评价的 `CancellationToken` 只取消当前调用方等待；APK 安装为独占操作，取消会停止准备并放弃未完成 session。
+
+## 读取手机地区、时区和外部应用
+
+在 `NativeComponent.Start` 完成后的业务入口，从 Unity 主线程调用。一次传入需要的字段，当场得到结果。系统设置、漫游、换卡或网络切换后，需要最新结果就再读一次。
+
+| 项目组想知道什么 | 使用的字段或接口 | 返回值能说明什么 |
+|---|---|---|
+| 手机设置的地区、语言、时区 | `RegionCode`、`LanguageCode`、`TimeZoneId` | Android、iOS 均支持。iOS 的语言代码来自系统提供给当前应用的首选语言，可能受应用单独设置影响。时区 ID 例如 `Asia/Shanghai`。用户可以修改这些设置。 |
+| SIM 归属国、运营商、卡状态 | `SimCountryCode`、`SimOperatorCode`、`SimState` | Android 读取默认电话订阅的国家码、运营商数字代码（MCC+MNC）与 Android 原生卡状态整数。双卡手机的其他卡不在结果内。iOS 返回 `Unsupported`。 |
+| 当前蜂窝网所在国家、设备有无电话系统服务 | `CellularNetworkCountryCode`、`TelephoneServiceAvailable` | Android 的蜂窝国家码可能与 SIM 归属国不同。电话服务可用只说明能取得该系统服务，不能证明已插卡或蜂窝网络已连接。iOS 返回 `Unsupported`。 |
+| 当前应用可见的网络中有无 VPN | `VpnActive` | Android 按需启用，先检查活动网络，再检查其余可见网络。发现任一 VPN 为 `true`；所有可见网络均已查清且没有 VPN（含没有可见网络）为 `false`。缺少权限或服务，或有网络无法查清且未发现 VPN 时，为 `Unavailable`。iOS 返回 `Unsupported`。 |
+| Android 能否看到指定应用 | `QueryPackageAvailability(packageName)` | 可直接传入任意合法 Android 包名，每次查一个。返回 `Available / true` 表示游戏能看到该包；`Available / false` 表示目标未安装或对游戏不可见，无法区分两种情况。包名格式无效返回 `Unavailable`。 |
+| iOS 能否打开外部应用链接 | `CanOpenUrl(url)` | 传完整 URL，先登记其 scheme。有效结果为 `true` 表示至少有一个处理程序可以打开这个 URL；调用时不会打开它，也无法据此确定特定应用的身份。 |
+
+```csharp
+using NovaFramework.Runtime;
+
+// 放在已有业务方法内。只查手机地区与时区。
+var info = Nova.Native.ReadDeviceRegionInfo(DeviceRegionFields.RegionCode | DeviceRegionFields.TimeZoneId);
+if (info.RegionCode.Status == NativeReadStatus.Available)
+{
+    string deviceRegion = info.RegionCode.Value;
+    // 在这里使用项目需要的地区设置。
+}
+```
+
+九个字段以及两种外部应用查询均先检查 `.Status`，仅在 `Available` 时使用 `.Value`。`NotRequested` 指该字段这次没有查；`Disabled` 适用于未开启的 Android VPN 查询或未登记的 iOS scheme；`Unsupported` 指平台或所选 Manager 没有这项能力；`Unavailable` 指本次没有有效结果。不要把后三者当作“无 SIM”“无 VPN”或“未安装”。Editor 不能代替 Android/iOS 真机。已有自定义 Manager 可选择实现 `INativeDeviceInfo`。
+
+**构建时按需声明。** 在启动场景实际使用的 Native 组件设置中，`EnableAndroidVpnQuery` 默认关闭，`AndroidQueryPackages` 和 `IOSQuerySchemes` 默认空。Android 包查询可直接调用。需要扩大已知目标的系统可见范围时，再把其包名填入 `AndroidQueryPackages` 并重新构建。iOS 则先登记要查询的 scheme 并重新构建。Android VPN 用普通权限 `ACCESS_NETWORK_STATE`，已有 SDK 或构建模板也可能声明它；SIM/蜂窝基础查询无需电话状态或定位权限。配置的 Android 包名写入 Manifest 的 `<queries>`。空列表仍能查询系统已对游戏可见的包，本功能不申请 `QUERY_ALL_PACKAGES`；iOS 生成 `Info.plist` 的 `LSApplicationQueriesSchemes`，按链接时使用的 iOS SDK 计算所有来源的总数。iOS 15–26 SDK 最多 50 项，iOS 27 及以上 SDK 最多 25 项；Apple 从 iOS 27 起将此查询标记为弃用。合并后超过 50 项会阻止 Unity 导出；26–50 项由 Xcode 按实际链接的 SDK 检查。以上查询均不会弹系统授权框。核对最终清单和实际用途，若向服务器发送结果，按项目实际数据用途填写商店披露。 [Android 定向包查询](https://developer.android.com/training/package-visibility/declaring) · [Apple 可打开的 URL 与声明上限](https://developer.apple.com/documentation/uikit/uiapplication/canopenurl%28_%3A%29)
+
+**另外两种国家码。** 项目若要知道当前出口 IP 所在国家，使用项目已有服务与 `Nova.Network` 发起查询。请求时刻、缓存有效期和失败处理由该服务约定。若要立即读取广告渠道已给出的国家码，在 SDK 初始化后的业务入口使用下方示例。返回 `false` 表示当前没有可用的渠道值，调用不发网络请求、不等待渠道初始化。项目自行决定如何处理缺值。
+
+```csharp
+using NovaFramework.Runtime;
+
+// 放在已有业务方法内。
+if (Nova.SDK.TryGet<IAdPlugin>(out var ad) && ad.TryGetCountryCode(out string countryCode))
+{
+    // countryCode 为广告渠道已提供的国家码。
+}
+```
 
 ## 通知状态与请求选项
 
@@ -138,6 +183,8 @@ if (result.Status == InAppReviewRequestStatus.Failed)
 上例只代表业务在合适时机请求系统流程。`RequestDispatched` 不是用户评价完成、系统提示展示或提交成功的信号。
 
 ## Sample 演示位置
+
+要在手机上实测，运行 **MainDemo → 2.Modules 模块库 → 2.17 Native 原生能力组件**。在页面前部勾选本次要看的地区、时区、SIM、蜂窝网或 VPN 字段，点“读取所选字段”后逐项看状态和值。查询外部应用时，可点“切换示例目标”对比已登记和未登记的结果，也可在 Android 输入准确包名、在 iOS 输入完整 URL。Android 可直接输入未登记的合法包名并查询；要为已知目标扩大可见范围，再登记包名并重建。iOS 换用新的 scheme 要先登记并重新构建。VPN 开关与示例名单只配置在 MainDemo 场景实例中，框架默认设置保持关闭、空列表。若正式包也启用 MainDemo 为构建场景，演示配置会一同进入最终清单。发行前可移出演示场景或关闭它的查询配置。
 
 MainDemo 的 `2.Modules > 2.17 Native` 页面演示查询通知权限、请求 `Alert | Sound | Badge`、请求 iOS `Provisional`、打开当前应用设置根页，以及精准打开当前应用通知设置。精准入口返回 `false` 时 Demo 只显示“不支持或启动失败”，不会自动回退到应用设置；用户可在从系统设置返回后点击“查询通知状态”手动刷新。
 

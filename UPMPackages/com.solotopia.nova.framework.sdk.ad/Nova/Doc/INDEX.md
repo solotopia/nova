@@ -9,8 +9,8 @@
 
 | 类型 | 说明 | 文档 |
 |---|---|---|
-| `IAdPlugin` | 广告聚合插件公开接口，定义业务侧可调用的所有广告操作 | [IAdPlugin.md](./IAdPlugin.md) |
-| `AdPlugin` | 广告聚合调度插件，实现 `IAdPlugin`，管理多渠道切换与降级 | [AdPlugin.md](./AdPlugin.md) |
+| `IAdPlugin` | 业务侧的通用广告请求、展示与状态查询接口 | [IAdPlugin.md](./IAdPlugin.md) |
+| `AdPlugin` | 管理多渠道调度，支持指定渠道请求、展示及打开原厂调试器 | [AdPlugin.md](./AdPlugin.md#显式选择广告渠道) |
 | `IBannerControl` | Banner 广告控制接口，提供 Show / Hide / Destroy 等精细控制入口 | [IBannerControl.md](./IBannerControl.md) |
 | `AdChannelPluginBase` | 广告渠道插件抽象基类，各渠道包继承此类实现具体适配 | [AdChannelPluginBase.md](./AdChannelPluginBase.md) |
 | `AdPluginConfig` | 插件序列化配置，承载广告组、开关、超时等参数 | [AdPluginConfig.md](./AdPluginConfig.md) |
@@ -20,15 +20,15 @@
 
 基类广告组默认组间并行、组内串行；MAX 保留源表达式拓扑，当前 AdMob 经真实 ID 访问器展开后注册独立单 ID 组，详见[配置文档](./AdPluginConfig.md)。`AdGroupConfigParser` 将 List 每项解析为一组，项内用英文逗号或竖线分隔；单 ID 项自然成为单 ID 组。统一循环重试间隔见 [AdPluginConfig.md](./AdPluginConfig.md)，渠道完整接口、状态与接入说明见 [AdChannelPluginBase.md](./AdChannelPluginBase.md)，请求、展示关键节点及展示后补量（`AutoRefill`）和自动重试（`Retry`）的新轮日志见 [AdPlugin.md](./AdPlugin.md#本地请求与展示日志) 和[基类日志说明](./AdChannelPluginBase.md#本地流程日志)。
 
-Banner 首次显示选择、固定显示归属及 `AdPlugin.TryShowBanner()` 的失败反馈见 [AdPlugin](./AdPlugin.md)。MAX / AdMob 的 Ready 与收益只查询实际控制的首个 Banner ID，扩展入口见 [渠道基类](./AdChannelPluginBase.md)。
+Banner 可用 [`AdPlugin.RequestBannerAsync`](./AdPlugin.md#一次请求并显示-banner) 一次加载并显示，或先预加载再手动显示。首次渠道选择、固定显示归属及 `AdPlugin.TryShowBanner()` 的失败反馈见 [AdPlugin](./AdPlugin.md)。MAX / AdMob 的 Ready 与收益只查询实际控制的首个 Banner ID，扩展入口见 [渠道基类](./AdChannelPluginBase.md)。
 
-<a id="广告收益上报-proto-协议层"></a>
+<a name="广告收益上报-proto协议层"></a>
 
-## 广告收益上报 Proto（协议层）
+## 广告收益上报 Proto 协议层
 
 广告包提供 [Nova/Protos/pb_net_iaa_report.proto](../Protos/pb_net_iaa_report.proto) 作为 广告收益上报的唯一协议源，并由 [Nova/Scripts/Runtime/Protos/PbNetIaaReport.cs](../Scripts/Runtime/Protos/PbNetIaaReport.cs) 提供生成类型。协议包含 `PbIAAReportData`、`PbNetIAAReportReq` 和 `PbNetIAAReportResp`，接口注释为 `POST /v1/taijiv2/report`；请求通过 `ad_channel` 记录渠道，IAA 业务数据放在 `iaa` 嵌套消息中，响应 `iaa_report_id` 回显业务 ID，`error_code` 保留字段号 `100`。请求和响应复用框架公共 `pb_net_header.proto` 的 `PbNetReqHeader` / `PbNetRespHeader`，不在本包重复定义 Header。
 
-运行时协议由 `AdChannelPluginBase.StartRevenueReport` 统一承接：配置 `AdPluginConfig.RevenueReportCmdName=AdRevenueReport` 后，MAX 在 `TrackMaxAdIlrd` 派发时显式调用，Banner 共用 ILRD 的同一份累计和存档。AdMob 在原厂 `Paid` 入口显式接入同一渠道累计。`RaiseRevenue` / `RaiseRevenueImmediately` 只发布逐次业务通知。基类通过 [Nova/Scripts/Runtime/Services/AdRevenueReportNetService.cs](../Scripts/Runtime/Services/AdRevenueReportNetService.cs) 构造并发送 `PbNetIAAReportReq`。NetCmd/Host 由消费项目配置，旧资产字段为空时不上报；自定义派生渠道须显式接入协议入口。
+配置 `AdPluginConfig.RevenueReportCmdName=AdRevenueReport` 后，渠道通过 `AdChannelPluginBase.StartRevenueReport` 上报。MAX 在 `TrackMaxAdIlrd` 派发时调用，Banner 共用 ILRD 的累计金额和存档。独立 AdMob 接收 Google `OnAdPaid` 的有效 USD 收益，全屏按笔派发，Banner 在本渠道累计。`RaiseRevenue` / `RaiseRevenueImmediately` 逐笔通知业务。基类通过收益服务构造并发送 `PbNetIAAReportReq`。NetCmd/Host 由消费项目配置，旧资产字段为空时跳过上报，自定义渠道须显式接入协议入口。[收益服务源码](../Scripts/Runtime/Services/AdRevenueReportNetService.cs)
 
 ### 收益回调、打点与后台请求的分工
 
@@ -38,7 +38,8 @@ Banner 首次显示选择、固定显示归属及 `AdPlugin.TryShowBanner()` 的
 | MAX `ad_impression` | 每笔收益尝试派发，不随 Banner 阈值节流 |
 | MAX 非 Banner `ad_ilrd` 与后台请求 | 每笔收益尝试派发 ILRD；至少向一个目标尝试调用后触发一次后台请求。所有目标不可用时不发协议，也不缓存这笔全屏收益用于补发 |
 | MAX Banner `ad_ilrd` 与后台请求 | 同渠道全部 Banner 共用一份次数、金额和存档，默认累计 5 次；达到阈值且 ILRD 已尝试派发后，以同一累计金额触发一次协议。无可用目标时保留批次，后续收益到来再尝试 |
-| AdMob | 当前没有独立分析 `ad_ilrd`。`Paid → TrackAdMobRevenue` 显式接入协议；Banner 复用共享渠道累计，非 Banner 按次发送 |
+| AdMob 加载价 | 插屏和激励成功加载时，`AdLoadResult.Revenue` 保存本次广告的单次展示美元价，缺价填 0。仅供比价，加载成功不会触发收益协议 |
+| AdMob 展示收益 | 有效 USD 的 `OnAdPaid` 触发 `TrackAdMobRevenue` 及逐次业务通知。后台协议按配置发送，Banner 使用渠道累计，其他格式按次发送。该渠道当前没有独立分析 `ad_ilrd` |
 
 Banner 分析载荷使用最后一次回调的广告位与网络信息；后台协议只传最后一次广告位及累计 `price_usd`，不携带网络信息或这批真实曝光次数。批次清理按“已尝试派发”执行，不等待分析平台或收益服务器确认。网络失败只记录警告，不创建第二份累计或持久网络补发队列；完整存储与失败语义见 [渠道基类](./AdChannelPluginBase.md#广告收益上报)。
 

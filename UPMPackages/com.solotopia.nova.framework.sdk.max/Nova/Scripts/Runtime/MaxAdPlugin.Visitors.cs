@@ -97,10 +97,8 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         /// </summary>
         private readonly ConcurrentDictionary<string, object> m_CreatedBannerViews = new();
 
-        /// <summary>
-        /// 业务层当前是否期望 Banner 保持可见；用于加载失败后再次成功时恢复显示。
-        /// </summary>
-        private bool m_BannerDesiredVisible;
+        /// <summary>本渠道是否持有 MAX 的静态 Banner 订阅，独立于当前视图数量。</summary>
+        private bool m_BannerCallbacksRegistered;
 
         /// <summary>
         /// MAX SDK 返回的国家代码，InitializedCallback 中赋值，用于调试和数据上报。
@@ -148,10 +146,9 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         private readonly object m_FullscreenImpressionLock = new object();
 
         /// <summary>
-        /// 各全屏广告格式当前一次展示尝试的本地关联状态。
+        /// 各全屏格式、广告位最近一次展示的关联状态，其他广告位的晚到收益仍能找到原曝光。
         /// </summary>
-        private readonly Dictionary<AdFormat, FullscreenImpressionContext> m_FullscreenImpressions =
-            new Dictionary<AdFormat, FullscreenImpressionContext>();
+        private readonly Dictionary<(AdFormat Format, string PlacementId), FullscreenImpressionContext> m_FullscreenImpressions = new();
 
         /// <summary>
         /// SDK 真实初始化成功门，启动中、失败、取消与释放均关闭加载与 Ready 查询。

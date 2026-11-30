@@ -80,6 +80,9 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             /// </summary>
             public volatile bool Active = true;
 
+            /// <summary>渠道最近一次报告的初始化结果，调试器只对已成功初始化的渠道开放。</summary>
+            public bool Initialized;
+
             /// <summary>
             /// 第一次事件绑定前保存的准确退订动作，部分绑定失败也能完成清理。
             /// </summary>
@@ -92,7 +95,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         }
 
         /// <summary>
-        /// 观察一次跨渠道请求的汇聚状态；结果完成后仍消费其余渠道结果。
+        /// 观察一次跨渠道请求，首个成功或全部失败时完成本次业务等待。
         /// </summary>
         private sealed class BroadcastBatch
         {
@@ -118,6 +121,23 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// 销毁或释放时递增，阻止旧请求及同步重入的显示调用恢复已清除的归属。
         /// </summary>
         private int m_BannerControlVersion;
+
+        /// <summary>正在等待业务结果的 Banner 专用请求。隐藏只撤回显示，销毁还要回收已发给渠道的视图。</summary>
+        private readonly List<BannerRequest> m_BannerRequests = new();
+
+        /// <summary>同时回收多个渠道时，重入的新请求等旧视图全部释放后再创建。</summary>
+        private bool m_DestroyingBannerBatch;
+
+        /// <summary>一次主动请求的显示意愿、观察令牌及已经开始加载的渠道。只在 Unity 主线程修改。</summary>
+        private sealed class BannerRequest
+        {
+            public AdChannelType? Channel;
+            public bool AutoShow;
+            public bool Superseded;
+            public bool Destroyed;
+            public CancellationTokenSource Wait;
+            public readonly List<IAdInternalPlugin> Started = new();
+        }
 
 
         /// <summary>

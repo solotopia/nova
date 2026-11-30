@@ -102,7 +102,7 @@ Catalog 与 Skill 契约通过 `external-write`、`credential` 单独声明外�
 | `nova-project-integrate-persistence` | Operation | 接入本地存储、只读检查、业务版本迁移；复用同三 Action 维护当前 Editor 限定值 AES，或在 macOS Editor 轮换 SQLite Cipher 与当前组 Privacy 默认 AES | 本地维护须精确范围 Verify；业务接入编译/Play，完整数据恢复、设备与外部消费者另验收 |
 | `nova-project-integrate-content-scene` | Operation | 接入 Nova 资源化 Content 场景并验证 ISceneHandle 加载/卸载生命周期 | Play |
 | `nova-project-diagnose-build` | Operation | 只读定位 Player、Gradle、Xcode 或 WebGL 构建链的最早失败阶段 | 静态定位 |
-| `nova-project-onboard-sdk-kit` | Workflow | 复用已发布 SDK/Kit 的安装、配置、平台前置与项目业务接入，按需组合现有 Operation | Play；账号、交易、设备与厂商结果独立验收 |
+| `nova-project-onboard-sdk-kit` | Workflow | 复用已发布 SDK/Kit 或内置 Native 能力；包括即时广告国家码、手机地区、SIM、VPN 和指定外部应用查询 | Play；账号、交易、设备与厂商结果独立验收 |
 | `nova-project-diagnose-device-runtime` | Operation | 在冻结设备、Bundle ID、时间窗与脱敏规则下只读诊断真机日志 | 静态定位 |
 | `nova-project-preflight-build` | Operation | 构建前只读检查 Target、场景、Config、YooAsset Package 与 HybridCLR 前置 | 静态规则 |
 | `nova-project-resolve-android-dependencies` | Operation | 冻结 EDM4U 图并受控重建、核验 Android 依赖输出 | 解析状态与产物摘要 |

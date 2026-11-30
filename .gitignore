@@ -125,6 +125,10 @@ Assets/TextMesh Pro.meta
 Assets/MaxSdk/
 Assets/MaxSdk.meta
 
+# Google Mobile Ads 构建时生成的目录及其 Unity 元数据
+/Assets/GoogleMobileAds/
+/Assets/GoogleMobileAds.meta
+
 # Personal Claude config
 .claude/CLAUDE.local.md
 

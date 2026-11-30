@@ -35,6 +35,7 @@
 | `WebSocket` | `[Network][WebSocket]` | WebSocket 子模块 |
 | `Network` | `[Network]` | 网络模块 |
 | `SDK` | `[SDK]` | SDK 模块 |
+| `AdMob` | `[SDK][AD][AdMob]` | 独立 AdMob 初始化、隐私检查、原厂加载、展示、关闭、Banner 与收益诊断 |
 | `Facebook` | `[SDK][Facebook]` | Facebook 初始化、认证、Graph 接口、资料头像、好友、分享与 App Events 日志 |
 | `Table` | `[Table]` | 表格模块 |
 | `Sound` | `[Sound]` | 声音模块 |
@@ -58,7 +59,7 @@ Log.Warning(LogTag.Http, "接口请求失败。");
 Log.Debug(LogTag.Facebook, "登录开始。");
 ```
 
-运行时 Debug 从 `LogTag` 常量构建标签树，Facebook 对应 `SDK → Facebook`。标签只参与分类与筛选，不控制日志等级或编译宏，也不保证第三方 SDK 自身的输出自动归入此标签。
+运行时 Debug 从 `LogTag` 常量构建标签树，Facebook 对应 `SDK → Facebook`，独立 AdMob 对应 `SDK → AD → AdMob`。标签只参与分类与筛选，不控制日志等级或编译宏，也不保证第三方 SDK 自身的输出自动归入此标签。
 
 ## § 13 关联文档
 

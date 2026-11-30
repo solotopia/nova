@@ -82,6 +82,51 @@ public async UniTask<string> GetCountryCodeAsync(CancellationToken ct = default)
 public async UniTask ShowAsync(AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
 ```
 
+### 显式选择广告渠道
+
+需要单独验证或明确使用某一渠道时，通过 `Nova.SDK.Get<AdPlugin>()` 调用以下具体类入口；`IAdPlugin` 的既有聚合接口保持不变。它们只在所选渠道内请求或选择广告：目标未启用、初始化失败或没有就绪广告时不会回退到 MAX 或其他渠道，也不会临时安装、启用或重初始化 SDK。
+
+```csharp
+public UniTask<AdLoadResult> RequestChannelAsync(AdChannelType channel, AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
+public bool IsChannelReady(AdChannelType channel, AdFormat format);
+public UniTask ShowChannelAsync(AdChannelType channel, AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
+public bool TryShowChannelBanner(AdChannelType channel);
+public void HideChannelBanner(AdChannelType channel);
+public void DestroyChannelBanner(AdChannelType channel);
+public bool TryOpenChannelDebugger(AdChannelType channel, Action<string> onError = null);
+```
+
+`RequestChannelAsync` 在没有目标渠道时返回失败结果；`IsChannelReady` 只查询目标渠道；`ShowChannelAsync` 没有就绪广告时跳过，但仍遵守全部渠道共用的全屏占用门，取消等待也不撤销原生展示。事件仍统一进入 `Events`，不另建渠道生命周期或重复发奖链。
+
+Banner 只由一个渠道显示。切换前先调用 `DestroyChannelBanner(oldChannel)`，再请求新渠道。定向控制只作用于指定渠道的视图。
+
+在 Unity 主线程调用 `TryOpenChannelDebugger` 可打开指定渠道的原厂诊断界面。Android 或 iOS 上，`AdChannelType.MAX` 打开 MAX Mediation Debugger，`AdChannelType.AdMob` 打开 Google Ad Inspector，后者需要 AdMob 测试设备。调试器独立于广告请求和展示，无需先加载广告。
+
+返回 `true` 表示打开请求已发给原厂。渠道未启用、尚未成功初始化、已释放、不支持调试器或调用抛出异常时返回 `false`。AdMob 若在请求发出后报告错误，会在主线程调用可选的 `onError`；正常关闭时不触发。MAX 原厂接口只提供打开请求。
+
+### 一次请求并显示 Banner
+
+```csharp
+var ad = Nova.SDK.Get<AdPlugin>();
+await ad.RequestBannerAsync(ct: ct);                          // 由聚合选择一个渠道显示
+// 指定渠道时使用 await ad.RequestBannerAsync(AdChannelType.AdMob, ct: ct);
+// 仅预加载时使用 await ad.RequestBannerAsync(autoShow: false, ct: ct);
+```
+
+`RequestBannerAsync(AdChannelType? channel = null, bool autoShow = true, Dictionary<string, object> customProps = null, CancellationToken ct = default)` 返回 `UniTask<AdLoadResult>`。MAX 和 AdMob 各自请求配置中的首个可控制 Banner 广告位。首次自动显示选择一个已就绪渠道，后续沿用已显示实例的归属。已有其他渠道的显示归属时，指定新渠道自动显示会返回失败，错误码为 `-12`。
+
+| 加载期间的操作 | 结果 |
+|---|---|
+| 等待成功 | 默认自动发出一次显示调用。实际曝光由广告平台记录 |
+| `HideBanner()` 或对应的 `HideChannelBanner(channel)` | 撤回自动显示，加载继续。成功后可调用 `TryShowBanner()` 或 `TryShowChannelBanner(channel)` |
+| 先隐藏，又在首次加载完成前要求显示，此时目标范围内还没有就绪的 Banner | `ShowBanner()` 只尝试立即显示。`TryShowBanner()` 或 `TryShowChannelBanner(channel)` 此时返回 `false`。本次请求成功后仍保持隐藏 |
+| `DestroyBanner()` 或对应的 `DestroyChannelBanner(channel)` | 结束本次请求并返回失败，释放操作范围内的视图。随后可以立即重新请求 |
+| 调用方取消 `ct` | 等待取消，同时撤回尚未发出的自动显示 |
+
+新的 `RequestBannerAsync(autoShow: true)` 会取代旧请求尚未执行的自动显示。传 `autoShow: false` 只加载。`RequestAsync(AdFormat.Banner)` 和 `RequestChannelAsync(channel, AdFormat.Banner)` 也可用于通用预加载。各入口的 `AdLoadResult.Success` 表示加载成功。
+
+如果 Banner 要跟随页面显隐，可用 `RequestBannerAsync(channel, autoShow: false, ct: ct)` 预加载一次。离开页面时调用 `HideChannelBanner(channel)`。返回时若已就绪，可立即调用 `TryShowChannelBanner(channel)`。若仍在加载，等原请求成功，确认页面仍可见且选中的渠道仍是该渠道，再调用一次显示。
+
 ### IBannerControl 委托实现
 
 ```csharp
@@ -138,7 +183,9 @@ private void TryPublishCountryCode(string countryCode);
 
 ## §7 请求、展示和渠道所有权
 
-RequestAsync 冻结全部渠道后逐一发出请求，每个渠道返回的单次 UniTask 只观察一次，首个成功完成业务请求；所有渠道本轮失败才返回最后失败。完成后仍继续观察其余结果与异常。业务 ct 和聚合生命周期共同控制汇聚完成源，因此即使自定义渠道不响应令牌，外层 Request 也能取消；该渠道底层任务仍可继续挂起，取消不撤销基类组调度或原厂 Load。
+`RequestAsync` 先向本轮全部渠道发出请求。首个成功时立即返回并移除本批在其他基类渠道中的等待，已发出的加载、独立请求和后台重试继续。所有渠道本轮失败时返回最后一次失败。调用方取消或聚合释放会结束本批等待。直接实现内部接口的自定义渠道收到原有调用方和生命周期令牌，其他渠道提前成功只结束聚合对它的等待。
+
+命中基类缓存时，结果保留该创意的加载报价、币种、广告网络和附加属性。每次返回独立结果和属性字典，字典内对象按原引用保留。后续展示使用当前就绪广告的报价，早先展示的实收收益按笔通知业务。
 
 所有状态 API 由 Unity 主线程调用。聚合自身不对全部查询逐一检查线程；基类请求、Ready 与展示会检查，自定义渠道须遵守约定。聚合 RequestAsync 没有渠道时返回 -1；渠道异常或独立取消按 `-3` 失败处理，全部渠道未给结果时返回 `-2`。调用方取消抛取消异常；聚合释放后的新 Request / Show 抛 `ObjectDisposedException`。
 
@@ -151,9 +198,9 @@ ShowAsync 按 EnableBidding 选择最高收益渠道或配置序首个 Ready 渠
 | 入口 | 当前保证 |
 |---|---|
 | 聚合初始化 ct | 仅在每个渠道的准备与初始化期间链接聚合生命周期；取消需等渠道方法退出才失效该记录。成功退出后不再长期关联原初始化 ct，后续取消不会关闭其事件或请求 |
-| 聚合 Request ct | 取消本次汇聚完成源；聚合释放也会取消它。不撤销已发出的原厂加载，不强制结束自定义渠道底层任务 |
+| 聚合 Request ct | 取消调用方的本轮等待。聚合释放也会取消本轮。首个成功会收回其余渠道对本批的观察，已发出的原厂加载和其他请求仍可得到结果 |
 | 聚合 Show ct | 入口检查取消后将 ct 传给选中渠道，聚合层没有 linked lifetime 或 AttachExternalCancellation 包装。基类 Show 自带业务 ct 与渠道生命周期的外部取消，等待取消仍保留原生占用；非基类渠道须自行实现取消和释放结算 |
-| 聚合 WaitForPrivacyFlowAsync ct | 将 ct 传给各渠道再 WhenAll，没有额外的外部取消或聚合生命周期链接。MAX / AdMob 自行处理等待取消和释放结算；自定义渠道忽略 ct 或不在释放时结算，可持续挂起 |
+| 聚合 WaitForPrivacyFlowAsync ct | 将 ct 传给各渠道再 WhenAll。MAX 自行处理取消和释放，独立 AdMob 的隐私等待立即完成。忽略 ct 且释放时仍未结算的自定义渠道可能持续挂起 |
 | Dispose ct | 必需清理不使用调用方 ct 中断；等待真实准备与初始化退出后释放全部持有渠道 |
 
 渠道事件桥接只检查聚合释放状态和 ChannelRegistration.Active，直接在渠道触发事件的线程转发。基类已经统一主线程派发；非基类自定义渠道应自行保证线程、Ready 和回调终态语义。
@@ -164,7 +211,7 @@ Banner 的预加载候选与显示归属分别保存。首次 `ShowBanner` / `Tr
 
 ### 本地请求与展示日志
 
-常规流程日志使用现有 `LogTag.AD` 与渠道的 `LogTag.Max`，只记录请求和展示的关键节点；Warning / Error 异常诊断保留。
+聚合请求与展示日志使用 `LogTag.AD`。核对某个渠道的原厂回调时，MAX 选 `LogTag.Max`，独立 AdMob 选 `LogTag.AdMob`。AdMob 的 `AD_OBJ_PRICE` 记录加载价，`原厂收益回调` 记录 Google 回传的展示收益。
 
 | 日志阶段 | 内容与判断边界 |
 |---|---|
@@ -212,11 +259,11 @@ Banner 的预加载候选与显示归属分别保存。首次 `ShowBanner` / `Tr
 ## §10 常见误区
 
 - **误区：通过 `IAdPlugin` 访问 `Events`**：`Events` 属性不在接口上；须 `Nova.SDK.Get<AdPlugin>().Events` 或显式转型后访问。
-- **误区：Banner 用 `ShowAsync`**：Banner 走 `RequestAsync(AdFormat.Banner)` 预加载后用 `ShowBanner()` 展示。
+- **展示 Banner** 使用 [一步请求并显示](#一次请求并显示-banner)，或在通用预加载成功后调用 `ShowBanner()`。
 - **误区：从 `ShowAsync` 读取 `AdResult`**：`ShowAsync` 返回 `UniTask`，展示成功、失败和关闭结果分别通过 `Events.ShowCompleted`、`Events.ShowFailed`、`Events.AdClosed` 发布；激励奖励以 `AdClosed.UserCompleted` 为准。
 - **误区：一次请求失败或取消后永远不能显示 Banner**：底层加载和后台重试可能继续，首次显示会重新查询就绪渠道；无可用广告时 `TryShowBanner()` 返回 false 并记录警告。它不会自动创建广告或证明曝光。
 - **误区：调 `Supports(format)` 检查格式**：`Supports` 方法已全链路删除；直接 `RequestAsync`，未注册该格式的渠道 fail-soft 返回 `Success=false`，不抛异常。
-- **误区：从 `IAdPlugin` 同步查询国家码**：国家码只能通过 `GetCountryCodeAsync(ct)` 异步获取；广告模块只负责等待运行时数据，超时返回空字符串，不负责持久化兜底。
+- 需要马上读取本次运行已发布的广告国家码时，使用 Framework 的 [TryGetCountryCode 扩展方法](IAdPlugin.md#即时读取广告国家码)。
 - **误区：只检查 `HasUserConsent()`**：明确拒绝、尚未设置和渠道不支持查询都会返回 `false`，必须结合 `IsUserConsentSet()`。
 - **误区：用 IsUserConsentSet() 轮询等待弹窗结束**：无须展示 CMP 时该值可能一直为 false；应等待 WaitForPrivacyFlowAsync()，并核对所用渠道的取消和释放结算实现。
 - **误区：释放后继续使用旧聚合或事件容器**：新的 Manager 初始化轮会创建新聚合与渠道；重新获取实例并订阅，旧 AdPlugin 不支持再次 Initialize。

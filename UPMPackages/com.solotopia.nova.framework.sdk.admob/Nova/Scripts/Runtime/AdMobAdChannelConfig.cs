@@ -65,10 +65,10 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
         /// </summary>
         public string AppIdIOS => m_AppIdIOS;
 
-        /// <summary>是否将用户标记为低于同意年龄；传入官方 UMP 请求，默认 false。</summary>
-        [SerializeField, Tooltip("是否将当前用户标记为低于隐私同意年龄。应按项目实际年龄策略配置，默认关闭。")]
+        /// <summary>预留隐私同意年龄标记；当前不执行 UMP 流程，保留字段以兼容已有配置。</summary>
+        [SerializeField, Tooltip("预留字段：当前 AdMob 不执行 UMP 流程，此配置暂不生效。")]
         private bool m_TagForUnderAgeOfConsent;
-        /// <summary>隐私同意年龄标记，由 UMP 流程读取。</summary>
+        /// <summary>预留隐私同意年龄标记；当前未被运行时消费。</summary>
         public bool TagForUnderAgeOfConsent => m_TagForUnderAgeOfConsent;
 
         /// <summary>

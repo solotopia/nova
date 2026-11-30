@@ -98,18 +98,30 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         }
 
         /// <summary>
-        /// 构建 MAX 加载成功特有属性；这些属性通过 AdLoadResult.CustomProps 合并进 nova_ad_fill。
+        /// 从原厂已加载或过期换新的广告中复制网络、报价与加载属性，供该条缓存复用。
         /// </summary>
-        /// <param name="adInfo">MAX 广告信息，包含收益、广告网络与瀑布流位置等字段。</param>
-        /// <returns>用于补充 nova_ad_fill 的 MAX 特有属性字典。</returns>
-        private static Dictionary<string, object> BuildMaxLoadProps(MaxAdInfoSnapshot adInfo)
+        /// <param name="format">加载或换新的广告格式。</param>
+        /// <param name="adUnitId">原厂回调的真实广告位 ID。</param>
+        /// <param name="info">本次加载或换新后的广告信息。</param>
+        /// <returns>独立的成功结果，包含用于 nova_ad_fill 的 MAX 加载属性。</returns>
+        private static AdLoadResult BuildMaxLoadResult(AdFormat format, string adUnitId, MaxSdkBase.AdInfo info)
         {
-            return new Dictionary<string, object>
+            double revenue = GetMaxRevenue(info);
+            return new AdLoadResult
             {
-                { "nova_ad_publisher_revenue", adInfo.Revenue },
-                { "nova_ad_network_name", adInfo.NetworkName },
-                { "nova_ad_network_placement", adInfo.NetworkPlacement },
-                { "nova_ad_network_placement_id", adInfo.Placement },
+                Success = true,
+                Format = format,
+                PlacementId = adUnitId,
+                Network = info?.NetworkName,
+                Revenue = revenue,
+                Currency = "USD",
+                CustomProps = new Dictionary<string, object>
+                {
+                    { "nova_ad_publisher_revenue", revenue },
+                    { "nova_ad_network_name", info?.NetworkName },
+                    { "nova_ad_network_placement", info?.NetworkPlacement },
+                    { "nova_ad_network_placement_id", info?.Placement },
+                },
             };
         }
 

@@ -68,7 +68,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Editor
         }
 
         /// <summary>
-        /// 通用注入逻辑：解析 MaxAdChannelConfig，写入 AppLovinSettings 后保存刷新。
+        /// 将本次启用的首项 MAX 渠道写入 AppLovinSettings，跳过已禁用配置。
         /// </summary>
         /// <param name="isAndroid">true 写入 AdMobAndroidAppId；false 写入 AdMobIosAppId。</param>
         private void ApplyMaxSettings(bool isAndroid)
@@ -79,7 +79,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Editor
             MaxAdChannelConfig maxConfig = null;
             foreach (IAdChannelConfig channelConfig in adConfig.ChannelConfigs.Items)
             {
-                if (channelConfig is MaxAdChannelConfig hit)
+                if (channelConfig is MaxAdChannelConfig hit && hit.Enabled)
                 {
                     maxConfig = hit;
                     break;
@@ -87,7 +87,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Editor
             }
             if (maxConfig == null)
             {
-                Log.Warning(LogTag.Editor, "[MaxAdPluginBuildProcessor] AdPluginConfig 中未配置 MaxAdChannelConfig，跳过 AppLovinSettings 注入。");
+                Log.Debug(LogTag.Editor, "[MaxAdPluginBuildProcessor] 当前没有启用的 MAX 渠道，跳过 AppLovinSettings 注入。");
                 return;
             }
 

@@ -15,13 +15,13 @@
 | `Enabled` | `bool` / `true` | 是否启用该渠道配置；关闭后聚合层不创建该渠道实例 |
 | `AppIdAndroid` | `string` / 未设置 | Android 平台 App ID，格式 `ca-app-pub-XXXXXXXXXXXXXXXX~XXXXXXXXXX` |
 | `AppIdIOS` | `string` / 未设置 | iOS 平台 App ID，格式同上 |
-| `TagForUnderAgeOfConsent` | `bool` / `false` | 是否将用户标记为低于隐私同意年龄；传入官方 UMP 请求，按项目年龄策略配置 |
+| `TagForUnderAgeOfConsent` | `bool` / `false` | 旧配置的兼容字段。当前渠道不发起 Google UMP 流程，此值暂不生效 |
 | `RVPlacementGroups` | `IReadOnlyList<string>` / 空列表 | 激励视频广告组原始表达式 |
 | `InterPlacementGroups` | `IReadOnlyList<string>` / 空列表 | 插屏广告组原始表达式 |
 | `BannerPlacementIds` | `IReadOnlyList<string>` / 空列表 | Banner 真实广告 ID 列表；每项只填写一个 ID，不支持广告组表达式 |
 | `AppOpenPlacementGroups` | `IReadOnlyList<string>` / 空列表 | 开屏广告组原始表达式 |
 
-App ID 与广告位 ID 用途不同；全屏组项填写后台真实广告位 ID，不填写 App ID。
+App ID 含 `~`，构建时按平台写入 Google Settings。广告位 ID 含 `/`，填入与后台格式相同的列表，例如将插屏 ID 填在 `InterPlacementGroups`。修改 ConfigMaster 后，保存并正式导出目标平台、渠道和开发模式的 ConfigRuntime。[Settings 写入与位置](./AdMobAdPlugin.md#4-构建配置写入)
 
 ## 3. 契约行为
 
@@ -43,11 +43,13 @@ App ID 与广告位 ID 用途不同；全屏组项填写后台真实广告位 ID
 
 ## 4. 当前限制
 
-`AdMobAdPlugin` 已实现 UMP、原厂 SDK 初始化、四格式加载/展示/真实 Ready 查询；其运行前提是 Android / iOS Player、有效目标 App ID、已安装匹配官方 SDK 和 UMP 当前允许请求广告。`TagForUnderAgeOfConsent` 只是 UMP 请求参数，不代替项目年龄判断，也不直接设置或证明用户授权。本包 [package.json](../../package.json) 未声明官方 SDK 直接依赖，Runtime / Editor asmdef 仅在官方 `com.google.ads.mobile` 的 `[11.5.0,12.0.0)` 范围启用适配。配置可序列化、扫描和解析，不代表这些平台条件或设备广告链已通过验证。
+`AdMobAdPlugin` 已实现原厂 SDK 初始化与四格式加载/展示/真实 Ready 查询，暂不主动执行 UMP 流程；其运行前提是 Android / iOS Player、有效目标 App ID、已安装匹配官方 SDK。`TagForUnderAgeOfConsent` 为兼容保留字段，当前暂不生效；本渠道不主动执行 UMP 流程，也不声明已取得用户授权。本包 [package.json](../../package.json) 强制依赖官方 `com.google.ads.mobile` `11.7.0`，由 UPM 自动安装，Runtime / Editor 不再使用 SDK 存在宏。配置可序列化、扫描和解析，不代表这些平台条件或设备广告链已通过验证。
 
-本包 `AdMobAdPluginBuildProcessor` 从激活的 ConfigRuntime 读取本类目标平台的 `AppIdAndroid/IOS`，在 Nova Android / iOS 预处理链写入项目 `Assets/GoogleMobileAds/Resources/GoogleMobileAdsSettings.asset`，保留官方 Manifest / plist 和依赖处理链。未启用独立 AdMob 时不执行注入；启用时，重复配置、无效 App ID、缺少匹配 SDK 或官方 Settings 类型/字段不匹配会阻断构建。MAX 包的 `MaxAdPluginBuildProcessor` 仍读取 `MaxAdChannelConfig.AdMobAppIdAndroid/IOS` 并写入 `AppLovinSettings`，不读取本类 App ID。
+本包的构建处理器从当前已导出的 ConfigRuntime 读取启用配置。Android 使用独立 AdMob 的 `AppIdAndroid`。iOS 只启用独立 AdMob 时使用 `AppIdIOS`，只启用 MAX 时可使用 MAX 已填写的 `AdMobAppIdIOS`。两者都启用且都填写了 iOS ID 时，两处必须相同。iOS 导出的 `Info.plist` 使用最终选定值。[构建配置、校验与 Settings 位置](./AdMobAdPlugin.md#4-构建配置写入)
 
-业务先通过父包 `RequestAsync` 等待加载并核对结果 / `IsReady`，再展示；ConfigWindow 保存、正式导出和构建 App ID 注入均不能替代真机验收。配置由本轮聚合插件创建的新渠道实例消费，同一渠道释放后不复用；SDKManager 完整释放后，新的初始化周期创建新的聚合插件和渠道实例。
+插屏和激励的加载价由移动端在收到本次广告时读取，此配置没有手填价格字段。缺价、Banner 和开屏的加载价都填 0，展示收益取原厂回调。[价格单位和日志](./AdMobAdPlugin.md#插屏和激励的加载价格)
+
+业务通过聚合接口 `RequestAsync` 请求广告。验证本配置时，可以指定 `AdChannelType.AdMob` 请求、查询就绪和展示，确保日志来自对应渠道。配置由本轮聚合创建的渠道实例消费，SDKManager 完整释放后，下一轮初始化会创建新实例。[定向播放示例](./AdMobAdPlugin.md#5-使用示例)
 
 ## 5. 关联
 

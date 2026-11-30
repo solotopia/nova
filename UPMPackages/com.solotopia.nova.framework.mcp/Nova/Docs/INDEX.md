@@ -53,6 +53,8 @@ Provider 可通过 `RegisterProvider(providerId, ensure, readEditorTransport)` �
 | `execute` | `action_id`、`plan_id` | 原子消费一次性 Plan；确认型 Action 还需绑定令牌 | 取决于 Action |
 | `verify` | `action_id`、`receipt` | 只读核验当前领域状态，不重放 Execute | 否；可更新 `Library` 审计元数据 |
 
+如果 ready Plan 返回 `driver_token_command`，Codex 在目标工程运行该命令，将 `<FrameworkRoot>` 和 `<project-root>` 换成当前已解析的 Framework 包目录和工程根目录。将返回的 `driver_token` 作为同一次 `execute` 的顶层参数传入。该凭据只用于记下这次操作由 Codex 发起，限该工程、Action 和 Plan 使用一次，五分钟内有效。凭据无法取得时仍可按原计划执行。旧版工具按其已公开的参数执行。
+
 `confirmation_token=plan_id` 把调用绑定到同一份一次性 Plan。所有已注册 Project Action 默认开放，但该开放不取消精确目标确认、资源锁、Receipt、脱敏或 Verify。
 
 令牌相等只证明请求绑定，不证明人类已批准；网关将授权来源标为 `caller_asserted`，调用方仍须遵守当前任务授权。传输信封总量最多 64 KiB，普通标识字符串最多 512 字节、Receipt 最多 64 KiB；请求树深度上限 64（属性节点也计层）、字符串值最多 16 KiB。它们是传输边界，required、嵌套结构与领域值仍由 Core 严格解析，不能用网关接收成功代替领域准入。

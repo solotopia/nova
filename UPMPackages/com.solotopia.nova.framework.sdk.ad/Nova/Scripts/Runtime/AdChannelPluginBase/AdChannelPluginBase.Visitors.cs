@@ -9,6 +9,7 @@
  ***************************************************************/
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
@@ -38,6 +39,12 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// </summary>
         private IFileFragmentManager m_BannerIlrdPersistManager;
 
+        /// <summary>渠道内唯一受控 Banner 的显示意愿，只在主线程修改。</summary>
+        private bool m_BannerDesiredVisible;
+
+        /// <summary>每次主动显隐或销毁时递增，刷新不能覆盖加载通知中同步发生的操作。</summary>
+        private int m_BannerVisibilityVersion;
+
         /// <summary>
         /// 共享渠道释放结果；重复调用等待缓存、事件和原厂订阅全部清理完成。
         /// </summary>
@@ -48,6 +55,9 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// 键为 AdFormat，值为该格式下所有槽位。
         /// </summary>
         private Dictionary<AdFormat, List<AdUnit>> m_AdUnits = new();
+
+        /// <summary>按真实 ID 定位槽位，后台视图回调也能在入队前读取自己的轮次。</summary>
+        private readonly ConcurrentDictionary<string, AdUnit> m_AdUnitsById = new(StringComparer.Ordinal);
 
         /// <summary>
         /// 当前需要观察轮次的请求批次；任一观察轮成功或全部轮失败时，先移除再完成。

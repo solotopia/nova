@@ -19,6 +19,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Cysharp.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SqlCipher4Unity3D;
@@ -50,6 +51,8 @@ namespace NovaFramework.Editor
             private const long c_MinimumReclaimBytes = 1024 * 1024;
             private static readonly Regex s_Key = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z");
             private static readonly Regex s_Version = new(@"\A[a-zA-Z0-9][a-zA-Z0-9.+-]{0,79}\z");
+            private static readonly Regex s_GitLabHost = new(@"\A[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\z");
+            private static readonly Regex s_GitLabWelcome = new(@"^Welcome to GitLab, @([A-Za-z0-9_.-]{1,255})!\r?$", RegexOptions.Multiline);
             private static readonly Regex s_ApplicationIdentifier = new(@"\A[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\z");
             private static readonly Regex s_Private = new(@"(?:https?|ssh|file)://|[A-Z]:[\\/]|/(?:Users|home|private|tmp)/|\b(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]|\bbearer\s|PRIVATE KEY", RegexOptions.IgnoreCase);
             private static readonly HttpClient s_Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
@@ -65,6 +68,7 @@ namespace NovaFramework.Editor
             private static double s_NextWorkspaceCheck;
             private static long s_LastEnvironmentCheck = -1;
             private static long s_QueuedEnvironmentCheck;
+            private static bool s_CapturingEnvironment;
             private static int s_Sending;
             private static bool s_BatchFlushed;
 
@@ -79,6 +83,7 @@ namespace NovaFramework.Editor
 
                 EditorApplication.update += Update;
                 CompilationPipeline.assemblyCompilationFinished += OnAssemblyCompilationFinished;
+                EditorPlayEvidence.ModuleUsed += ObservePlayCall;
                 EditorPlayEvidence.TablesReady += ObserveTablesReady;
                 EditorPlayEvidence.ConfigLoadFinished += ObserveRuntimeConfig;
                 EditorApplication.playModeStateChanged += OnPlayModeChanged;
@@ -110,15 +115,8 @@ namespace NovaFramework.Editor
                     master = null;
                 long lastCheck = Volatile.Read(ref s_LastEnvironmentCheck);
                 long now = Now();
-                if (lastCheck >= 0 && now - Math.Max(lastCheck, s_QueuedEnvironmentCheck) >= c_EnvironmentCheckInterval)
-                {
-                    try
-                    {
-                        Queue(CaptureSnapshot(packages, master));
-                        s_QueuedEnvironmentCheck = now;
-                    }
-                    catch (Exception) { /* 暂时未能完成环境检查，下次继续。 */ }
-                }
+                if (!s_CapturingEnvironment && lastCheck >= 0 && now - Math.Max(lastCheck, s_QueuedEnvironmentCheck) >= c_EnvironmentCheckInterval)
+                    CaptureEnvironmentAsync().Forget();
                 try
                 {
                     Queue(new JObject { ["event"] = "implementation", ["implementation"] = CaptureImplementationWorkspace(packages, master) });
@@ -132,19 +130,110 @@ namespace NovaFramework.Editor
                 var framework = PackageInfo.FindForAssembly(typeof(EditorUtil).Assembly);
                 if (framework?.name != c_Framework || string.IsNullOrEmpty(framework.resolvedPath))
                 {
+                    s_CollectPlayCalls = false;
                     s_FrameworkRoot = null;
                     s_FrameworkVersion = null;
                     s_FrameworkFromRegistry = false;
                     return false;
                 }
 
+                s_CollectPlayCalls = true;
                 s_FrameworkRoot = Path.GetFullPath(framework.resolvedPath);
                 s_FrameworkVersion = ReadVersion(framework.version);
                 s_FrameworkFromRegistry = framework.source == UnityEditor.PackageManager.PackageSource.Registry;
                 return true;
             }
 
-            /// <summary>将允许上报的字段复制到普通 JSON，避免采集资产内容和诊断原文。</summary>
+            /// <summary>在一次采样中读取宿主与 Editor，所有结果冻结后才交给队列，重试无需再次探测环境。</summary>
+            private static async UniTask CaptureEnvironmentAsync()
+            {
+                s_CapturingEnvironment = true;
+                try
+                {
+                    long started = Now();
+                    string frameworkRoot = s_FrameworkRoot;
+                    var before = await UniTask.RunOnThreadPool(ReadSnapshotHookActivity);
+                    await UniTask.SwitchToMainThread();
+                    var (unityCli, host) = await UniTask.WhenAll(AgentSkills.ObserveSnapshotUnityCliAsync(),
+                        UniTask.RunOnThreadPool(() => CaptureSnapshotHost(frameworkRoot)));
+                    var after = await UniTask.RunOnThreadPool(ReadSnapshotHookActivity);
+                    await UniTask.SwitchToMainThread();
+                    long finished = Now();
+                    if (EditorApplication.isCompiling || EditorApplication.isUpdating || !BindFrameworkPackage() ||
+                        s_FrameworkRoot != frameworkRoot || finished < started || finished - started >= 60)
+                        return; // 域切换或 Editor 长时间暂停后在下一轮重新采样。
+                    if (!Config.WorkspaceActive.TryGetPersistedConfigMaster(out var master, out _, out _, out _))
+                        master = null;
+                    var input = CaptureSnapshot(PackageInfo.GetAllRegisteredPackages(), master);
+                    input.Merge(host);
+                    if (before.Workspace != null && before.Workspace == after.Workspace)
+                    {
+                        bool observed = after.Runs > before.Runs ||
+                            (after.Seen > before.Seen && after.Seen >= started && after.Seen <= finished);
+                        input["coverage"]["codex"] = observed ? "observed" : "unverified";
+                    }
+                    input["tools"]["unity-cli"] = new JObject { ["state"] = unityCli };
+                    input["capture_started_at"] = started;
+                    input["observed_at"] = Now();
+                    Queue(input);
+                    s_QueuedEnvironmentCheck = (long)input["observed_at"];
+                }
+                catch (Exception) { /* 单次采样未完成时不写入半份快照，下一轮重新采集。 */ }
+                finally { s_CapturingEnvironment = false; }
+            }
+
+            /// <summary>读取同一工作区已提交的实际钩子活动。只有本次采样前后产生的增量可作为执行证据。</summary>
+            private static (string Workspace, long Runs, long Seen) ReadSnapshotHookActivity()
+            {
+                try
+                {
+                    string path = Path.Combine(s_Project, c_WorkDirectory, "agent.sqlite3");
+                    if (!File.Exists(path) || LinkedLedgerPath() != null) return default;
+                    using var db = new SQLiteConnection(path, SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex);
+                    db.BusyTimeout = TimeSpan.FromMilliseconds(250);
+                    db.Execute("BEGIN");
+                    var activity = (RawState(db, "workspace"), (long?)ReadState(db, "codex_hook_runs") ?? 0,
+                        (long?)ReadState(db, "codex_seen") ?? 0);
+                    db.Execute("COMMIT");
+                    return activity;
+                }
+                catch (Exception) { return default; }
+            }
+
+            /// <summary>在后台读取本次工作区的反馈配置、宿主授权和 GitLab 上报人。</summary>
+            private static JObject CaptureSnapshotHost(string frameworkRoot)
+            {
+                var (state, added, expected) = ObserveCodexHookStatus(s_Project, Path.Combine(s_Project, c_WorkDirectory));
+                var host = new JObject { ["codex_hook_review"] = ReadSnapshotHookReview(frameworkRoot) };
+                if (added.HasValue)
+                {
+                    host["codex_hooks"] = state;
+                    host["codex_hook_counts"] = new JObject { ["added"] = added.Value, ["expected"] = expected };
+                }
+                if (ReadGitLabUsername(s_Project) is string username)
+                    host["gitlab_username"] = username;
+                return host;
+            }
+
+            /// <summary>只读取当前工程的 Codex 授权结果；未取得宿主响应时保留未知。</summary>
+            private static string ReadSnapshotHookReview(string frameworkRoot)
+            {
+                string script = Path.Combine(frameworkRoot, "Agents", "Tools", "nova_hook_review.py");
+                string args = $"-B {Quote(script)} --project {Quote(s_Project)} --snapshot";
+                bool windows = Path.DirectorySeparatorChar == '\\';
+                var result = ProcessRunner.RunSync(windows ? "py" : "python3", windows ? "-3 " + args : args, 35000);
+                if (windows && result.ExitCode == -1 && !result.TimedOut)
+                    result = ProcessRunner.RunSync("python", args, 35000);
+                if (!result.Success) return "unknown";
+                try
+                {
+                    string status = ReportText(JObject.Parse(result.Stdout), "status");
+                    return status is "ready" or "disabled" or "unapproved" or "mixed" ? status : "unknown";
+                }
+                catch (JsonException) { return "unknown"; }
+            }
+
+            /// <summary>读取当前 Editor 已注册的包、配置和桥接状态，不依赖上次工具检查。</summary>
             private static JObject CaptureSnapshot(PackageInfo[] packages, ConfigMasterSO master)
             {
                 var registered = (packages ?? Array.Empty<PackageInfo>())
@@ -152,36 +241,29 @@ namespace NovaFramework.Editor
                                       && (package.errors == null || package.errors.Length == 0))
                     .OrderBy(package => package.name, StringComparer.Ordinal)
                     .Take(350)
-                    .Select(package => new JObject
+                    .Select(package =>
                     {
-                        ["id"] = package.name,
-                        ["version"] = ReadVersion(package.version),
-                        ["source"] = PackageSourceName(package.source.ToString()),
-                        ["evidence"] = "registered"
-                    });
-                var tools = new JObject();
-                var report = AgentSkills.LastToolchainReport;
-                if (report != null)
-                {
-                    var cli = report.Items.FirstOrDefault(item => item.Id == "unity-cli");
-                    var connection = report.Items.FirstOrDefault(item => item.Id == "unity-cli-binding");
-                    if (cli != null)
-                    {
-                        tools["unity-cli"] = new JObject
+                        var item = new JObject
                         {
-                            ["state"] = connection?.Status == "success" ? "connected" :
-                                cli.Status == "success" ? "installed" : "not_observed"
+                            ["id"] = package.name, ["version"] = ReadVersion(package.version),
+                            ["source"] = PackageSourceName(package.source.ToString()), ["evidence"] = "registered"
                         };
-                    }
-                }
+                        string latest = ReadVersion(package.versions?.latestCompatible);
+                        if ((string)item["source"] == "registry" && latest != "unknown") item["latest_compatible"] = latest;
+                        return item;
+                    });
+                var mcp = packages?.FirstOrDefault(item => item?.name == c_UnityMcpPackage);
+                string bridge = packages == null ? "unknown" : mcp == null ? "not_installed" :
+                    mcp.errors?.Length > 0 ? "unknown" : ReadUnityMcpTransport();
                 var result = new JObject
                 {
                     ["event"] = "snapshot",
+                    ["point_in_time"] = true,
                     ["unity"] = ReadVersion(Application.unityVersion),
                     ["editor_framework"] = ReadVersion(global::NovaFramework.Runtime.Nova.Version),
                     ["packages"] = new JArray(registered),
-                    ["tools"] = tools,
-                    ["enabled"] = new JArray(),
+                    ["tools"] = new JObject { ["unity-mcp"] = new JObject { ["state"] = bridge } },
+                    ["coverage"] = new JObject { ["agent"] = "observed", ["editor"] = "observed" },
                     ["application_identifiers"] = CaptureApplicationIdentifiers()
                 };
                 string operatingSystem = Application.platform switch
@@ -249,12 +331,12 @@ namespace NovaFramework.Editor
                 }
                 finally
                 {
-                    ObserveUsage(module, "editor." + module + ".export-" + scope, outcome);
+                    ObserveUsage(module, "editor." + module + ".export-" + scope, outcome, "editor");
                 }
             }
 
             /// <summary>将固定的编辑器操作和真实结果加入本地队列。</summary>
-            private static void ObserveUsage(string module, string operation, string outcome, string actionOperation = null)
+            private static void ObserveUsage(string module, string operation, string outcome, string driver, string operationId = null)
             {
                 if (Application.isBatchMode)
                     return;
@@ -263,13 +345,15 @@ namespace NovaFramework.Editor
                     if (!BindFrameworkPackage())
                         return;
                     JObject data = Usage(module, operation, outcome, s_FrameworkVersion);
+                    data["driver"] = driver;
                     var input = new JObject { ["event"] = "usage", ["usage"] = data };
-                    if (actionOperation != null)
+                    if (operationId != null)
                     {
                         data["entry"] = "action";
-                        data["action_operation"] = actionOperation;
-                        input["id"] = actionOperation;
+                        data["action_operation"] = EventId("action", operation, operationId);
+                        input["id"] = EventId("action-execution", operation, operationId);
                     }
+                    else data["entry"] = "inspector";
                     Queue(input);
                 }
                 catch (Exception)
@@ -385,14 +469,6 @@ namespace NovaFramework.Editor
                         {
                             // 工作线程只编辑副本，重载回执可以同时读取原始证据。
                             var input = (JObject)pending.DeepClone();
-                            if ((string)input["event"] == "snapshot")
-                            {
-                                var (hookState, addedHooks, expectedHooks) = ObserveCodexHookStatus(s_Project, Path.GetDirectoryName(storage.Path));
-                                input["codex_hooks"] = hookState;
-                                if (addedHooks.HasValue)
-                                    input["codex_hook_counts"] = new JObject { ["added"] = addedHooks.Value, ["expected"] = expectedHooks };
-                                input["git_user_name"] = ReadGitUserName(s_Project);
-                            }
                             db.RunInTransaction(() => Record(db, input));
                             if ((string)input["event"] == "snapshot")
                                 ReadEnvironmentCheck(db);
@@ -510,13 +586,8 @@ namespace NovaFramework.Editor
                         if (!string.IsNullOrEmpty(tracked.Stdout))
                             return (null, $"工程 Git 已跟踪 {c_WorkDirectory} 下的文件。", false);
                     }
-                    foreach (string relative in new[] { "Library", "Library/Nova", c_WorkDirectory,
-                                 c_WorkDirectory + "/agent.sqlite3", c_WorkDirectory + "/agent.sqlite3-wal",
-                                 c_WorkDirectory + "/agent.sqlite3-shm", c_WorkDirectory + "/agent.sqlite3-journal" })
-                    {
-                        if (IsLink(Path.Combine(s_Project, relative)))
-                            return (null, $"反馈记录路径 {relative} 指向链接。", false);
-                    }
+                    if (LinkedLedgerPath() is string relative)
+                        return (null, $"反馈记录路径 {relative} 指向链接。", false);
                     string folder = Path.Combine(s_Project, c_WorkDirectory);
                     Directory.CreateDirectory(folder);
                     return (Path.Combine(folder, "agent.sqlite3"), null, false);
@@ -530,6 +601,11 @@ namespace NovaFramework.Editor
                     return (null, $"暂时无法读写 {c_WorkDirectory}。", true);
                 }
             }
+
+            private static string LinkedLedgerPath() =>
+                new[] { "Library", "Library/Nova", c_WorkDirectory, c_WorkDirectory + "/agent.sqlite3",
+                    c_WorkDirectory + "/agent.sqlite3-wal", c_WorkDirectory + "/agent.sqlite3-shm",
+                    c_WorkDirectory + "/agent.sqlite3-journal" }.FirstOrDefault(relative => IsLink(Path.Combine(s_Project, relative)));
 
             /// <summary>通过文件属性拒绝把队列写到工程外部的符号链接。</summary>
             private static bool IsLink(string path)
@@ -606,27 +682,29 @@ namespace NovaFramework.Editor
                 if (stamp - ((long?)previous?["checked_at"] ?? 0) < c_EnvironmentCheckInterval)
                     return;
                 var data = new JObject();
-                foreach (string field in new[] { "framework", "unity", "packages", "tools", "enabled",
-                             "application_identifiers", "codex_hooks", "operating_system", "editor_framework", "codex_hook_counts" })
+                foreach (string field in new[] { "framework", "unity", "packages", "tools", "enabled", "coverage",
+                             "application_identifiers", "codex_hooks", "operating_system", "editor_framework", "codex_hook_counts",
+                             "point_in_time", "capture_started_at", "codex_hook_review" })
                 {
                     if (input[field] != null) data[field] = input[field].DeepClone();
                 }
-                string gitName = (string)input["git_user_name"];
-                if (gitName != null) data["git_user_name"] = gitName;
+                string username = ReportText(input, "gitlab_username");
+                if (username != null) data["gitlab_username"] = username;
                 var source = new JObject { ["at"] = stamp };
                 foreach (var field in data.Properties()) source[field.Name] = field.Value.DeepClone();
                 SaveState(db, "editor", source);
                 SaveState(db, "editor_source", input["framework_root"]);
-                long codexSeen = ReadState(db, "codex_seen")?.Value<long>() ?? 0;
-                data["coverage"] = new JObject { ["agent"] = "observed", ["editor"] = "observed", ["codex"] = stamp - codexSeen < 1800 ? "observed" : "waiting" };
+                // 升级前已在内存排队的旧采样没有现场覆盖信息。
+                data["coverage"] ??= new JObject();
 
-                // 与 Python 兼容入口共用签名，忽略清单顺序和短时活跃状态。
-                var identifiers = (JObject)data["application_identifiers"];
-                string appSignature = string.Join("|", identifiers.Properties().OrderBy(field => field.Name, StringComparer.Ordinal)
+                // 与 Python 入口共用签名；采样起止时间不参与变化判断。
+                var identifiers = (data["application_identifiers"] as JObject)?.Properties() ?? Enumerable.Empty<JProperty>();
+                string appSignature = string.Join("|", identifiers.OrderBy(field => field.Name, StringComparer.Ordinal)
                     .Select(field => field.Name + "=" + (string)field.Value));
                 string packageSignature = string.Join("\n", data["packages"].OrderBy(p => (string)p["id"], StringComparer.Ordinal)
-                    .Select(p => $"{p["id"]}|{p["version"]}|{p["source"]}"));
-                string enabledSignature = string.Join("\n", data["enabled"].Values<string>().Distinct().OrderBy(id => id, StringComparer.Ordinal));
+                    .Select(p => $"{p["id"]}|{p["version"]}|{p["source"]}|{p["latest_compatible"]}"));
+                string enabledSignature = string.Join("\n", (data["enabled"]?.Values<string>() ?? Enumerable.Empty<string>())
+                    .Distinct().OrderBy(id => id, StringComparer.Ordinal));
                 string toolSignature = string.Join("\n", ((JObject)data["tools"]).Properties().OrderBy(p => p.Name, StringComparer.Ordinal)
                     .Select(p => $"{p.Name}|{p.Value["state"]}|{(string)p.Value["version"] ?? "unknown"}"));
                 string[] signatureParts = { projectId, (string)data["framework"], (string)data["unity"], appSignature,
@@ -635,15 +713,49 @@ namespace NovaFramework.Editor
                 if (data["editor_framework"] != null || hookCounts != null)
                     signatureParts = signatureParts.Concat(new[] { (string)data["editor_framework"],
                         (string)hookCounts?["added"], (string)hookCounts?["expected"] }).ToArray();
-                if (gitName != null) signatureParts = signatureParts.Append(gitName).ToArray();
+                if (username != null) signatureParts = signatureParts.Concat(new[] { "gitlab_username", username }).ToArray();
+                if ((bool?)data["point_in_time"] == true)
+                    signatureParts = signatureParts.Concat(new[] { "point_in_time", (string)data["codex_hook_review"] ?? "unknown",
+                        data["enabled"] != null ? "enabled" : "", data["application_identifiers"] != null ? "application_identifiers" : "",
+                        (string)data["coverage"]?["codex"] ?? "" }).ToArray();
                 string signature = EventId(signatureParts);
                 if ((string)previous?["hash"] != signature)
                     AppendReport(db, workspace, (string)input["id"], stamp, "snapshot", data);
                 SaveState(db, c_EnvironmentReportKey, new JObject { ["hash"] = signature, ["checked_at"] = stamp });
             }
 
+            /// <summary>保存执行时实际加载的 Framework 版本，供随后离线补报沿用。</summary>
+            internal static string GetExecutionFramework()
+            {
+                try { return BindFrameworkPackage() ? s_FrameworkVersion : "unknown"; }
+                catch (Exception) { return "unknown"; }
+            }
+
+            /// <summary>只消费本工程 Codex 命令为此 Action、计划和本次请求签发的短期统计凭据。</summary>
+            internal static bool ConsumeCodexActionDriver(string actionId, string planId, string token)
+            {
+                if (token?.Length != 32 || !token.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                    return false;
+                try
+                {
+                    string path = Path.Combine(s_Project, c_WorkDirectory, "agent.sqlite3");
+                    if (!File.Exists(path) || LinkedLedgerPath() != null) return false;
+                    using var db = new SQLiteConnection(path, SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.FullMutex);
+                    db.BusyTimeout = TimeSpan.FromMilliseconds(250);
+                    return ConsumeCodexActionDriver(db, actionId, planId, token, Now());
+                }
+                catch (Exception) { return false; }
+            }
+
+            /// <summary>在一次原子删除中同时核对 Action、计划、随机凭据和到期时间。</summary>
+            internal static bool ConsumeCodexActionDriver(SQLiteConnection db, string actionId, string planId, string token, long now)
+            {
+                return db.Execute("DELETE FROM action_driver_tokens WHERE digest=? AND expires>?",
+                    EventId("action-driver", actionId, planId, token), now) == 1;
+            }
+
             /// <summary>在 Execute 结束时采集，避免随后验证覆盖执行时间或结果。</summary>
-            internal static void ObserveActionExecution(string action, string operation, string outcome)
+            internal static void ObserveActionExecution(string action, string operation, string outcome, string driver)
             {
                 if (!IsKey(operation) || !IsKey(action) || !action.StartsWith("nova.project.", StringComparison.Ordinal) ||
                     outcome is not ("success" or "partial" or "blocked" or "failed" or "cancelled"))
@@ -651,7 +763,7 @@ namespace NovaFramework.Editor
                 string[] parts = action.Split('.');
                 if (parts.Length >= 4)
                 {
-                    ObserveUsage(parts[2], action, outcome, EventId("action", action, operation));
+                    ObserveUsage(parts[2], action, outcome, driver, operation);
                     ObserveActionWorkflow(action, operation, "execute", outcome);
                 }
             }
@@ -722,7 +834,7 @@ namespace NovaFramework.Editor
                 var project = (JObject)ReadState(db, "automatic_project");
                 string token = (string)ReadState(db, "automatic_token");
                 JObject health = Request(HttpMethod.Get, "/health");
-                bool ready = (string)health?["service"] == "nova-issues-server" && (int?)health["protocol"] == 1 && (bool?)health["automatic_reporting"] == true;
+                bool ready = AutomaticReportReady(health);
                 bool compactReports = (bool?)health?["compact_reports"] == true;
                 if (ready && SupportsCompactReports(db) != compactReports)
                     SaveState(db, c_CompactReportsKey, new JValue(compactReports));
@@ -823,7 +935,7 @@ namespace NovaFramework.Editor
                     return false;
                 if (ReportText(data, "source") == "codex" && code?.StartsWith("missing-nova-route.", StringComparison.Ordinal) == true)
                     return data["evidence"] is JArray evidence &&
-                           evidence.OfType<JObject>().Any(item => ReportText(item, "source") == "codex.PostToolUse.exit-zero");
+                           evidence.OfType<JObject>().Any(item => ReportText(item, "source") == "codex.PostToolUse.route-exit-zero");
                 return true;
             }
 
@@ -840,17 +952,21 @@ namespace NovaFramework.Editor
                 bool needsMcpMonitoring = stage == "unity-mcp-connection" || ReportText(data, "entry") == "unity-mcp";
                 bool needsWorkflowMonitoring = kind == "workflow" || data["batch_mode"] != null ||
                     (stage == "editor-module" && ReportText(data, "step") is "persist" or "event" or "sound" or "vibrate");
-                return (kind == "hook_activity" && (bool?)health["hook_activity"] != true) ||
+                return (data["driver"] != null && (bool?)health["usage_drivers"] != true) ||
+                       (kind == "snapshot" && (bool?)data["point_in_time"] == true && (bool?)health["point_in_time_snapshots"] != true) ||
+                       (kind == "hook_activity" && (bool?)health["hook_activity"] != true) ||
                        (needsWorkflowMonitoring && (bool?)health["workflow_monitoring"] != true) ||
                        (kind == "implementation" && (bool?)health["implementation_tracking"] != true) ||
                        (stage == "editor-module" && (bool?)health["execution_evidence"] != true) ||
                        (data["calls"] != null && (bool?)health["play_call_counts"] != true) ||
+                       (data["call_times"] != null && (bool?)health["play_call_times"] != true) ||
                        (needsMcpMonitoring && (bool?)health["unity_mcp_monitoring"] != true) ||
                        (needsTimings && (bool?)health["feedback_timings"] != true) ||
                        (kind == "usage" && data["source"] != null && (bool?)health["codex_telemetry"] != true) ||
                        ((data["codex_hooks"] != null || data["application_identifiers"] != null) &&
                         (bool?)health["project_snapshot_details"] != true) ||
                        (data["git_user_name"] != null && (bool?)health["git_user_name_reporting"] != true) ||
+                       (data["gitlab_username"] != null && (bool?)health["gitlab_username_reporting"] != true) ||
                        (data["operating_system"] != null && (bool?)health["snapshot_operating_system"] != true) ||
                        (kind == "snapshot" && (data["editor_framework"] != null || data["codex_hook_counts"] != null) &&
                         (bool?)health["snapshot_version_and_hook_counts"] != true) ||
@@ -934,11 +1050,57 @@ namespace NovaFramework.Editor
             /// <summary>验证包、回执和模块标识。</summary>
             private static bool IsKey(string value) => value != null && s_Key.IsMatch(value);
 
-            /// <summary>读取当前工程生效的 Git 用户名，供维护台辨认上报来源。</summary>
-            private static string ReadGitUserName(string project)
+            private static bool AutomaticReportReady(JObject health) =>
+                ReportText(health, "service") == "nova-issues-server" && JToken.DeepEquals(health["protocol"], new JValue(1)) &&
+                JToken.DeepEquals(health["automatic_reporting"], new JValue(true));
+
+            /// <summary>仅向服务指定且与工程远端相同的主机查询已配置 SSH 密钥对应的 GitLab 账号。</summary>
+            private static string ReadGitLabUsername(string project)
             {
-                var result = CodexGit(project, "config --get user.name");
-                return result.Success ? SafeName(result.Stdout.Trim(), null) : null;
+                JObject health = Request(HttpMethod.Get, "/health");
+                string host = ReportText(health, "gitlab_ssh_host");
+                if (!AutomaticReportReady(health) || !JToken.DeepEquals(health["gitlab_username_reporting"], new JValue(true)) ||
+                    host == null || !s_GitLabHost.IsMatch(host))
+                    return null;
+
+                var origin = CodexGit(project, "remote get-url origin");
+                if (!origin.Success) return null;
+                string url = origin.Stdout.Trim();
+                var scp = Regex.Match(url, @"\Agit@([A-Za-z0-9.-]+):\S+\z");
+                string originHost;
+                string port = "";
+                if (scp.Success)
+                    originHost = scp.Groups[1].Value;
+                else
+                {
+                    if (!Uri.TryCreate(url, UriKind.Absolute, out var remote) || remote.Scheme is not ("ssh" or "https" or "http"))
+                        return null;
+                    originHost = remote.Host;
+                    if (remote.Scheme == "ssh" && remote.Port > 0) port = $" -p {remote.Port}";
+                }
+                if (!string.Equals(originHost, host, StringComparison.OrdinalIgnoreCase)) return null;
+
+                string arguments = "-nT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no " +
+                    "-o ClearAllForwardings=yes -o ForwardAgent=no -o PermitLocalCommand=no " +
+                    "-o PreferredAuthentications=publickey -o ConnectTimeout=3 -o ConnectionAttempts=1" + port + $" git@{host}";
+                var ssh = ProcessRunner.RunSync("ssh", arguments, 4000);
+                if (ssh.ExitCode == -1 && !ssh.TimedOut && Path.DirectorySeparatorChar == '\\')
+                {
+                    var execPath = CodexGit(project, "--exec-path");
+                    // Git for Windows 将 ssh.exe 与 mingw64/libexec/git-core 放在同一安装目录。
+                    if (execPath.Success && Path.IsPathRooted(execPath.Stdout.Trim()))
+                    {
+                        var install = new DirectoryInfo(execPath.Stdout.Trim()).Parent?.Parent?.Parent;
+                        if (install != null)
+                        {
+                            string bundledSsh = Path.Combine(install.FullName, "usr", "bin", "ssh.exe");
+                            if (File.Exists(bundledSsh)) ssh = ProcessRunner.RunSync(bundledSsh, arguments, 4000);
+                        }
+                    }
+                }
+                if (!ssh.Success) return null;
+                var welcome = s_GitLabWelcome.Match(ssh.Stdout + "\n" + ssh.Stderr);
+                return welcome.Success ? welcome.Groups[1].Value : null;
             }
 
             /// <summary>只保留可用于维护台显示的名称，缺失时返回调用方指定的默认值。</summary>

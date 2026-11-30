@@ -18,17 +18,19 @@ import secrets
 import signal
 import sqlite3
 import ssl
+import subprocess
 import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
 from database import (
-    ACTIVITY_SECTIONS, DEVELOPMENT_ENTRIES, MODULE_ALIASES, RECENT_REPORT_DAYS, Conflict, Database, EnrollmentLimit,
+    ACTIVITY_SECTIONS, DEVELOPMENT_ENTRIES, MODULE_ALIASES, RECENT_REPORT_DAYS, TIMELINE_FIELDS,
+    Conflict, Database, EnrollmentLimit,
 )
 from maintenance import DatabaseMaintenance, backup
 from protocol import (
-    InvalidInput, MAINTAINER_ISSUE_STATES, UUID, enum, int_range, key, label, obj, retired_feedback, validate_event,
+    INSPECTOR_EXPORTS, InvalidInput, MAINTAINER_ISSUE_STATES, UUID, enum, int_range, key, label, obj, records, retired_feedback, validate_event,
 )
 from registries import RegistryVersions
 
@@ -38,6 +40,7 @@ ACCOUNTS = ("taoye", "yingzheng")
 COOKIE = "nova_issues_session"
 SESSION_COOKIE_MAX_AGE = 400 * 24 * 60 * 60
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
+GITLAB_SSH_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
 MAX_BODY = 256 * 1024
 MAX_ACTIVITY_ID = 9007199254740991
 AUTO_REPORT_NETWORKS = tuple(map(ip_network, ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -45,30 +48,24 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/nova-mark.png": ("nova-mark.png", "image/png"),
 }
 USAGE_DESCRIPTIONS = ROOT / "usage-descriptions.json"
 UNITY_USAGE_DESCRIPTIONS = ROOT / "unity-usage-descriptions.json"
 USAGE_MODULES = ROOT / "usage-modules.json"
 USAGE_SOURCES = ("codex", "editor", "legacy")
-USAGE_ENTRY_TYPES = (*DEVELOPMENT_ENTRIES, "editor-tool", "play", "skill")
+USAGE_ENTRY_TYPES = (*DEVELOPMENT_ENTRIES, "editor-tool", "play")
 IMPLEMENTATION_USAGE_DESCRIPTIONS = {
     "config-export": "导出 Config 运行配置并记录执行结果。",
     "pipify-batch": "运行整个 Pipify Batch 并记录执行结果。",
     "plugpals-query": "在 PlugPals 查询包仓库并记录查询结果。",
     "bundle-build": "在 Unity Editor 构建标准资源包或原生文件包并记录结果。",
-    "config-load": "在 Unity Editor Play 中成功读取 Config 运行配置。",
-    "editor-module": "记录 Unity Editor Play 中模块成功调用的上报时间和次数。",
+    "config-load": "在 Unity Editor Play 中读取 Config 运行配置并记录结果。",
+    "editor-module": "记录 Unity Editor Play 中一次成功的模块调用。",
 }
 NOVA_CLI_MODULES = {
     "nova_table_source": "table", "nova_tracks_source": "tracks", "nova_excel_template": "excel",
     "nova_capabilities": "toolchain", "nova_skills": "toolchain",
-}
-INSPECTOR_EXPORTS = {
-    "table": ("code", "data", "all"), "localization": ("text", "font"), "ui": ("code", "data", "all"),
-    "sound": ("code", "data", "all"),
-    "vibrate": ("emphasis-code", "emphasis-data", "emphasis-all", "custom-code", "custom-data", "custom-all"),
-    "network": ("hostkey-code", "hostkey-data", "hostkey-all", "netcmd-code", "netcmd-data", "netcmd-all",
-                "proto-file", "proto-all"),
 }
 
 
@@ -76,6 +73,25 @@ def load_web_assets():
     """一次性读取当前服务提供的 Web 文件。"""
     return {route: ((ROOT / "web" / filename).read_bytes(), content_type)
             for route, (filename, content_type) in ASSETS.items()}
+
+
+def source_gitlab_ssh_host():
+    """使用内部 Nova 源码仓库的远端作为部署默认值。"""
+    checkout = ROOT.parents[1]
+    if not (checkout / ".git").exists() or not (checkout / ".nova" / "NOVA.md").is_file():
+        return ""
+    try:
+        origin = subprocess.check_output(["git", "--no-optional-locks", "remote", "get-url", "origin"],
+                                         cwd=checkout, stderr=subprocess.DEVNULL, timeout=2).decode("utf-8").strip()
+        scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):\S+", origin)
+        if scp:
+            host = scp[1]
+        else:
+            url = urlsplit(origin)
+            host = url.hostname if url.scheme in ("https", "http", "ssh") else None
+        return host if host and GITLAB_SSH_HOST.fullmatch(host) else ""
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return ""
 
 
 def runtime_revision(assets=None, descriptions=None, modules=None):
@@ -135,7 +151,26 @@ def usage_description(row, descriptions):
     return ""
 
 
-def usage_breakdown(rows, descriptions, module_names, selected_module):
+def add_project_module(groups, module, report):
+    """累计当前筛选命中的上报；只有旧版 Play 场次时保留未知次数。"""
+    project = report["project_id"]
+    group = groups.setdefault((project, module), {
+        "project_id": project, "module": module, "count": 0, "development_calls": 0,
+        "skill_calls": 0, "play_calls": 0, "problems": 0, "last_used": 0,
+    })
+    group["count"] += report["count"]
+    group["development_calls"] += report["development_calls"]
+    if report["entry"] == "skill":
+        group["skill_calls"] += report["count"]
+    if report["matched_play_calls"] is not None:
+        group["play_calls"] = (group["play_calls"] or 0) + report["matched_play_calls"]
+    elif report["operation"] == "editor-module" and report["entry"] == "play" and not group["play_calls"]:
+        group["play_calls"] = None
+    group["problems"] += report["problems"]
+    group["last_used"] = max(group["last_used"], report["last_used"])
+
+
+def usage_breakdown(rows, descriptions, module_names, selected_modules, excluded_modules):
     """按操作明细的上报条数及调用次数汇总各维度。"""
     def category(identifier, **metadata):
         return {"id": identifier, "count": 0, "history": 0, **metadata}
@@ -146,7 +181,10 @@ def usage_breakdown(rows, descriptions, module_names, selected_module):
     modules = {MODULE_ALIASES.get(name, name): module_category(MODULE_ALIASES.get(name, name), label=label)
                for name, label in module_names.items()}
     modules["unity-mcp"] = module_category("unity-mcp", label="Unity MCP", tracked=True)
+    project_modules = {}
+    codex_modules = {}
     operations = {}
+    operations_by_source = {"editor": {}, "codex": {}}
     sources = {name: category(name) for name in USAGE_SOURCES}
     entries = {name: category(name) for name in (*USAGE_ENTRY_TYPES, "")}
     for operation, description in descriptions.items():
@@ -174,6 +212,10 @@ def usage_breakdown(rows, descriptions, module_names, selected_module):
     for report in rows:
         domain = MODULE_ALIASES.get(report["module"], report["module"])
         operation = report["operation"]
+        if report["count"]:
+            add_project_module(project_modules, domain, report)
+            if report["source"] == "codex":
+                add_project_module(codex_modules, domain, report)
         module = modules.setdefault(domain, module_category(domain))
         if operation not in operations:
             operations[operation] = category(operation, description=usage_description(report, descriptions))
@@ -182,6 +224,12 @@ def usage_breakdown(rows, descriptions, module_names, selected_module):
             sources.setdefault(report["source"], category(report["source"])),
             entries.setdefault(report["entry"], category(report["entry"])),
         ]
+        # 只按实际来源归属操作；同名操作可以分别在两个来源留下记录。
+        by_operation = operations_by_source.get(report["source"])
+        if by_operation is not None and (report["history"] or report["count"]):
+            if operation not in by_operation:
+                by_operation[operation] = category(operation, description=operations[operation]["description"])
+            categories.append(by_operation[operation])
         if report["entry"] in (*DEVELOPMENT_ENTRIES, "editor-tool"):
             module["tracked"] = True
             categories.append(module)
@@ -196,15 +244,29 @@ def usage_breakdown(rows, descriptions, module_names, selected_module):
             item["count"] += report["count"]
             item["history"] += report["history"]
 
+    selected = list(dict.fromkeys(MODULE_ALIASES.get(name, name) for name in selected_modules))
+    excluded = list(dict.fromkeys(MODULE_ALIASES.get(name, name) for name in excluded_modules))
+
+    def ranking_order(row):
+        return -row["count"], -row["skill_calls"], row["module"], row["project_id"]
+
     return {
         "total": sum(row["count"] for row in operations.values()),
         "calls": sum(row["count"] for row in modules.values()),
         "development_calls": sum(row["development_calls"] for row in modules.values()),
         "play_calls": sum(row["play_calls"] or 0 for row in modules.values()),
-        "selected_module": MODULE_ALIASES.get(selected_module, selected_module),
+        "selected_module": selected[0] if len(selected) == 1 else "",
+        "selected_modules": selected, "excluded_modules": excluded,
+        "project_modules": sorted(project_modules.values(), key=ranking_order),
+        "codex_modules": [{"project_id": row["project_id"], "module": row["module"], "calls": row["count"],
+                           "skill_calls": row["skill_calls"], "problems": row["problems"], "last_used": row["last_used"]}
+                          for row in sorted(codex_modules.values(), key=ranking_order)],
+        "skill_calls": entries["skill"]["count"],
+        # 旧维护台读取 skill_turns；两者都返回已记录的 Skill 调用数。
         "skill_turns": entries["skill"]["count"],
         "dimensions": {name: list(items.values()) for name, items in
-                       (("module", modules), ("operation", operations), ("source", sources), ("entry", entries))},
+                       (("module", modules), ("operation", operations), ("source", sources), ("entry", entries),
+                        ("editor_operations", operations_by_source["editor"]), ("codex_operations", operations_by_source["codex"]))},
     }
 
 
@@ -221,25 +283,79 @@ def activity_positions(query, suffix):
     return positions
 
 
-def unread_filter(value):
+def unread_filter(value, *, timeline=False):
     """校验本浏览器的已读进度和最近收到的上报位置，仅供本次列表查询。"""
-    obj(value, ("after", "through", "viewed"))
+    obj(value, ("after", "through", "viewed"), ("partial",) if timeline else ())
     if not isinstance(value["viewed"], list):
         raise InvalidInput("已读进度无效。")
-    return {
+    selection = {
         "unread_after": int_range(value["after"], 0, MAX_ACTIVITY_ID),
         "unread_through": int_range(value["through"], 0, MAX_ACTIVITY_ID),
         "unread_viewed": json.dumps([int_range(item, 1, MAX_ACTIVITY_ID) for item in value["viewed"]]),
     }
+    if timeline:
+        partial = value.get("partial", [])
+        if not isinstance(partial, list):
+            raise InvalidInput("逐次调用的已读进度无效。")
+        for pair in partial:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise InvalidInput("逐次调用的已读进度无效。")
+            int_range(pair[0], 1, MAX_ACTIVITY_ID)
+            int_range(pair[1], 1, 2_147_483_647)
+        selection["unread_partial"] = json.dumps(partial)
+    return selection
 
 
-def requested_page(query, default_size=50):
+def usage_query_scope(query):
+    project = query.get("project", [""])[0]
+    module = query.get("module", [""])[0]
+    entry = enum(query.get("entry", [""])[0], ("", *USAGE_ENTRY_TYPES, "legacy"))
+    return {"project_id": key(project) if project else "", "module": key(module) if module else "",
+            "source": enum(query.get("source", [""])[0], ("", *USAGE_SOURCES)),
+            "entry": "" if entry == "legacy" else entry or None}
+
+
+def timeline_cutoff(query):
+    through = query.get("through")
+    if through is None:
+        return None
+    if len(through) != 1 or not re.fullmatch(r"[0-9]{1,16}", through[0]):
+        raise InvalidInput("接收位置无效。")
+    return int_range(int(through[0]), 0, MAX_ACTIVITY_ID)
+
+
+def usage_exact_filters(query, prefix="", *, legacy_empty_scope=False):
+    """区分未选择该维度与显式选中空值，每个维度一次传给 SQLite。"""
+    filters = {}
+    for field in TIMELINE_FIELDS:
+        parameter = prefix + field
+        if parameter not in query:
+            continue
+        values = list(dict.fromkeys(query[parameter]))
+        if legacy_empty_scope and field in ("project", "module", "source", "entry"):
+            values = [value for value in values if value]
+            if not values:
+                continue
+        if field in ("project", "module"):
+            values = [key(value) for value in values]
+        elif field == "source":
+            values = [enum(value, USAGE_SOURCES) for value in values]
+        elif field == "entry":
+            values = [enum(value, (*USAGE_ENTRY_TYPES, "legacy")) for value in values]
+        else:
+            values = [label(value, 255, empty=field in ("reporter", "os", "unity", "framework")) for value in values]
+        filters[field] = values
+    return filters
+
+
+def requested_page(query, default_size=50, *, sizes=("10", "50", "100", "200")):
     """接受维护台使用的页大小，兼容没有分页参数的旧请求。"""
     if "page" not in query and "page_size" not in query:
         return None
     number = query.get("page", ["1"])
     size = query.get("page_size", [str(default_size)])
-    if len(number) != 1 or not re.fullmatch(r"[0-9]{1,10}", number[0]) or size not in (["10"], ["50"], ["100"], ["200"]):
+    if (len(number) != 1 or not re.fullmatch(r"[0-9]{1,10}", number[0])
+            or len(size) != 1 or size[0] not in sizes):
         raise InvalidInput("页码或每页条数无效。")
     return int_range(int(number[0]), 1, 2147483647), int(size[0])
 
@@ -313,10 +429,13 @@ class LoginLimits:
 class NovaIssuesServer(HTTPServer):
     request_queue_size = 64
 
-    def __init__(self, address, database, accounts, tls=None):
+    def __init__(self, address, database, accounts, tls=None, *, gitlab_ssh_host=""):
+        if gitlab_ssh_host and not GITLAB_SSH_HOST.fullmatch(gitlab_ssh_host):
+            raise ValueError("公司 GitLab SSH 主机名格式无效。")
         self.database = database
         self.accounts = accounts
         self.tls = tls
+        self.gitlab_ssh_host = gitlab_ssh_host
         self.login_limits = LoginLimits()
         self.enrollment_limits = LoginLimits()
         self.registry_versions = RegistryVersions()
@@ -482,12 +601,17 @@ class Handler(BaseHTTPRequestHandler):
             content, content_type = self.server.assets[path]
             self.reply(200, content, content_type)
         elif method == "GET" and path == "/health":
+            automatic = self.allows_automatic_reporting()
             self.reply(200, {"status": "ok", "service": "nova-issues-server", "protocol": 1,
-                             "automatic_reporting": self.allows_automatic_reporting(), "codex_telemetry": True,
+                             "automatic_reporting": automatic, "codex_telemetry": True,
                              "project_snapshot_details": True, "git_user_name_reporting": True,
+                             "gitlab_username_reporting": True,
+                             "gitlab_ssh_host": self.server.gitlab_ssh_host if automatic else "",
                              "snapshot_operating_system": True, "snapshot_version_and_hook_counts": True,
+                             "point_in_time_snapshots": True,
                              "hook_activity": True, "implementation_tracking": True,
                              "execution_evidence": True, "feedback_timings": True, "play_call_counts": True,
+                             "play_call_times": True, "usage_drivers": True,
                              "compact_reports": True, "unity_mcp_monitoring": True,
                              "workflow_monitoring": True, "database_maintenance": self.server.maintenance.status(),
                              "revision": self.server.revision})
@@ -550,17 +674,95 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "没有找到对应记录。")
         self.reply(200, result)
 
+    def issue_changes(self, data):
+        """单条和批量处理使用相同的状态、维护账号和备注校验。"""
+        changes = {}
+        if "status" in data:
+            changes["status"] = enum(data["status"], MAINTAINER_ISSUE_STATES)
+        if "assignee" in data:
+            assignee = label(data["assignee"], 80, empty=True)
+            if assignee and assignee not in self.server.accounts:
+                raise InvalidInput("请从现有账号中选择负责人。")
+            changes["assignee"] = assignee
+        if "note" in data:
+            changes["note"] = label(data["note"], 1000, empty=True)
+        return changes
+
+    def batch_issues(self, actor):
+        """接受本页显式勾选的问题和版本，校验通过后一次提交。"""
+        data = obj(self.body(), ("action", "issues"), ("changes",))
+        action = enum(data["action"], ("update", "delete"))
+        revisions = {}
+        for item in records(data["issues"], 200):
+            obj(item, ("id", "revision"))
+            issue_id = int_range(item["id"], 1, 10**15 - 1)
+            if issue_id in revisions:
+                raise InvalidInput("所选问题重复。")
+            revisions[issue_id] = int_range(item["revision"], 1, 1000000000)
+        if not revisions:
+            raise InvalidInput("请先选择问题。")
+        changes = None
+        if action == "update":
+            changes = self.issue_changes(obj(data.get("changes"), (), ("status", "assignee", "note")))
+            if "status" not in changes and "assignee" not in changes and not changes.get("note"):
+                raise InvalidInput("请选择要修改的字段或填写处理记录。")
+        elif "changes" in data:
+            raise InvalidInput("批量删除不能同时修改问题。")
+        count = self.server.database.manage_issues(revisions, changes, actor)
+        if count is None:
+            raise HttpError(409, "所选问题已不存在，请刷新列表后重试。")
+        self.reply(200, {"count": count})
+
     def maintainer(self, method, url, actor):
         """处理使用维护账号会话授权的查询和修改。"""
         db = self.server.database
         path = url.path.removeprefix("/api/maintainer/")
-        if ((method == "GET" and path in ("overview", "usage", "usage-analysis", "usage-occurrences")) or
-                (method == "POST" and path in ("usage", "usage-analysis"))):
+        if method == "GET" and path in ("changes", "page"):
             query = parse_qs(url.query)
-            days_value = query.get("days", ["14"])[0]
-            if not days_value.isdecimal() or len(days_value) > 3:
+            view = "changes" if path == "changes" else enum(query.get("view", [""])[0],
+                ("overview", "projects", "issues", "analysis", "usage"))
+            period = query.get("days", ["14"])[0]
+            if not period.isdecimal() or len(period) > 3:
                 raise InvalidInput("时间范围无效。")
-            days = int_range(int(days_value), 1, RECENT_REPORT_DAYS)
+            known = {key: query.get(key + "_version", [""])[0] for key in ACTIVITY_SECTIONS}
+            result = db.dashboard_page(view, int_range(int(period), 1, RECENT_REPORT_DAYS),
+                                       activity_positions(query, "after"), activity_positions(query, "seen"), known)
+            if view == "issues":
+                result["assignees"] = sorted(self.server.accounts)
+            self.reply(200, result)
+            return
+        timeline = path in ("usage-timeline", "usage-timeline-options")
+        if ((method == "GET" and (timeline or path in ("overview", "usage", "usage-analysis", "usage-occurrences"))) or
+                (method == "POST" and path in ("usage", "usage-analysis", "usage-timeline"))):
+            query = parse_qs(url.query)
+            day_values = query.get("days", ["14"])
+            day_values = day_values if timeline or path == "usage-analysis" else day_values[:1]
+            if any(not value.isdecimal() or len(value) > 3 for value in day_values):
+                raise InvalidInput("时间范围无效。")
+            days = max(int_range(int(value), 1, RECENT_REPORT_DAYS) for value in day_values)
+            if timeline:
+                through = timeline_cutoff(query)
+                if path == "usage-timeline-options":
+                    self.reply(200, db.usage_timeline_options(days, through, with_validity=True))
+                    return
+                match = query.get("match", [""])
+                if len(match) != 1 or match[0] not in ("", "exact"):
+                    raise InvalidInput("流水筛选方式无效。")
+                if match == ["exact"]:
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    fields = {"exact_filters": usage_exact_filters(query),
+                              "excluded_filters": usage_exact_filters(query, prefix="exclude_")}
+                else:
+                    fields = usage_query_scope(query)
+                    for name in ("operation", "framework", "unity", "reporter", "outcome", "os"):
+                        fields[name] = label(query.get(name, [""])[0], 255, empty=True)
+                unread = unread_filter(self.body(), timeline=True) if method == "POST" else None
+                page = requested_page(query, sizes=("10", "50", "100", "200", "500")) or (1, 50)
+                rows, pagination = db.list_usage_timeline(days, page=page, unread=unread, through=through, **fields)
+                for row in rows:
+                    row["description"] = usage_description(row, self.server.usage_descriptions)
+                self.reply(200, {"usage-timeline": rows, "pagination": pagination})
+                return
             if path == "overview":
                 include_lists = query.get("lists") != ["0"]
                 if query.get("activity") == ["1"]:
@@ -568,6 +770,7 @@ class Handler(BaseHTTPRequestHandler):
                                          previous_read=activity_positions(query, "seen"), include_lists=include_lists)
                 else:
                     result = db.overview(days, include_lists=include_lists)
+                result["assignees"] = sorted(self.server.accounts)
             elif path == "usage-occurrences":
                 activity_key = query.get("key", [""])[0]
                 if not activity_key or len(activity_key) > 1400:
@@ -576,26 +779,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"usage-occurrences": occurrences, "pagination": pagination})
                 return
             else:
-                project = query.get("project", [""])[0]
-                module = query.get("module", [""])[0]
-                entry = enum(query.get("entry", [""])[0], ("", *USAGE_ENTRY_TYPES, "legacy"))
-                scope = {
-                    "project_id": key(project) if project else "",
-                    "module": key(module) if module else "",
-                    "source": enum(query.get("source", [""])[0], ("", *USAGE_SOURCES)),
-                    "entry": "" if entry == "legacy" else entry or None,
-                }
                 unread = unread_filter(self.body()) if method == "POST" else None
                 if path == "usage-analysis":
-                    rows = db.usage_analysis(days, unread=unread, **scope)
-                    breakdown = usage_breakdown(rows, self.server.usage_descriptions,
-                                                self.server.usage_modules, scope["module"])
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    included = usage_exact_filters(query, legacy_empty_scope=True)
+                    excluded = usage_exact_filters(query, "exclude_")
+                    rows = db.usage_analysis(days, unread=unread, through=timeline_cutoff(query),
+                                             exact_filters=included, excluded_filters=excluded)
+                    breakdown = usage_breakdown(rows, self.server.usage_descriptions, self.server.usage_modules,
+                                                included.get("module", []), excluded.get("module", []))
                     self.reply(200, breakdown)
                     return
                 usage, pagination = db.list_usage(
                     days, sort=enum(query.get("sort", ["count"])[0], ("count", "latest")),
                     page=requested_page(query), unread=unread,
-                    **scope,
+                    play_view=enum(query.get("play", [""])[0], ("", "grouped", "modules")),
+                    **usage_query_scope(query),
                 )
                 result = {"usage": usage}
                 if pagination is not None:
@@ -603,6 +802,8 @@ class Handler(BaseHTTPRequestHandler):
             for row in result.get("usage", []):
                 row["description"] = usage_description(row, self.server.usage_descriptions)
             self.reply(200, result)
+        elif method == "POST" and path == "issues/batch":
+            self.batch_issues(actor)
         elif method in ("GET", "POST") and path == "issues":
             query = parse_qs(url.query)
             project = query.get("project", [""])[0]
@@ -610,6 +811,7 @@ class Handler(BaseHTTPRequestHandler):
             issues, pagination = db.list_issues(
                 project_id=key(project) if project else "",
                 status=enum(status, MAINTAINER_ISSUE_STATES) if status else "",
+                include_recurred=enum(query.get("include_recurred", ["0"])[0], ("0", "1")) == "1",
                 search=query.get("q", [""])[0].strip(),
                 sort=enum(query.get("sort", [""])[0], ("", "latest", "count")),
                 page=requested_page(query),
@@ -652,8 +854,9 @@ class Handler(BaseHTTPRequestHandler):
                 snapshot = db.project_snapshot(project_id, key(snapshot_ids[0], UUID))
                 if snapshot is None:
                     raise HttpError(404, "没有找到对应环境快照。")
-                packages, pending = self.server.registry_versions.for_snapshot(snapshot)
-                self.reply(200, {"packages": packages, "pending": pending})
+                packages = {item["id"]: {"registry": "snapshot", "latest": item["latest_compatible"]}
+                            for item in snapshot["packages"] if "latest_compatible" in item}
+                self.reply(200, {"packages": packages, "pending": False})
             else:
                 detail = db.project_detail(project_id)
                 if detail is None:
@@ -670,13 +873,13 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "DELETE":
                 self.reply_found({"deleted": True} if db.delete_issue(issue_id) else None)
             elif method == "POST":
-                data = obj(self.body(), ("revision", "status", "assignee", "note"))
+                data = obj(self.body(), ("revision", "status", "assignee", "note"), ("confirmed_receipt",))
                 int_range(data["revision"], 1, 1000000000)
-                enum(data["status"], MAINTAINER_ISSUE_STATES)
-                data["assignee"] = label(data["assignee"], 80, empty=True)
-                if data["assignee"] and data["assignee"] not in self.server.accounts:
-                    raise InvalidInput("请从现有账号中选择负责人。")
-                data["note"] = label(data["note"], 1000, empty=True)
+                data.update(self.issue_changes(data))
+                if "confirmed_receipt" in data:
+                    int_range(data["confirmed_receipt"], 1, MAX_ACTIVITY_ID)
+                    if data["status"] != "closed":
+                        raise InvalidInput("确认本次新发生时请保持已处理状态。")
                 if not db.update_issue(issue_id, data, actor):
                     raise HttpError(404, "没有找到对应 Issue。")
                 self.reply(200, {"updated": True})
@@ -699,6 +902,7 @@ def main():
     parser.add_argument("--backup", type=Path)
     parser.add_argument("--tls-cert", type=Path)
     parser.add_argument("--tls-key", type=Path)
+    parser.add_argument("--gitlab-ssh-host", help="公司 GitLab 的 SSH 主机名，默认取内部 Nova 源码仓库的远端。")
     args = parser.parse_args()
     try:
         if args.init_accounts:
@@ -720,7 +924,9 @@ def main():
         if not args.accounts.is_file():
             raise ValueError("缺少部署用账号文件。请复制预置账号文件，或使用 --init-accounts。")
         accounts = read_accounts(args.accounts)
-        with NovaIssuesServer((args.host, args.port), Database(db_path), accounts, tls) as server:
+        gitlab_ssh_host = source_gitlab_ssh_host() if args.gitlab_ssh_host is None else args.gitlab_ssh_host
+        with NovaIssuesServer((args.host, args.port), Database(db_path), accounts, tls,
+                              gitlab_ssh_host=gitlab_ssh_host) as server:
             try:
                 signal.signal(signal.SIGTERM, stop_on_signal)
                 print(f"nova-issues-server listening on {server.server_address[0]}:{server.server_port}", flush=True)

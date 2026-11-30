@@ -124,6 +124,11 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// </summary>
         protected virtual bool IsChannelInitialized => true;
 
+        /// <summary>由聚合在渠道初始化成功后调用，支持原厂调试器的适配器可重写此入口。</summary>
+        /// <param name="onError">在主线程报告原厂异步错误。</param>
+        /// <returns>已发出打开请求时为 true，默认渠道返回 false。</returns>
+        protected internal virtual bool TryOpenDebugger(Action<string> onError) => false;
+
         /// <summary>
         /// 查询指定格式当前已加载广告的最高预期收益（USD）。
         /// 基类以真实Ready候选的收益为默认值，外部渠道已有override保持兼容。
@@ -215,6 +220,8 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                     m_AdCallbackGeneration++;
                     m_AdCallbackQueue.Clear();
                 }
+                m_BannerDesiredVisible = false;
+                m_BannerVisibilityVersion++;
 
                 try
                 {
@@ -246,6 +253,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                 // 派生异步清理可能在后台完成，缓存和业务事件仍在主线程清空。
                 await UniTask.SwitchToMainThread();
                 m_AdUnits.Clear();
+                m_AdUnitsById.Clear();
                 m_AdGroups.Clear();
                 m_AdConfigFailures.Clear();
                 m_TrackPlugins = null;
@@ -313,7 +321,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// 固定控制首 ID 的渠道应重写，使 Ready 和收益查询与原厂控制目标一致。
         /// </summary>
         /// <returns>固定 Banner 广告位 ID；未限定时为 null。</returns>
-        protected virtual string GetBannerControlPlacementId() => null;
+        protected virtual string GetBannerControlPlacementId() => ManagedBannerPlacementId;
 
         /// <summary>
         /// 查询本渠道指定全屏格式是否仍占用原厂展示；业务await取消不解除占用。
@@ -398,26 +406,124 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             => throw new AdFormatNotSupportedException(Name, format);
 
         /// <summary>
-        /// 显示已加载的 Banner 广告；Banner 渠道重写此方法。
+        /// 使用基类控制显隐的渠道返回受控广告位 ID，尚未配置时返回空字符串。默认 null 保留旧渠道的公开控制方法。
         /// </summary>
-        public virtual void ShowBanner() { }
+        protected virtual string ManagedBannerPlacementId => null;
+
+        /// <summary>基类记录 Banner 显示失败时使用的渠道日志标签。</summary>
+        protected virtual string BannerLogTag => LogTag.AD;
+
+        /// <summary>返回此广告位的当前原厂视图或其唯一身份。每次重建使用新的对象，未创建或失效时返回 null。</summary>
+        /// <param name="placementId">要查询的 Banner 广告位。</param>
+        protected virtual object GetBannerView(string placementId) => null;
+
+        /// <summary>对给定视图执行 SDK 显隐，自动刷新期间沿用原厂对隐藏视图的处理方式。</summary>
+        /// <param name="placementId">视图的广告位。</param>
+        /// <param name="view">当前有效的视图身份。</param>
+        /// <param name="visible">本次需要的可见状态。</param>
+        /// <param name="afterLoad">加载或刷新后恢复状态时为 true，业务主动操作时为 false。</param>
+        protected virtual void SetBannerViewVisible(string placementId, object view, bool visible, bool afterLoad) { }
+
+        /// <summary>先使原视图失效，再释放原厂对象。基类随后结算该广告位的本轮加载。</summary>
+        /// <param name="placementId">要释放的受控 Banner 广告位。</param>
+        protected virtual void DestroyBannerView(string placementId) { }
 
         /// <summary>
-        /// 尝试发出 Banner 显示调用；默认委托旧 ShowBanner 以兼容既有派生渠道。
-        /// 能校验原厂对象的渠道应重写，无法显示时记录 Warning 并返回 false。
+        /// 显示受控 Banner。旧渠道可继续重写此方法。
+        /// </summary>
+        public virtual void ShowBanner()
+        {
+            string placementId = ManagedBannerPlacementId;
+            if (placementId != null) TryShowManagedBanner(placementId);
+        }
+
+        /// <summary>
+        /// 尝试显示受控视图并记录显示意愿，失败时恢复之前的状态。旧渠道仍走自己的 ShowBanner。
         /// </summary>
         /// <returns>显示调用已发出时为 true，不代表实际曝光；旧 void 实现只能确认方法正常返回。</returns>
-        public virtual bool TryShowBanner() { ShowBanner(); return true; }
+        public virtual bool TryShowBanner()
+        {
+            string placementId = ManagedBannerPlacementId;
+            if (placementId == null)
+            {
+                ShowBanner();
+                return true;
+            }
+            return TryShowManagedBanner(placementId);
+        }
+
+        /// <summary>发出一次主动显示。刷新启动期间若视图已切换或业务已隐藏，采用最新操作。</summary>
+        /// <param name="placementId">基类控制的广告位。</param>
+        private bool TryShowManagedBanner(string placementId)
+        {
+            var view = GetBannerView(placementId);
+            if (m_IsDisposed || view == null)
+            {
+                Log.Warning(BannerLogTag, "Banner 尚未创建或已失效，请先请求 Banner。");
+                return false;
+            }
+            bool previousVisible = m_BannerDesiredVisible;
+            int version = ++m_BannerVisibilityVersion;
+            m_BannerDesiredVisible = true;
+            try
+            {
+                StartBannerAutoRefresh();
+                if (version != m_BannerVisibilityVersion) return false;
+                if (!ReferenceEquals(view, GetBannerView(placementId)))
+                {
+                    m_BannerDesiredVisible = false;
+                    return false;
+                }
+                SetBannerViewVisible(placementId, view, true, afterLoad: false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (version == m_BannerVisibilityVersion)
+                    m_BannerDesiredVisible = previousVisible && ReferenceEquals(view, GetBannerView(placementId));
+                Log.Warning(BannerLogTag, $"Banner 显示失败：placement={placementId}，{ex.Message}");
+                return false;
+            }
+        }
 
         /// <summary>
-        /// 隐藏 Banner 广告（不销毁）；Banner 渠道重写此方法。
+        /// 撤回显示意愿并隐藏当前视图，保留加载与缓存。
         /// </summary>
-        public virtual void HideBanner() { }
+        public virtual void HideBanner()
+        {
+            string placementId = ManagedBannerPlacementId;
+            if (placementId == null) return;
+            m_BannerDesiredVisible = false;
+            int version = ++m_BannerVisibilityVersion;
+            var view = GetBannerView(placementId);
+            if (view == null || m_IsDisposed) return;
+            StopBannerAutoRefresh();
+            if (version == m_BannerVisibilityVersion && ReferenceEquals(view, GetBannerView(placementId)))
+                SetBannerViewVisible(placementId, view, false, afterLoad: false);
+        }
 
         /// <summary>
-        /// 销毁 Banner 广告实例；Banner 渠道重写此方法。
+        /// 撤回显示意愿，先销毁原厂视图，再结束本轮请求，允许其续体立即重新创建。
         /// </summary>
-        public virtual void DestroyBanner() { }
+        public virtual void DestroyBanner()
+        {
+            string placementId = ManagedBannerPlacementId;
+            if (string.IsNullOrEmpty(placementId)) return;
+            m_BannerDesiredVisible = false;
+            m_BannerVisibilityVersion++;
+            try { DestroyBannerView(placementId); }
+            finally { MarkBannerHidden(placementId); }
+        }
+
+        /// <summary>加载或刷新后仅恢复当前视图的显隐。聚合选择过的受控广告位才具有显示意愿。</summary>
+        /// <param name="placementId">收到加载结果的广告位。</param>
+        /// <param name="view">收到通知时的视图身份。</param>
+        protected void RestoreBannerVisibility(string placementId, object view)
+        {
+            if (view == null || m_IsDisposed || !ReferenceEquals(view, GetBannerView(placementId))) return;
+            bool visible = m_BannerDesiredVisible && placementId == ManagedBannerPlacementId;
+            SetBannerViewVisible(placementId, view, visible, afterLoad: true);
+        }
 
         /// <summary>
         /// 通过枚举更新 Banner 停靠位置；Banner 渠道重写此方法。

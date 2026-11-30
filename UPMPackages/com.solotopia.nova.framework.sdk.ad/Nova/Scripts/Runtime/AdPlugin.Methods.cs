@@ -30,9 +30,14 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// <summary>
         /// Banner 控制优先投递给显示归属，仅首次显示前使用预加载候选；不在隐藏或销毁时重新比价。
         /// </summary>
+        /// <param name="requestedChannel">仅控制指定渠道；null 使用原有归属。</param>
         /// <returns>有效控制渠道；没有既有目标时为 null。</returns>
-        private IAdInternalPlugin GetBannerControlChannel()
-            => IsBannerChannelAvailable(m_ActiveBannerChannel) ? m_ActiveBannerChannel : IsBannerChannelAvailable(m_PreparedBannerChannel) ? m_PreparedBannerChannel : null;
+        private IAdInternalPlugin GetBannerControlChannel(AdChannelType? requestedChannel = null)
+        {
+            if (IsBannerChannelAvailable(m_ActiveBannerChannel) && (!requestedChannel.HasValue || m_ActiveBannerChannel.Channel == requestedChannel.Value)) return m_ActiveBannerChannel;
+            if (IsBannerChannelAvailable(m_PreparedBannerChannel) && (!requestedChannel.HasValue || m_PreparedBannerChannel.Channel == requestedChannel.Value)) return m_PreparedBannerChannel;
+            return null;
+        }
 
         /// <summary>
         /// 按渠道配置顺序读取第一个明确的广告隐私授权结果。
@@ -74,8 +79,9 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// 按既有查询顺序选择就绪渠道；比价开启取最高收益，关闭取配置序首个就绪项。
         /// </summary>
         /// <param name="format">广告格式，用于 IsReady / GetMaxRevenue 查询。</param>
+        /// <param name="requestedChannel">仅在指定渠道内选择；null 不限制渠道。</param>
         /// <returns>选中的就绪渠道；无就绪渠道时返回 null。</returns>
-        private IAdInternalPlugin SelectBestChannel(AdFormat format)
+        private IAdInternalPlugin SelectBestChannel(AdFormat format, AdChannelType? requestedChannel = null)
         {
             if (m_ChannelsDisposed || m_ChannelPlugins == null) return null;
             bool enableBidding = m_ChannelPlugins.Count > 0 && m_ChannelPlugins[0] is AdChannelPluginBase first && first.EnableBidding;
@@ -86,6 +92,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                 for (int i = 0; i < m_ChannelPlugins.Count; i++)
                 {
                     var ch = m_ChannelPlugins[i];
+                    if (requestedChannel.HasValue && ch.Channel != requestedChannel.Value) continue;
                     bool ready = ch.IsReady(format);
                     if (!ready)
                     {
@@ -105,6 +112,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                 for (int i = 0; i < m_ChannelPlugins.Count; i++)
                 {
                     var ch = m_ChannelPlugins[i];
+                    if (requestedChannel.HasValue && ch.Channel != requestedChannel.Value) continue;
                     bool ready = ch.IsReady(format);
                     if (!ready) continue;
                     return ch;
@@ -119,47 +127,61 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// <param name="format">广告格式。</param>
         /// <param name="customProps">本次业务属性。</param>
         /// <param name="ct">只取消本次业务等待，不取消原厂加载。</param>
+        /// <param name="requestedChannel">仅请求指定渠道；null 广播全部渠道。</param>
+        /// <param name="bannerRequest">专用 Banner 请求在发起原厂加载前登记渠道，以便在途销毁。</param>
         /// <returns>首个成功结果或最后实际失败结果。</returns>
-        private async UniTask<AdLoadResult> BroadcastRequestAsync(AdFormat format, Dictionary<string, object> customProps, CancellationToken ct)
+        private async UniTask<AdLoadResult> BroadcastRequestAsync(AdFormat format, Dictionary<string, object> customProps, CancellationToken ct, AdChannelType? requestedChannel = null, BannerRequest bannerRequest = null)
         {
             ct.ThrowIfCancellationRequested();
             if (m_ChannelsDisposed) throw new ObjectDisposedException(Name);
-            var channels = new List<IAdInternalPlugin>(m_ChannelPlugins);
+            var channels = new List<IAdInternalPlugin>();
+            foreach (var channel in m_ChannelPlugins)
+                if (!requestedChannel.HasValue || channel.Channel == requestedChannel.Value) channels.Add(channel);
             if (channels.Count == 0)
             {
-                return BuildLoadFailure(format, null, -1, "未注册可用广告渠道。");
+                return BuildLoadFailure(format, null, -1, requestedChannel.HasValue ? $"所选广告渠道 {requestedChannel.Value} 未启用或初始化失败。" : "未注册可用广告渠道。");
             }
             var batch = new BroadcastBatch { Remaining = channels.Count };
-            using var waiterCts = CancellationTokenSource.CreateLinkedTokenSource(ct, m_ChannelLifetimeCts.Token);
-            var waiterToken = waiterCts.Token;
-            using var cancellation = waiterToken.Register(() => batch.Completion.TrySetCanceled(waiterToken));
-            // 冻结渠道总数后逐一发出请求；同步完成也不会使尚未启动的渠道从广播中消失。
-            for (int i = 0; i < channels.Count; i++)
+            using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(ct, m_ChannelLifetimeCts.Token);
+            var requestToken = requestCts.Token;
+            using var observers = CancellationTokenSource.CreateLinkedTokenSource(requestToken);
+            using var cancellation = requestToken.Register(() => batch.Completion.TrySetCanceled(requestToken));
+            try
             {
-                ObserveChannelRequestAsync(channels[i], format, customProps, waiterToken, batch).Forget();
+                // 所有原厂加载先发出，即使配置序首项同步命中缓存。
+                foreach (var channel in channels)
+                {
+                    if (bannerRequest?.Destroyed == true) break;
+                    bannerRequest?.Started.Add(channel);
+                    ObserveChannelRequestAsync(channel, format, customProps, requestToken, observers.Token, batch, bannerRequest != null).Forget();
+                }
+                return await batch.Completion.Task;
             }
-            var result = await batch.Completion.Task;
-            return result;
+            finally { observers.Cancel(); }
         }
 
         /// <summary>
-        /// 仅等待一次渠道任务，在汇聚完成后仍接收迟到结果与异常，避免未观察任务。
+        /// 基类可直接移除组观察者，其他渠道仅结束聚合侧的等待，保留其原有加载令牌。
         /// </summary>
         /// <param name="channel">当前渠道。</param>
         /// <param name="format">广告格式。</param>
         /// <param name="customProps">本次属性。</param>
-        /// <param name="ct">本次等待令牌。</param>
+        /// <param name="requestToken">调用方取消或聚合释放时取消。</param>
+        /// <param name="observerToken">本批已有结果时也会取消，只结束业务观察。</param>
         /// <param name="batch">共享汇聚状态。</param>
-        private static async UniTask ObserveChannelRequestAsync(IAdInternalPlugin channel, AdFormat format, Dictionary<string, object> customProps, CancellationToken ct, BroadcastBatch batch)
+        /// <param name="controlledBanner">专用 Banner 请求只接受可显示广告位的加载结果。</param>
+        private static async UniTask ObserveChannelRequestAsync(IAdInternalPlugin channel, AdFormat format, Dictionary<string, object> customProps, CancellationToken requestToken, CancellationToken observerToken, BroadcastBatch batch, bool controlledBanner)
         {
             AdLoadResult result;
-            try { result = await channel.RequestAsync(format, customProps: customProps, ct: ct); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            try
             {
-                lock (batch.Sync) batch.Remaining--;
-                batch.Completion.TrySetCanceled(ct);
-                return;
+                if (channel is AdChannelPluginBase channelBase)
+                    result = controlledBanner ? await channelBase.RequestControlledBannerAsync(customProps, observerToken)
+                        : await channel.RequestAsync(format, customProps: customProps, ct: observerToken);
+                else
+                    result = await channel.RequestAsync(format, customProps: customProps, ct: requestToken).AttachExternalCancellation(observerToken);
             }
+            catch (OperationCanceledException) when (observerToken.IsCancellationRequested || requestToken.IsCancellationRequested) { return; }
             catch (OperationCanceledException)
             {
                 // 单渠道释放或内部取消视为该渠道失败，不能取消仍能成功的其他渠道。
@@ -173,8 +195,13 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             AdLoadResult completion = null;
             lock (batch.Sync)
             {
+                if (batch.Remaining == 0) return;
                 batch.Remaining--;
-                if (result != null && result.Success) completion = result;
+                if (result != null && result.Success)
+                {
+                    batch.Remaining = 0;
+                    completion = result;
+                }
                 else
                 {
                     if (result != null) batch.LastFailure = result;
@@ -242,7 +269,12 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             Action<AdEvent> revenue = e => { if (!m_ChannelsDisposed && registration.Active) Events.RevenuePaid.Invoke(e); };
             Action<AdLoadResult> loaded = e => { if (!m_ChannelsDisposed && registration.Active) Events.AdLoaded.Invoke(e); };
             Action<AdLoadResult> failed = e => { if (!m_ChannelsDisposed && registration.Active) Events.AdLoadFailed.Invoke(e); };
-            Action<bool> initialized = success => { if (!m_ChannelsDisposed && registration.Active) OnChannelInitResult(channel, success); };
+            Action<bool> initialized = success =>
+            {
+                if (m_ChannelsDisposed || !registration.Active) return;
+                registration.Initialized = success;
+                OnChannelInitResult(channel, success);
+            };
             Action<AdResult> shown = r => { if (!m_ChannelsDisposed && registration.Active) Events.ShowCompleted.Invoke(r); };
             Action<AdResult> showFailed = r => { if (!m_ChannelsDisposed && registration.Active) Events.ShowFailed.Invoke(r); };
             Action<AdResult> closed = r => { if (!m_ChannelsDisposed && registration.Active) Events.AdClosed.Invoke(r); };

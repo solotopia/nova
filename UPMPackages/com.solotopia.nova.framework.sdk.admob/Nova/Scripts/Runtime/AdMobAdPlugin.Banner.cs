@@ -8,7 +8,6 @@
  * descrip:   独立 AdMob Banner 原厂对象与已支持的展示/位置控制
  ***************************************************************/
 
-#if NOVA_GOOGLE_MOBILE_ADS
 using System;
 using GoogleMobileAds.Api;
 using AdFormat = NovaFramework.Runtime.AdFormat;
@@ -21,8 +20,10 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
     public sealed partial class AdMobAdPlugin
     {
         /// <summary>Banner 控制固定操作配置首个 ID，就绪和收益查询与该目标保持一致。</summary>
-        /// <returns>配置首个 Banner ID；未配置时为空字符串，避免选择其他槽位。</returns>
-        protected override string GetBannerControlPlacementId() => m_BannerPlacementId ?? string.Empty;
+        protected override string ManagedBannerPlacementId => m_BannerPlacementId ?? string.Empty;
+
+        /// <inheritdoc/>
+        protected override string BannerLogTag => c_AdMobLogTag;
 
         /// <summary>创建固定标准 Banner 并保持隐藏直到业务显式显示；保存所有准确事件委托。</summary>
         /// <param name="session">本次 Banner 广告位记录。</param>
@@ -37,10 +38,11 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             Action<LoadAdError> failed = error => PostAd(session, () =>
             {
                 session.Loaded = false;
+                Log.Warning(c_AdMobLogTag, $"原厂 Banner 加载失败回调：placement={session.PlacementId}，code={error?.GetCode() ?? -1}，message={error?.GetMessage() ?? "未知错误"}。");
                 RaiseAdLoadFailed(new AdLoadResult { Format = AdFormat.Banner, PlacementId = session.PlacementId, ErrorCode = error?.GetCode() ?? -1, ErrorMessage = error?.GetMessage() ?? "AdMob Banner 加载失败。" });
             });
             Action clicked = () => PostAd(session, () => TrackAdClick(AdFormat.Banner, session.PlacementId));
-            Action<AdValue> paid = value => PostAd(session, () => Paid(session, value));
+            Action<AdValue> paid = value => PostPaid(session, value);
             banner.OnBannerAdLoaded += loaded;
             banner.OnBannerAdLoadFailed += failed;
             banner.OnAdClicked += clicked;
@@ -53,48 +55,28 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             banner.LoadAd(new AdRequest());
         }
 
-        /// <summary>取得配置首个 Banner 的当前有效对象，其余 ID 的加载不改变控制目标。</summary>
-        /// <returns>当前首 ID 的原厂 Banner，未创建或失效为 null。</returns>
-        private BannerView GetBanner()
-            => m_BannerPlacementId != null && m_Ads.TryGetValue(m_BannerPlacementId, out var session) && IsCurrent(session) ? session.Banner : null;
-
-        /// <summary>记录业务可见期望并显示首个 Banner；加载恢复后保持同一期望。</summary>
-        public override void ShowBanner() => TryShowBanner();
-
-        /// <summary>检查首个 Banner 对象并发起显示，缺失对象或原厂调用失败时只记录警告。</summary>
-        /// <returns>原厂显示调用已发出时为 true，不代表曝光。</returns>
-        public override bool TryShowBanner()
+        /// <inheritdoc/>
+        protected override object GetBannerView(string placementId)
         {
-            var banner = GetBanner();
-            if (banner == null || banner.IsDestroyed)
-            {
-                Log.Warning(LogTag.AD, "AdMob Banner 显示已跳过：尚未创建或已失效，请先请求 Banner。");
-                return false;
-            }
-            bool previousVisible = m_BannerDesiredVisible;
-            m_BannerDesiredVisible = true;
-            try { banner.Show(); return true; }
-            catch (Exception ex)
-            {
-                m_BannerDesiredVisible = previousVisible && ReferenceEquals(GetBanner(), banner) && !banner.IsDestroyed;
-                Log.Warning(LogTag.AD, $"AdMob Banner 显示调用失败：placement={m_BannerPlacementId}，{ex.Message}");
-                return false;
-            }
+            if (placementId == null || !m_Ads.TryGetValue(placementId, out var session) || !IsCurrent(session)) return null;
+            return session.Banner != null && !session.Banner.IsDestroyed ? session.Banner : null;
         }
 
-        /// <summary>隐藏首个 Banner，保留原厂对象与自动加载状态，不将可用广告位错误作废。</summary>
-        public override void HideBanner()
+        /// <inheritdoc/>
+        protected override void SetBannerViewVisible(string placementId, object view, bool visible, bool afterLoad)
         {
-            m_BannerDesiredVisible = false;
-            GetBanner()?.Hide();
+            var banner = (BannerView)view;
+            if (visible) banner.Show();
+            else banner.Hide();
+            if (!afterLoad) Log.Debug(c_AdMobLogTag, $"Banner {(visible ? "显示" : "隐藏")}调用已发出：placement={placementId}。");
         }
 
-        /// <summary>准确注销并销毁首个 Banner；槽位回 Idle，之后需再次 RequestAsync 创建。</summary>
-        public override void DestroyBanner()
+        /// <inheritdoc/>
+        protected override void DestroyBannerView(string placementId)
         {
-            m_BannerDesiredVisible = false;
-            if (m_BannerPlacementId != null && m_Ads.TryGetValue(m_BannerPlacementId, out var session)) ReleaseAd(session);
-            if (m_BannerPlacementId != null) MarkBannerHidden(m_BannerPlacementId);
+            if (!m_Ads.TryGetValue(placementId, out var session)) return;
+            ReleaseAd(session);
+            Log.Debug(c_AdMobLogTag, $"Banner 对象已释放：placement={placementId}。");
         }
 
         /// <summary>映射既有停靠枚举到官方 AdPosition，未知枚举拒绝。</summary>
@@ -119,7 +101,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             AdPosition mapped = MapPosition(position);
             m_BannerPosition = position;
             m_BannerCustomPosition = null;
-            GetBanner()?.SetPosition(mapped);
+            (GetBannerView(m_BannerPlacementId) as BannerView)?.SetPosition(mapped);
         }
 
         /// <summary>逻辑像素坐标直接传官方整数位置；保持既有接口单位，不换算为 AdSize 的 dp。</summary>
@@ -129,8 +111,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             if (float.IsNaN(position.x) || float.IsNaN(position.y) || float.IsInfinity(position.x) || float.IsInfinity(position.y))
                 throw new ArgumentOutOfRangeException(nameof(position));
             m_BannerCustomPosition = position;
-            GetBanner()?.SetPosition(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
+            (GetBannerView(m_BannerPlacementId) as BannerView)?.SetPosition(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
         }
     }
 }
-#endif

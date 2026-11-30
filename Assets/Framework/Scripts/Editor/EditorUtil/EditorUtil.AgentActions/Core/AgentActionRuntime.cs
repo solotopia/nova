@@ -49,6 +49,9 @@ namespace NovaFramework.Editor
 
         internal static AgentActionOperationStore OperationStore { get; private set; }
 
+        /// <summary>核对当前工作区的单次统计凭据，测试可替换为隔离账本。</summary>
+        internal static Func<string, string, string, bool> ConsumeDriverToken { get; private set; } = EditorUtil.NovaIssues.ConsumeCodexActionDriver;
+
         /// <summary>
         /// Agent Action 会访问 Unity Editor API，只允许在 Unity 主线程进入。
         /// </summary>
@@ -61,12 +64,13 @@ namespace NovaFramework.Editor
             IAgentActionClock clock,
             IAgentActionIdGenerator idGenerator,
             AgentActionPlanStore planStore,
-            AgentActionOperationStore operationStore)
+            AgentActionOperationStore operationStore, Func<string, string, string, bool> consumeDriverToken = null)
         {
             Clock = clock ?? throw new ArgumentNullException(nameof(clock));
             IdGenerator = idGenerator ?? throw new ArgumentNullException(nameof(idGenerator));
             PlanStore = planStore ?? throw new ArgumentNullException(nameof(planStore));
             OperationStore = operationStore ?? throw new ArgumentNullException(nameof(operationStore));
+            ConsumeDriverToken = consumeDriverToken ?? EditorUtil.NovaIssues.ConsumeCodexActionDriver;
         }
 
         private sealed class SystemClock : IAgentActionClock

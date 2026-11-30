@@ -1,13 +1,13 @@
 # Nova Framework - SDK - MAX
 
 > 包名：`com.solotopia.nova.framework.sdk.max`
-> 当前版本：`0.2.4`
+> 当前版本：`0.2.5`
 
 MAX 广告聚合插件，提供广告展示服务。
 
 本包只包含 Nova MAX 适配层，第三方 MAX SDK 由官方 UPM 包 `com.applovin.mediation.ads@8.6.6` 提供，不再内置 `Core/MaxSdk`。MAX mediation adapters 也由本包 [package.json](package.json) 统一声明为 AppLovin 官方 UPM 依赖。
 
-当前 [package.json](package.json) 将 Unity Ads Android / iOS adapter 均固定为 `4210001.0.0`，LINE iOS adapter 固定为 `3010102.0.0`。这些是 UPM adapter 包版本，不能直接当作其原生 SDK 版本。
+Google 和 Google Ad Manager 两个 iOS adapter 的 UPM 版本均为 `13120000.0.0`。它们分别引入原生 adapter `13.12.0.0`，共同要求 `Google-Mobile-Ads-SDK` `13.12.0`，与独立 AdMob 使用的 Google Unity SDK `11.7.0` 的 CocoaPods 声明 `~> 13.12` 相容。Unity Ads 双平台 UPM 版本为 `4210001.0.0`，LINE iOS 为 `3010102.0.0`。[包清单](package.json)
 
 iOS 构建的 Nova 顺序 `44` 后处理会将 LINE、Unity Ads 原生 adapter 统一交给 CocoaPods，避免两项 SPM adapter 与其他 MAX Pods 同时生产 `AppLovinSDK.framework`，并保留 Firebase 等其他 SDK 的 SPM 配置。处理器不再限制固定 adapter 版本，Pod/SPM 版本从当前已安装包的官方依赖 XML 读取；依赖身份、结构和工程引用仍会检查。具体行为与恢复边界见[构建文档](./Nova/Doc/MaxAdPluginBuildProcessor.md#ios-原生依赖归属)。
 
@@ -15,19 +15,17 @@ Android 构建不再由 Nova 额外改写 SafeDK launcher manifest；Quality Ser
 
 ## 安装
 
-通过 Nova 私域 UPM 注册表以 UPM 依赖形式接入（注册表地址向 Nova Framework 内部开发人员索取）：
+在 **Nova → Open PlugPals → SDK** 的外网仓库安装 `com.solotopia.nova.framework.sdk.max`。UPM 会按包清单解析广告基础包。使用下列指定版本时，先确认外网仓库已显示该版本，再将它加入工程的 `Packages/manifest.json`。
 
 ```json
 {
   "dependencies": {
-    "com.solotopia.nova.framework.sdk.max": "0.2.4"
+    "com.solotopia.nova.framework.sdk.max": "0.2.5"
   }
 }
 ```
 
-本包固定依赖 Ad `1.2.1`、Framework `0.7.3` 和 MAX `8.6.6`，支持 Unity `6000.4.x`（最低 `6000.4.2f1`）；adapter 版本以 [package.json](./package.json) 为准。当前含 14 组 Android/iOS adapter 和 Yandex Android adapter，未声明 Yandex iOS。MAX 原厂包传递依赖 EDM4U，消费工程需提供对应 registry。
-
-项目组在 Nova PlugPals 使用内部云仓库安装本 Nova 包，需有对应内部 registry 的访问权限；窗口入口见 [PlugPals](README.md#跨包文档定位)（`com.solotopia.nova.framework` 包内 `Docs/Editor/Windows/PlugPalsWindow.md`）。下方 AppLovin 与 OpenUPM 是原厂依赖的外网 registry，与 Nova 内部仓库分别配置，安装和原生依赖解析都需要相应网络可达。
+当前源码声明 Ad `1.2.5`、Framework `0.7.3` 和 MAX `8.6.6`，最低 Unity 为 `6000.4.2f1`。本包包含 14 组双平台 adapter 和 Yandex Android adapter。安装时需要能访问 Nova 外网仓库、AppLovin 官方仓库和提供 EDM4U 的 OpenUPM。[包清单](package.json)
 
 Nova PlugPals 会把本包 `nova.scopedRegistries` 写到工程顶层 manifest；通过 Unity 原生 Package Manager 或直接改 manifest 安装时，需要合并以下 registry，保留项目已有条目：
 
@@ -59,14 +57,14 @@ MAX 的收益协议通过父包 `AdChannelPluginBase.StartRevenueReport` 发送�
 ## 当前行为
 
 - RV、Inter、AppOpen默认组间并行、组内串行。三种PlacementGroups仍为字符串List，每项一组、项内`,`或`|`分隔；`["A1,A2,A3", "B1"]`先请求A1和B1。成功停止本组并归零间隔下标，末项失败按ad统一GroupRetryIntervalsSeconds（默认2、4、8、16、32秒）等待后从组首继续；仅整组失败推进一次下标，末尾循环。Banner仍为真实单ID列表。展示选本地和原厂都Ready且收益最高的缓存。
-- 插屏 displayed 回调中的 `Success`、`RewardGranted` 均为 true；激励关闭时的奖励资格取 MAX 官方奖励回调状态，开屏保持 false。业务实际发奖由调用方处理。
-- 激励、插屏和开屏的 `nova_ad_show`、`nova_ad_show_result`、`nova_ad_hidden`、`ad_ilrd`、`ad_impression` 关联同次展示的 `nova_ad_impression_id`；关闭时没有匹配上下文则不附加 ID。
+- 插屏和开屏在展示成功与正常关闭时都返回 `RewardGranted=true`。激励视频展示时为 `false`，关闭时按 MAX 的奖励回调返回。实际发奖由业务处理。
+- 激励、插屏和开屏的展示、关闭与收益事件通过 `nova_ad_impression_id` 关联。每个广告位分别保留最近一次曝光，其他广告位晚到的收益仍能接回对应展示。
 - 收益打点插件在使用时获取并缓存：有值直接使用，空值在当前回调线程查询，仍不可用则逐目标 Warning 并跳过本次派发；下一次事件再尝试，不等待初始化或排队补发。
 - 非 Banner 每次收益回调分别派发 `ad_ilrd` 和 `ad_impression`；MAX 全部 Banner 广告位共享 ILRD 批次，默认累计 5 次派发一次，`ad_impression` 仍逐次派发。
-- Banner 控制 API 使用配置列表中的首个 ID。`ShowBanner()` 同时启动 MAX 自动刷新，`HideBanner()` 同时停止自动刷新。
+- `await Nova.SDK.Get<AdPlugin>().RequestBannerAsync(AdChannelType.MAX, ct: ct)` 会加载并默认显示配置列表中的首个 Banner。加载中可隐藏或销毁，传 `autoShow: false` 可仅预加载。`ShowBanner()` 同时启动 MAX 自动刷新，`HideBanner()` 同时停止自动刷新。
 - `MaxAdChannelConfig.BannerAutoRefreshIntervalSeconds` 默认 `10` 秒；Inspector 字段范围为 `10–120`，运行时 getter 为 `5–120`，当前下限不一致。getter 不证明 native 已采纳 5 秒刷新。
-- Banner native view 按广告位幂等创建；加载失败后若业务仍要求显示，后续加载成功会恢复展示。
-- 当前适配层不设置 `adaptive_banner`；开启自动刷新前会通过 `ad_refresh_seconds` extra parameter 写入面板配置的刷新间隔。
+- Banner 视图按广告位创建，收起展开页后仍就绪。销毁后可在同一帧重新请求。加载成功和失败的回调从渠道初始化成功一直保留到渠道释放，Nova 会忽略已入队的旧视图结果。[Banner 回调与重建](Nova/Doc/MaxAdPlugin.md#banner-可见性恢复)
+- MAX 8.6.6 按默认配置请求自适应横幅。开启自动刷新前通过 `ad_refresh_seconds` 写入面板配置的刷新间隔。
 - 当前源码也未设置禁用 MAX SDK 自动重试或禁用非 Banner B2B 广告位参数，这两项不属于现版本已接入能力。
 - MAX 初始化完成时缓存用户广告隐私授权状态，通过广告公共接口 `WaitForPrivacyFlowAsync()`、`IsUserConsentSet()` 与 `HasUserConsent()` 暴露；初始化取消、异常或释放也会结束隐私等待。该任务完成不等于用户同意，查询不会自动刷新后续变更；CMP、隐私政策 URL、ATT 仍需项目配置。
 
@@ -82,7 +80,7 @@ MAX 的收益协议通过父包 `AdChannelPluginBase.StartRevenueReport` 发送�
 
 30 个已注册广告回调均以 `Log.Debug(LogTag.Max, ...)` 为首句，正文以格式名开头，不重复 MAX 前缀；实际原厂 Show 调用也有 Debug 日志。手动或默认业务请求仅记录准备请求、实际渠道请求与平台加载回调；展示记录准备展示、原厂 Show 与平台回调，广告组新轮仅在展示后补量（`reason=AutoRefill`）和自动重试（`reason=Retry`）时记录，详见[主文档](./Nova/Doc/MaxAdPlugin.md#本地调用与回调日志)。Warning / Error 异常诊断保留，`LogEnable` 只控制原厂详细日志。全屏终态先取出并清空对应 TCS 与真实 ID，再通知聚合层并在 finally 完成本次等待，避免重入影响新的展示。
 
-Banner 控制通过当前有效聚合调用，先请求并成功创建视图；MAX 渠道的低层控制方法不额外防御空首项或已释放旧引用。Banner 宽度直接传入原厂（Android dp / iOS points）；自适应高度查询没有密度换算，也不会开启 `adaptive_banner`。终态事件使用最近 32 条回放，业务发奖必须处理历史回放与幂等；完整示例见主文档。
+Banner 控制通过当前有效聚合调用，先请求并成功创建视图；MAX 渠道的低层控制方法不额外防御空首项或已释放旧引用。`GetAdaptiveBannerHeight()` 使用当前屏幕的逻辑宽度，给定宽度与返回高度均使用 Android dp 或 iOS points。终态事件使用最近 32 条回放，业务发奖必须处理历史回放与幂等；完整示例见主文档。
 
 接入验收须覆盖 Android/iOS Player 构建、Xcode 编译、真机 CMP、四格式广告、奖励、收益、Banner 单位/刷新及 SDKManager 新初始化周期；源码核对不能替代这些平台验证。构建前组配置与 App ID 的检查边界见[构建文档](./Nova/Doc/MaxAdPluginBuildProcessor.md#构建前广告配置边界)。
 

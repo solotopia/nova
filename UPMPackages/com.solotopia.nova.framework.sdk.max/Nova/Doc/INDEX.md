@@ -25,7 +25,7 @@ iOS 两项 MAX adapter 的原生依赖归属处理与 SKAdNetwork 补齐接入�
 
 ## 相关
 
-Banner 控制、Ready 和收益统一使用配置首 ID；首次聚合显示重新查询就绪渠道，失败记录 Warning，销毁后的迟到加载不恢复状态。详见 [Banner 可见性恢复](./MaxAdPlugin.md#banner-可见性恢复)。
+Banner 显示控制、就绪查询和比价使用配置中的首个广告位。销毁后可在同一帧重新请求，已排队的旧视图回调按视图身份过滤。每笔原厂收益仍按实际回调的广告位处理。[Banner 可见性恢复](./MaxAdPlugin.md#banner-可见性恢复)
 
 - [MaxAdPlugin.md](./MaxAdPlugin.md) — MAX 渠道插件
 - [MaxAdPluginBuildProcessor.md](./MaxAdPluginBuildProcessor.md) — 构建处理器

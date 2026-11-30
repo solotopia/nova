@@ -146,10 +146,18 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
 
                 group.Units.Add(unit);
                 units.Add(unit);
+                m_AdUnitsById[id] = unit;
             }
 
             groups.Add(group);
         }
+
+        /// <summary>为聚合的 Banner 专用请求加载本渠道实际控制的广告位，防止另一个 ID 先成功却无法显示。</summary>
+        /// <param name="customProps">本次业务属性。</param>
+        /// <param name="ct">本次业务观察的取消令牌。</param>
+        /// <returns>可控制的 Banner 加载结果；未指定控制广告位的自定义渠道沿用组选择。</returns>
+        internal UniTask<AdLoadResult> RequestControlledBannerAsync(Dictionary<string, object> customProps, CancellationToken ct)
+            => RequestGroups(AdFormat.Banner, AdRequestReason.Auto, customProps, ct, GetBannerControlPlacementId());
 
         /// <summary>
         /// 主线程执行请求的两阶段调度；先注册完整轮次观察，再发任何原厂加载。
@@ -158,8 +166,9 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// <param name="reason">仅新轮使用的原因。</param>
         /// <param name="customProps">仅新轮复制的属性。</param>
         /// <param name="ct">只取消本次观察的令牌。</param>
+        /// <param name="bannerPlacement">可控 Banner 的广告位 ID；留空引用时按格式加载全部组。</param>
         /// <returns>首个可播结果或所有观察轮的最近失败。</returns>
-        private UniTask<AdLoadResult> RequestGroups(AdFormat format, AdRequestReason reason, Dictionary<string, object> customProps, CancellationToken ct)
+        private UniTask<AdLoadResult> RequestGroups(AdFormat format, AdRequestReason reason, Dictionary<string, object> customProps, CancellationToken ct, string bannerPlacement = null)
         {
             RequireAdMainThread();
 
@@ -195,11 +204,13 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             };
             var groupsToStart = new List<AdGroup>();
             AdLoadResult cachedResult = null;
+            var controlledGroup = bannerPlacement == null ? null : FindAdUnit(bannerPlacement)?.Group;
 
             // 第一阶段只检查缓存、预留新轮并收集观察目标，不调用原厂加载。
             for (int i = 0; i < groups.Count; i++)
             {
                 var group = groups[i];
+                if (bannerPlacement != null && group != controlledGroup) continue;
                 if (group.State == AdGroupState.Ready)
                 {
                     var unit = group.Units[group.ActiveUnitIndex];
@@ -207,13 +218,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                     {
                         if (cachedResult == null)
                         {
-                            cachedResult = new AdLoadResult
-                            {
-                                Success = true,
-                                Format = format,
-                                PlacementId = unit.PlacementId,
-                                Revenue = unit.Revenue
-                            };
+                            cachedResult = SnapshotLoadResult(unit.CachedLoadResult);
                         }
 
                         continue;
@@ -259,7 +264,8 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                 {
                     batch.Registration = ct.Register(() =>
                     {
-                        PostAdCallbackToMainThread(() => CancelRequestBatch(batch, ct));
+                        if (PlayerLoopHelper.IsMainThread) CancelRequestBatch(batch, ct);
+                        else PostAdCallbackToMainThread(() => CancelRequestBatch(batch, ct));
                     });
                 }
             }
@@ -267,7 +273,8 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             // 第二阶段才发原厂加载；已有缓存也要补充其他空闲组。
             foreach (var group in groupsToStart)
             {
-                InvokeGroupUnit(group, group.RoundId);
+                if (batch.PendingRounds.TryGetValue(group, out long roundId))
+                    InvokeGroupUnit(group, roundId);
             }
 
             // 原厂调用和打点可能重入释放，返回结果前再次确认渠道存活。
@@ -287,7 +294,9 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             }
 
             // 只有等待重试或展示中的组时，立即返回，不建立无终点观察。
-            var failure = batch.LastFailure ?? BuildLoadFailure(format, null, -2, $"[{Name}] 当前没有可请求的 {format} 广告组。");
+            var failure = batch.LastFailure == null
+                ? BuildLoadFailure(format, null, -2, $"[{Name}] 当前没有可请求的 {format} 广告组。")
+                : SnapshotLoadResult(batch.LastFailure);
             return UniTask.FromResult(failure);
         }
 
@@ -299,7 +308,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// <param name="customProps">新轮属性，将浅复制字典结构。</param>
         private void ReserveGroupRound(AdGroup group, AdRequestReason reason, Dictionary<string, object> customProps)
         {
-            group.RoundId++;
+            Interlocked.Increment(ref group.RoundId);
             group.State = AdGroupState.Loading;
             group.ActiveUnitIndex = 0;
             group.Reason = reason;
@@ -445,17 +454,13 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             CancelGroupRetry(group);
             group.LastFailure = null;
             group.RetryIntervalIndex = 0;
-            unit.Revenue = e.Revenue;
+            CacheLoadedResult(unit, e);
             if (unit.State != AdUnitState.Showing)
             {
                 group.State = AdGroupState.Ready;
                 unit.State = AdUnitState.Ready;
             }
-            TrackLoadedResult(unit, e);
-            if (!m_IsDisposed)
-            {
-                OnAdLoaded?.Invoke(e);
-            }
+            PublishLoadedResult(unit, e);
         }
 
         /// <summary>
@@ -508,19 +513,31 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         private void CompleteGroupLoaded(AdUnit unit, AdLoadResult e)
         {
             var group = unit.Group;
+            long roundId = group.RoundId;
             CancelGroupRetry(group);
             group.State = AdGroupState.Ready;
             group.LastFailure = null;
             group.RetryIntervalIndex = 0;
             unit.State = AdUnitState.Ready;
-            unit.Revenue = e.Revenue;
+            CacheLoadedResult(unit, e);
             unit.LastErrorMessage = null;
+            PublishLoadedResult(unit, e, roundId);
+        }
+
+        /// <summary>分发已就绪的加载结果。通知中的显示、隐藏和销毁优先于本次 Banner 刷新。</summary>
+        /// <param name="unit">已就绪的槽位。</param>
+        /// <param name="e">本次加载结果。</param>
+        /// <param name="roundId">主动加载需完成的轮次。原厂被动刷新没有业务等待。</param>
+        private void PublishLoadedResult(AdUnit unit, AdLoadResult e, long? roundId = null)
+        {
+            var view = unit.Format == AdFormat.Banner ? GetBannerView(unit.PlacementId) : null;
+            int visibilityVersion = m_BannerVisibilityVersion;
             TrackLoadedResult(unit, e);
-            NotifyGroupRound(group, e);
-            if (!m_IsDisposed)
-            {
-                OnAdLoaded?.Invoke(e);
-            }
+            if (roundId.HasValue) NotifyGroupRound(unit.Group, roundId.Value, e);
+            if (m_IsDisposed) return;
+            OnAdLoaded?.Invoke(SnapshotLoadResult(e));
+            if (view != null && visibilityVersion == m_BannerVisibilityVersion)
+                RestoreBannerVisibility(unit.PlacementId, view);
         }
 
         /// <summary>
@@ -544,10 +561,12 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         private void CompleteGroupFailed(AdUnit unit, AdLoadResult e)
         {
             var group = unit.Group;
+            long roundId = group.RoundId;
             unit.State = AdUnitState.Idle;
             unit.LastErrorMessage = e.ErrorMessage;
+            unit.CachedLoadResult = null;
             unit.Revenue = 0;
-            group.LastFailure = e;
+            group.LastFailure = SnapshotLoadResult(e);
             bool exhausted = group.ActiveUnitIndex + 1 == group.Units.Count;
             if (exhausted)
             {
@@ -558,13 +577,12 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             {
                 group.ActiveUnitIndex++;
                 ReserveActiveUnit(group);
-                long round = group.RoundId;
-                PostAdCallbackToMainThread(() => InvokeGroupUnit(group, round));
+                PostAdCallbackToMainThread(() => InvokeGroupUnit(group, roundId));
             }
             TrackFailedResult(unit, e);
             if (exhausted)
             {
-                NotifyGroupRound(group, e);
+                NotifyGroupRound(group, roundId, e);
             }
 
             if (!m_IsDisposed)
@@ -577,14 +595,15 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// 从全部匹配观察者先摘除，再完成任务，允许续接重入请求或释放。
         /// </summary>
         /// <param name="group">完成的组。</param>
-        /// <param name="result">本轮成功或末项失败。</param>
-        private void NotifyGroupRound(AdGroup group, AdLoadResult result)
+        /// <param name="roundId">终态所属轮次，即使业务重入也只结算该轮观察者。</param>
+        /// <param name="result">本轮成功、末项失败或 Banner 当前轮被销毁的结果。</param>
+        private void NotifyGroupRound(AdGroup group, long roundId, AdLoadResult result)
         {
             var completed = new List<RequestBatch>();
             for (int i = m_PendingBatches.Count - 1; i >= 0; i--)
             {
                 var batch = m_PendingBatches[i];
-                if (!batch.PendingRounds.TryGetValue(group, out long round) || round != group.RoundId)
+                if (!batch.PendingRounds.TryGetValue(group, out long round) || round != roundId)
                 {
                     continue;
                 }
@@ -607,7 +626,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             foreach (var batch in completed)
             {
                 var batchResult = result.Success ? result : batch.LastFailure;
-                batch.Tcs.TrySetResult(batchResult);
+                batch.Tcs.TrySetResult(SnapshotLoadResult(batchResult));
             }
         }
 
@@ -721,11 +740,19 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// <param name="placementId">真实缓存 ID。</param>
         /// <param name="revenue">替换缓存的预期收益。</param>
         protected void RaiseAdCacheReplaced(AdFormat format, string placementId, double revenue)
+            => RaiseAdCacheReplaced(new AdLoadResult { Format = format, PlacementId = placementId, Revenue = revenue, Currency = "USD" });
+
+        /// <summary>采纳替换创意自己的报价、网络、币种和附加属性，缓存由渠道独立持有。</summary>
+        /// <param name="replacement">原厂新创意的加载结果。</param>
+        protected void RaiseAdCacheReplaced(AdLoadResult replacement)
         {
+            if (replacement == null) throw new ArgumentNullException(nameof(replacement));
+            var snapshot = SnapshotLoadResult(replacement);
+            snapshot.Success = true;
             DispatchAdStateCallback(() =>
             {
-                var unit = FindAdUnit(placementId);
-                if (!IsChannelInitialized || unit == null || unit.Format != format)
+                var unit = FindAdUnit(snapshot.PlacementId);
+                if (!IsChannelInitialized || unit == null || unit.Format != snapshot.Format)
                 {
                     return;
                 }
@@ -751,9 +778,18 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
                 group.LastFailure = null;
                 group.RetryIntervalIndex = 0;
                 unit.State = AdUnitState.Ready;
-                unit.Revenue = revenue;
+                CacheLoadedResult(unit, snapshot);
                 unit.LastErrorMessage = null;
             });
+        }
+
+        /// <summary>保存已复制的当前创意结果，与展示所比较的报价同步更新。</summary>
+        /// <param name="unit">当前已就绪的广告槽位。</param>
+        /// <param name="snapshot">由渠道专有的加载或替换快照。</param>
+        private static void CacheLoadedResult(AdUnit unit, AdLoadResult snapshot)
+        {
+            unit.CachedLoadResult = snapshot;
+            unit.Revenue = snapshot.Revenue;
         }
 
         /// <summary>
@@ -765,6 +801,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             foreach (var unit in group.Units)
             {
                 unit.State = AdUnitState.Idle;
+                unit.CachedLoadResult = null;
                 unit.Revenue = 0;
                 unit.ShowCustomProps = null;
             }

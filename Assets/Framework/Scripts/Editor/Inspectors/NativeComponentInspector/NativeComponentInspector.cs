@@ -28,6 +28,9 @@ namespace NovaFramework.Editor
             base.OnEnable();
             m_CurNativeManagerTypeName = serializedObject.FindProperty("m_CurNativeManagerTypeName");
             m_EnableAndroidAppInstall = serializedObject.FindProperty("m_NativeManagerConfig.EnableAndroidAppInstall");
+            m_EnableAndroidVpnQuery = serializedObject.FindProperty("m_NativeManagerConfig.EnableAndroidVpnQuery");
+            m_AndroidQueryPackages = serializedObject.FindProperty("m_NativeManagerConfig.AndroidQueryPackages");
+            m_IOSQuerySchemes = serializedObject.FindProperty("m_NativeManagerConfig.IOSQuerySchemes");
             m_NativeManagerTypeNames = new List<string>(EditorUtil.TypeCache.GetTypeNames(typeof(INativeManager)));
         }
 

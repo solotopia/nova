@@ -1,6 +1,6 @@
 ---
 name: nova-project-edit-settings
-description: Use when 项目组要查阅或修改已有对象的 Inspector 字段、内置组件或 UnityEvent，维护 App/Native APK 安装总门、调试与日志配置，或在项目自有业务入口接入更新文件下载、显式安装及 Nova 暂停、恢复、速度与退出；ConfigMaster、Pipify 与生成配置使用专用能力。
+description: Use when 项目组要查阅或修改已有对象的 Inspector 字段、内置组件或 UnityEvent，维护 Native 的 Android VPN 开关、外部应用查询列表、APK 安装总门及调试与日志配置，或在项目自有业务入口接入更新文件下载、显式安装及 Nova 暂停、恢复、速度与退出；ConfigMaster、Pipify 与生成配置使用专用能力。
 ---
 
 # 检查与修改对象配置
@@ -17,6 +17,7 @@ description: Use when 项目组要查阅或修改已有对象的 Inspector 字�
 
 | 实际目标 | 执行入口 |
 |---|---|
+| 开启 Android VPN 查询、扩大指定 Android 包的可见范围或登记 iOS URL scheme | 定位项目实际构建使用的 Native 组件，按[按需构建配置](../../../Docs/Runtime/Modules/Native/Managers/Definitions/NativeManagerConfig.md#地区与外部应用查询)核对目标字段。使用当前实际对象支持的编辑入口，保留其他列表项，重读保存值并在目标包核对声明。 |
 | 自有普通无嵌套 Prefab 的 MonoBehaviour、单对象 SO，满足无编辑期回调等资产契约 | 优先下方 `inspect-target / patch-target` |
 | 已保存场景的已有组件，包括内置 Camera、Light、Collider、RectTransform 等 | `find_gameobjects` + 组件资源 + `manage_components(set_property)` + 精确活动场景 `manage_scene(save)` |
 | 自有 Prefab 变体、包含嵌套实例的 Prefab、内置组件 | `manage_prefabs(get_info/get_hierarchy/modify_contents)`；冻结写当前变体/外层 override 或源资产的范围，同类重复组件另走明确 Stage 路线 |

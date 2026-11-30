@@ -11,7 +11,11 @@
     "keywords": ["nova", "sdk", "admob", "advertisement", "ads"],
     "author": { "name": "Solotopia" },
     "dependencies": {
-    "com.solotopia.nova.framework": "0.7.3",
-    "com.solotopia.nova.framework.sdk.ad": "1.2.1"
+    "com.google.ads.mobile": "11.7.0",
+    "com.solotopia.nova.framework": "0.7.11",
+    "com.solotopia.nova.framework.sdk.ad": "1.2.5"
+    },
+    "nova": {
+      "requiredFrameworkApiVersion": "0.7.11"
     }
 }

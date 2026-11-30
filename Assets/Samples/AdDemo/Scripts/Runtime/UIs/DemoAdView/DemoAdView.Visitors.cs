@@ -26,6 +26,9 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
         /// </summary>
         [SerializeField] private Button m_LoginButton;
 
+        /// <summary>按需打开原厂调试器的下拉框，选完后回到「无」，方便重复打开。</summary>
+        [SerializeField] private TMP_Dropdown m_DebuggerDropdown;
+
         /// <summary>
         /// 插屏广告回传数据输入框。
         /// </summary>
@@ -57,7 +60,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
         private bool m_LoginInProgress;
 
         /// <summary>
-        /// Debug UI 当前选择的广告渠道。
+        /// 当前页面实际请求、查询、展示及 Banner 操作使用的广告渠道。
         /// </summary>
         private AdChannelType m_SelectedAdChannel = AdChannelType.MAX;
 

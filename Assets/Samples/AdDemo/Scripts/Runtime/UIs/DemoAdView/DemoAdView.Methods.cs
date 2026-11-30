@@ -188,7 +188,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
         }
 
         /// <summary>
-        /// 请求指定广告类型，并把当前类型对应的参数回传输入框内容放入 customProps。
+        /// 用当前输入框提供的业务参数请求所选渠道。Banner 成功后按页面的显示或隐藏操作决定是否显示。
         /// 固定本次打开的会话与令牌，关闭或重开后不再回写旧任务反馈。
         /// </summary>
         /// <param name="format">要请求的广告类型。</param>
@@ -198,6 +198,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
             CancellationTokenSource session = m_AdViewCts;
             if (this == null || !Available || session == null) return;
             CancellationToken token = session.Token;
+            AdChannelType channel = m_SelectedAdChannel;
             if (token.IsCancellationRequested) return;
             if (!EnsureLoggedIn()) return;
             if (!TryGetAdPlugin(out AdPlugin adPlugin))
@@ -207,8 +208,11 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
 
             try
             {
-                AppendFeedback("正在请求" + GetFormatDisplayName(format) + "。");
-                AdLoadResult result = await adPlugin.RequestAsync(format, BuildAdCustomProps(format, customDataInput), token);
+                AppendFeedback("正在向 " + channel + " 请求" + GetFormatDisplayName(format) + "。");
+                var props = BuildAdCustomProps(format, customDataInput);
+                AdLoadResult result = format == AdFormat.Banner
+                    ? await adPlugin.RequestBannerAsync(channel, customProps: props, ct: token)
+                    : await adPlugin.RequestChannelAsync(channel, format, props, token);
                 if (this == null || !Available || token.IsCancellationRequested || !ReferenceEquals(m_AdViewCts, session)) return;
                 if (result == null || !result.Success)
                 {
@@ -242,8 +246,8 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
                 return;
             }
 
-            bool ready = adPlugin.IsReady(format);
-            AppendFeedback(GetFormatDisplayName(format) + " Ready=" + ready, ready ? FeedbackLevel.Success : FeedbackLevel.Warn);
+            bool ready = adPlugin.IsChannelReady(m_SelectedAdChannel, format);
+            AppendFeedback(m_SelectedAdChannel + " " + GetFormatDisplayName(format) + " Ready=" + ready, ready ? FeedbackLevel.Success : FeedbackLevel.Warn);
         }
 
         /// <summary>
@@ -257,6 +261,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
             CancellationTokenSource session = m_AdViewCts;
             if (this == null || !Available || session == null) return;
             CancellationToken token = session.Token;
+            AdChannelType channel = m_SelectedAdChannel;
             if (token.IsCancellationRequested) return;
             if (!EnsureLoggedIn()) return;
             if (!TryGetAdPlugin(out AdPlugin adPlugin))
@@ -266,8 +271,13 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
 
             try
             {
-                AppendFeedback("正在播放" + GetFormatDisplayName(format) + "。");
-                await adPlugin.ShowAsync(format, BuildAdCustomProps(format, customDataInput), token);
+                if (!adPlugin.IsChannelReady(channel, format))
+                {
+                    AppendFeedback(channel + " 当前没有可播放的" + GetFormatDisplayName(format) + "，请确认渠道已启用并请求成功。", FeedbackLevel.Warn);
+                    return;
+                }
+                AppendFeedback("正在通过 " + channel + " 播放" + GetFormatDisplayName(format) + "。");
+                await adPlugin.ShowChannelAsync(channel, format, BuildAdCustomProps(format, customDataInput), token);
                 if (this == null || !Available || token.IsCancellationRequested || !ReferenceEquals(m_AdViewCts, session)) return;
                 AppendFeedback(GetFormatDisplayName(format) + "播放调用完成。", FeedbackLevel.Success);
             }
@@ -284,7 +294,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
         }
 
         /// <summary>
-        /// 调用广告聚合插件显示已请求的 Banner。
+        /// 只显示所选渠道已请求的 Banner，不回退到其他渠道。
         /// </summary>
         private void ShowBanner()
         {
@@ -296,7 +306,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
 
             try
             {
-                bool dispatched = adPlugin.TryShowBanner();
+                bool dispatched = adPlugin.TryShowChannelBanner(m_SelectedAdChannel);
                 AppendFeedback(dispatched ? "已发出 Banner 显示调用。" : "当前没有可显示的 Banner，请先请求并等待加载成功。", dispatched ? FeedbackLevel.Info : FeedbackLevel.Warn);
             }
             catch (Exception ex)
@@ -306,7 +316,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
         }
 
         /// <summary>
-        /// 调用广告聚合插件隐藏当前 Banner。
+        /// 只隐藏所选渠道的 Banner。
         /// </summary>
         private void HideBanner()
         {
@@ -316,12 +326,12 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
                 return;
             }
 
-            adPlugin.HideBanner();
+            adPlugin.HideChannelBanner(m_SelectedAdChannel);
             AppendFeedback("隐藏 Banner。", FeedbackLevel.Info);
         }
 
         /// <summary>
-        /// 调用广告聚合插件销毁当前 Banner。
+        /// 只销毁所选渠道的 Banner。
         /// </summary>
         private void DestroyBanner()
         {
@@ -331,7 +341,7 @@ namespace NovaFramework.Sdk.Ad.Samples.Runtime
                 return;
             }
 
-            adPlugin.DestroyBanner();
+            adPlugin.DestroyChannelBanner(m_SelectedAdChannel);
             AppendFeedback("销毁 Banner。", FeedbackLevel.Warn);
         }
 

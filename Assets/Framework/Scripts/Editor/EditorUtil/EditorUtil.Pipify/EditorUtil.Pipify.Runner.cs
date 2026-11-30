@@ -73,6 +73,7 @@ namespace NovaFramework.Editor
 
                     Stopwatch total = Stopwatch.StartNew();
                     string attempt = checkpoint?.FeedbackAttempt ?? Guid.NewGuid().ToString("N");
+                    var origin = checkpoint == null ? NovaIssues.CurrentUsageOrigin : checkpoint.FeedbackOrigin;
                     reporter.BeginBatch(batch.Name, batch.Items.Count);
                     bool success = false, cancelled = false, ranStep = false;
                     string platform = EditorUserBuildSettings.activeBuildTarget.ToString();
@@ -146,11 +147,12 @@ namespace NovaFramework.Editor
                                         var uploadInput = PipifySteps.ResolveGooglePlayInput(ctx,
                                             (PipifySteps.GooglePlayUploadParams)paramsInstance, System.IO.Path.GetDirectoryName(UnityEngine.Application.dataPath));
                                         await HandOffWindowUploadAsync(batch, i, buildState.LatestArtifact,
-                                            uploadInput, frozenMasterGuid, frozenPipifyGuid, windowReporter, ct, attempt);
+                                            uploadInput, frozenMasterGuid, frozenPipifyGuid, windowReporter, ct, attempt, origin);
                                     }
                                     object[] args = info.ParamsType == null ? new object[] { ctx } : new object[] { ctx, paramsInstance };
                                     sw.Start();
-                                    UniTask invoked = (UniTask)info.Method.Invoke(null, args);
+                                    UniTask invoked;
+                                    using (origin.Enter()) invoked = (UniTask)info.Method.Invoke(null, args);
                                     await invoked;
                                     ValidateFrozenWorkspace(frozenMasterGuid, frozenPipifyGuid);
                                 }
@@ -197,7 +199,7 @@ namespace NovaFramework.Editor
                         ClearWindowUploadCheckpoint();
                         if (!success || ranStep)
                             NovaIssues.ObserveImplementation("pipify-batch", success ? "success" : cancelled ? "cancelled" : "failed",
-                                platform, channel, mode, success ? null : currentStep, reportId: attempt);
+                                platform, channel, mode, success ? null : currentStep, reportId: attempt, origin: origin);
                         reporter.EndBatch(success, total.Elapsed);
                     }
                 }

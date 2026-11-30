@@ -56,13 +56,24 @@ namespace NovaFramework.SDK.Facebook
         /// <param name="parameters">事件参数。</param>
         public void TrackEvent(string eventName, Dictionary<string, object> parameters)
         {
+            TrackEvent(eventName, null, parameters);
+        }
+
+        /// <summary>
+        /// 使用事件名、数值和参数字典上报 Facebook App Event。
+        /// </summary>
+        /// <param name="eventName">事件名。</param>
+        /// <param name="valueToSum">交给 Facebook 累加的事件数值；广告展示事件传本次展示收入，null 表示不提供数值。</param>
+        /// <param name="parameters">事件参数；可为 null，币种通过 AppEventParameterName.Currency 传入。</param>
+        public void TrackEvent(string eventName, float? valueToSum, Dictionary<string, object> parameters)
+        {
             if (!FB.IsInitialized || string.IsNullOrEmpty(eventName))
             {
                 Log.Warning(LogTag.Facebook, $"App Event 未调用：已初始化={FB.IsInitialized}，含事件名={!string.IsNullOrEmpty(eventName)}。");
                 return;
             }
 
-            FB.LogAppEvent(eventName, null, BuildFacebookParameters(parameters));
+            FB.LogAppEvent(eventName, valueToSum, BuildFacebookParameters(parameters));
             Log.Debug(LogTag.Facebook, $"App Event 已交给 SDK：event={(eventName.Length > 240 ? eventName.Substring(0, 237) + "..." : eventName)}，输入参数数={parameters?.Count ?? 0}。");
         }
 

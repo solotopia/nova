@@ -84,6 +84,16 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
         /// </summary>
         protected override bool IsChannelInitialized => m_IsSdkInitialized;
 
+        /// <summary>在移动设备上打开已初始化的 MAX Mediation Debugger。</summary>
+        /// <param name="onError">MAX 的打开接口没有异步错误回调。</param>
+        /// <returns>已向 MAX 发出打开请求时为 true。</returns>
+        protected override bool TryOpenDebugger(Action<string> onError)
+        {
+            if (IsDisposed || !m_IsSdkInitialized || !UnityEngine.Application.isMobilePlatform) return false;
+            MaxSdk.ShowMediationDebugger();
+            return true;
+        }
+
         /// <summary>
         /// 根据广告格式向对应 AdUnit 发起加载请求。
         /// </summary>
@@ -106,11 +116,11 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
 
         /// <summary>
         /// 查询已注册真实 ID 在 MAX 中的可播放状态；仅由基类的主线程候选链调用。
-        /// Banner 继续沿用本地视图状态，不加入全屏缓存判断。
+        /// Banner 复查本地登记的原厂视图是否仍存在，由基类同时核对加载状态。
         /// </summary>
         /// <param name="format">待查询的广告格式。</param>
         /// <param name="placementId">分组计划中的真实广告位 ID。</param>
-        /// <returns>该广告位当前在原厂 SDK 中可播放时为 true。</returns>
+        /// <returns>全屏广告可播放，或 Banner 视图仍由本渠道持有时为 true。</returns>
         protected override bool OnIsReady(AdFormat format, string placementId)
         {
             if (!IsMaxPlacementRegistered(format, placementId))
@@ -122,7 +132,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 AdFormat.Rewarded => MaxSdk.IsRewardedAdReady(placementId),
                 AdFormat.Interstitial => MaxSdk.IsInterstitialReady(placementId),
                 AdFormat.AppOpen => MaxSdk.IsAppOpenAdReady(placementId),
-                AdFormat.Banner => true,
+                AdFormat.Banner => m_CreatedBannerViews.ContainsKey(placementId),
                 _ => false,
             };
         }

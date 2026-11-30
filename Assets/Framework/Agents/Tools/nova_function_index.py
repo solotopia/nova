@@ -36,6 +36,8 @@ OWNED_EXTERNAL_INPUTS = {
 OWNED_NATIVE_INPUTS = (
     'Assets/Framework/Plugins/Android/NovaNativeReview.androidlib/src/main/java/com/solotopia/nova/nativebridge/NovaNativeReviewBridge.java',
     'Assets/Framework/Plugins/Android/NovaNativeAppInstaller.androidlib/src/main/java/com/solotopia/nova/nativebridge/NovaNativeAppInstallerBridge.java',
+    'Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/src/main/java/com/solotopia/nova/nativebridge/NovaDeviceRegionBridge.java',
+    'Assets/Framework/Plugins/iOS/NovaDeviceRegion.mm',
     'Assets/Framework/Plugins/iOS/NovaNativeInAppReview.swift',
     'Assets/Framework/Plugins/iOS/NovaNativeNotification.mm',
     'Assets/Framework/Scripts/Runtime/Core/Util/Util.SysIO/Plugins/WebGL/WebGLExtensions.jslib',
@@ -49,6 +51,9 @@ OWNED_NATIVE_INPUTS = (
 # 只有已核实生产者的清单模板、依赖声明和 Android 构建输入可获得扫描外归属。
 OWNED_BUILD_INPUTS = (
     'Assets/Framework/Scripts/Editor/BuildProcessor/Android/UnityManifest.xml',
+    'Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/AndroidManifest.xml',
+    'Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/consumer-rules.pro',
+    'Assets/Framework/Plugins/Android/NovaDeviceRegion.androidlib/build.gradle',
     'Assets/Framework/Plugins/Android/NovaNativeReview.androidlib/AndroidManifest.xml',
     'Assets/Framework/Plugins/Android/NovaNativeReview.androidlib/consumer-rules.pro',
     'Assets/Framework/Plugins/Android/NovaNativeReview.androidlib/build.gradle',

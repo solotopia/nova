@@ -65,9 +65,12 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
             public AdUnitState State;
 
             /// <summary>
-            /// 广告加载成功后 SDK 报告的 eCPM 收益（USD）；Ready 状态下有效，用于 ShowAsync eCPM 优先排序。
+            /// 当前已加载广告的单次展示美元报价，用于就绪广告排序。
             /// </summary>
             public double Revenue;
+
+            /// <summary>当前创意的完整加载快照，仅由渠道持有，返回给业务时复制。</summary>
+            internal AdLoadResult CachedLoadResult;
 
             /// <summary>
             /// 最近一次加载失败的错误描述文本。

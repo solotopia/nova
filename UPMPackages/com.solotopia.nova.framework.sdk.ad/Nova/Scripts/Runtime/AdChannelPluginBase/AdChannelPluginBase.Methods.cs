@@ -41,27 +41,33 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         }
 
         /// <summary>
-        /// 在主线程更新收益槽位，收益金额不会决定业务奖励资格。
-        /// </summary>
-        /// <param name="placementId">已注册真实ID。</param>
-        /// <param name="revenue">本次收益金额。</param>
-        private void MarkRevenue(string placementId, double revenue)
-        {
-            var unit = FindAdUnit(placementId);
-            if (unit != null) unit.Revenue = revenue;
-        }
-
-        /// <summary>
-        /// Banner隐藏或销毁只重置自身槽位与单ID组，不触发全屏续杯。
+        /// 结束该 Banner 的当前轮次。渠道应先撤销旧视图，业务等待可能同步重入并请求新视图。
         /// </summary>
         /// <param name="placementId">Banner真实ID。</param>
         protected void MarkBannerHidden(string placementId)
         {
-            DispatchAdStateCallback(() =>
-            {
-                var unit = FindAdUnit(placementId);
-                if (unit != null && unit.Format == AdFormat.Banner) ResetConsumedGroup(unit.Group);
-            });
+            if (m_IsDisposed) return;
+            var unit = FindAdUnit(placementId);
+            if (unit == null || unit.Format != AdFormat.Banner) return;
+            long roundId = Interlocked.Read(ref unit.Group.RoundId);
+            if (PlayerLoopHelper.IsMainThread) ResetBannerRound(unit, roundId);
+            else PostAdCallbackToMainThread(() => ResetBannerRound(unit, roundId));
+        }
+
+        /// <summary>先使当前视图的状态失效，再通知原轮等待者，保留随后同 ID 重建的视图。</summary>
+        /// <param name="unit">渠道隐藏或销毁的 Banner 槽位。</param>
+        /// <param name="roundId">收到此次通知时的轮次。</param>
+        private void ResetBannerRound(AdUnit unit, long roundId)
+        {
+            var group = unit.Group;
+            if (group.RoundId != roundId) return;
+            bool wasLoading = group.State == AdGroupState.Loading;
+            ResetConsumedGroup(group);
+            group.LastFailure = null;
+            group.RetryIntervalIndex = 0;
+            CancelGroupRetry(group);
+            if (wasLoading)
+                NotifyGroupRound(group, roundId, BuildLoadFailure(unit.Format, unit.PlacementId, -3, "本轮 Banner 请求已随视图重置结束。"));
         }
 
         /// <summary>
@@ -250,10 +256,7 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// <returns>对应槽位或null。</returns>
         private AdUnit FindAdUnit(string placementId)
         {
-            foreach (var units in m_AdUnits.Values)
-                foreach (var unit in units)
-                    if (string.Equals(unit.PlacementId, placementId, StringComparison.Ordinal)) return unit;
-            return null;
+            return placementId != null && m_AdUnitsById.TryGetValue(placementId, out var unit) ? unit : null;
         }
 
         /// <summary>

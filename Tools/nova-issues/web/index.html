@@ -4,14 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>nova-issues</title>
+  <title>Nova Issues · 项目反馈维护台</title>
+  <link rel="icon" type="image/png" href="/nova-mark.png">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <main id="login" class="login-layout" hidden>
     <form id="login-form" class="login-card">
-      <div class="brand"><span class="mark" aria-hidden="true">N</span> nova-issues</div>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div><div class="brand-name">Nova <span>Issues</span></div><div class="brand-caption">项目反馈维护台</div></div>
+      </div>
       <h1>登录维护台</h1>
       <label>账号<input name="username" autocomplete="username" required maxlength="80"></label>
       <label>密码<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
@@ -21,11 +25,15 @@
   </main>
   <div id="workspace" class="layout" hidden>
     <aside class="sidebar">
-      <div class="brand"><span class="mark" aria-hidden="true">N</span> nova-issues</div>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div><div class="brand-name">Nova <span>Issues</span></div><div class="brand-caption">项目反馈维护台</div></div>
+      </div>
       <nav aria-label="维护台" id="nav">
         <button type="button" data-view="overview" aria-current="page">总览</button>
         <button type="button" data-view="projects">项目<span class="nav-unread" aria-hidden="true" hidden></span></button>
         <button type="button" data-view="issues">问题<span class="nav-unread" aria-hidden="true" hidden></span></button>
+        <button type="button" data-view="analysis">使用分析</button>
         <button type="button" data-view="usage">使用记录<span class="nav-unread" aria-hidden="true" hidden></span></button>
       </nav>
       <div class="account"><span id="account"></span><button type="button" id="logout">退出</button></div>

@@ -62,10 +62,9 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         public string Currency;
 
         /// <summary>
-        /// 当前回调携带的奖励资格标记，不表示业务已经实际发放奖励。
-        /// 由渠道回调直接设置：MAX 插屏展示成功和关闭时为 true，激励关闭时取官方奖励回调状态，开屏为 false。
-        /// 基类关闭入口不会根据收益回调改写此字段。
-        /// 判断激励广告是否满足完成条件可使用 UserCompleted。
+        /// 当前回调携带的奖励资格，实际发奖由业务处理。
+        /// MAX 和 AdMob 的插屏、开屏在展示成功与正常关闭时均为 true。
+        /// 激励视频展示时为 false，关闭时取本次官方奖励回调状态。展示失败时各格式均为 false。
         /// </summary>
         public bool RewardGranted;
     }

@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-11-30
+
+### Fixed
+
+- 修复 Banner 同帧销毁重建和展开后收起时的就绪判断。自适应高度默认交给原厂按逻辑屏宽计算。全屏广告按广告位关联展示与迟到的收入，缓存换新时使用新创意的完整报价。
+
+- 两项 Google iOS adapter 对齐原生 Google Mobile Ads SDK 13.12.0，可与独立 AdMob 的 Google Unity SDK 11.7.0 共用该版本。构建从已启用的 MAX 配置读取 App ID。
+
+- 安装说明改为通过 Nova PlugPals 外网 SDK 分类获取 MAX 和配套广告基础包。
+
+### Changed
+
+- 开屏广告在展示成功和正常关闭时均返回 RewardGranted=true，与插屏一致。
+
+- MAX 支持通过广告聚合的一步请求加载并显示首个 Banner。销毁或重建横幅会保留渠道的加载订阅，已进入 Nova 队列的旧视图回调会被忽略。
+
+### Added
+
+- 支持在 Android 或 iOS 真机上通过广告聚合手动打开 MAX Mediation Debugger。关闭初始化时自动打开的开关后仍可手动打开。
+
 ## [0.2.4] - 2026-11-13
 
 ### Changed

@@ -8,11 +8,21 @@ class InvalidInput(ValueError):
     pass
 
 
+INSPECTOR_EXPORTS = {
+    "table": ("code", "data", "all"), "localization": ("text", "font"), "ui": ("code", "data", "all"),
+    "sound": ("code", "data", "all"),
+    "vibrate": ("emphasis-code", "emphasis-data", "emphasis-all", "custom-code", "custom-data", "custom-all"),
+    "network": ("hostkey-code", "hostkey-data", "hostkey-all", "netcmd-code", "netcmd-data", "netcmd-all",
+                "proto-file", "proto-all"),
+}
+INSPECTOR_OPERATIONS = tuple(f"editor.{domain}.export-{scope}" for domain, scopes in INSPECTOR_EXPORTS.items()
+                             for scope in scopes)
 MAINTAINER_ISSUE_STATES = ("open", "closed")
 PRIORITIES = ("P0", "P1", "P2", "P3")
 KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\Z")
 UUID = re.compile(r"[a-f0-9]{32}\Z")
 VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.+-]{0,79}\Z")
+GITLAB_USERNAME = re.compile(r"[A-Za-z0-9_.-]{1,255}\Z")
 APPLICATION_IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\Z")
 PRIVATE_TEXT = re.compile(
     r"(?i)(\b(?:https?|ssh|file)://|\b[A-Z]:[\\/]|/(?:Users|home|private|tmp)/|"
@@ -63,17 +73,27 @@ def validate_snapshot(data):
     """接收环境快照，历史包来源证据标签仍可随旧客户端提交。"""
     obj(data, ("framework", "unity", "packages", "tools", "coverage"),
         ("platform", "channel", "mode", "enabled", "coordinate_source", "application_identifiers", "codex_hooks",
-         "git_user_name", "operating_system", "editor_framework", "codex_hook_counts"))
+         "git_user_name", "gitlab_username", "operating_system", "editor_framework", "codex_hook_counts",
+         "point_in_time", "codex_hook_review", "capture_started_at"))
+    captured = data.get("point_in_time") is True
+    if "point_in_time" in data and not captured:
+        raise InvalidInput("现场采集标记无效。")
+    if "codex_hook_review" in data:
+        if not captured:
+            raise InvalidInput("钩子授权状态需要现场采集标记。")
+        enum(data["codex_hook_review"], ("ready", "disabled", "unapproved", "mixed", "unknown"))
     for name in ("framework", "unity", "editor_framework", "platform", "channel", "mode", "coordinate_source"):
         if name in data:
             label(data[name], 80, empty=name not in ("framework", "unity", "editor_framework"))
     for package in records(data["packages"], 350):
-        obj(package, ("id", "version", "source"), ("evidence",))
+        obj(package, ("id", "version", "source"), ("evidence", "latest_compatible") if captured else ("evidence",))
         key(package["id"])
         label(package["version"], 80)
         enum(package["source"], ("registry", "local", "embedded", "git", "builtin", "unknown"))
         if "evidence" in package:
             enum(package["evidence"], ("registered", "resolved", "declared"))
+        if "latest_compatible" in package:
+            key(package["latest_compatible"], VERSION)
     for entry in records(data.get("enabled", []), 100):
         key(entry)
     if "codex_hooks" in data:
@@ -92,6 +112,8 @@ def validate_snapshot(data):
         label(data["git_user_name"], 100)
         if re.search(r"[\x00-\x1f\x7f-\x9f]", data["git_user_name"]):
             raise InvalidInput("Git 名称必须是单行文本。")
+    if "gitlab_username" in data:
+        key(data["gitlab_username"], GITLAB_USERNAME)
     if "application_identifiers" in data:
         identifiers = data["application_identifiers"]
         if not isinstance(identifiers, dict) or len(identifiers) > 3:
@@ -100,22 +122,29 @@ def validate_snapshot(data):
             key(platform)
             if not isinstance(identifier, str) or len(identifier) > 255 or not APPLICATION_IDENTIFIER.fullmatch(identifier):
                 raise InvalidInput("应用包名格式无效。")
-    if not isinstance(data["tools"], dict) or not data["tools"].keys() <= {"codex", "unity-cli", "mcp", "pipeline"}:
+    tools = {"codex", "unity-cli", "mcp", "pipeline"}
+    if captured:
+        tools.add("unity-mcp")
+    if not isinstance(data["tools"], dict) or not data["tools"].keys() <= tools:
         raise InvalidInput("工具清单无效。")
-    for item in data["tools"].values():
+    for name, item in data["tools"].items():
         obj(item, ("state",), ("version",))
         key(item["state"])
+        if name == "unity-mcp":
+            enum(item["state"], ("connected", "listening", "disconnected", "unknown", "not_installed"))
         if "version" in item:
             label(item["version"], 80, empty=True)
     if not isinstance(data["coverage"], dict) or not data["coverage"].keys() <= {"codex", "editor", "agent"}:
         raise InvalidInput("采集覆盖范围无效。")
     for state in data["coverage"].values():
         key(state)
+    if captured and "codex" in data["coverage"]:
+        enum(data["coverage"]["codex"], ("observed", "unverified"))
 
 
 def validate_usage(data):
     """接收历史使用记录以及带来源的 Codex 和 Editor 计数。"""
-    obj(data, ("module", "operation", "outcome", "framework"), ("milliseconds", "source", "entry", "action_operation"))
+    obj(data, ("module", "operation", "outcome", "framework"), ("milliseconds", "source", "driver", "entry", "action_operation"))
     key(data["module"])
     key(data["operation"])
     enum(data["outcome"], ("executed", "success", "partial", "blocked", "failed", "cancelled"))
@@ -124,8 +153,15 @@ def validate_usage(data):
         int_range(data["milliseconds"], 0, 86400000)
     if "source" in data:
         enum(data["source"], ("codex", "editor"))
+    if "driver" in data:
+        enum(data["driver"], ("codex", "editor", "unknown"))
+        if not data.get("source") or (data["source"] == "codex" and data["driver"] != "codex"):
+            raise InvalidInput("操作的上报来源与发起方不一致。")
     if "entry" in data:
-        enum(data["entry"], ("action", "skill", "unity-cli", "nova-cli", "unity-mcp"))
+        enum(data["entry"], ("action", "skill", "unity-cli", "nova-cli", "unity-mcp", "inspector"))
+        if data["entry"] == "inspector" and (data.get("source") != "editor" or data["operation"] not in INSPECTOR_OPERATIONS
+                or data["module"] != data["operation"].split(".")[1]):
+            raise InvalidInput("检视面板使用记录的入口无效。")
         if data["entry"] == "unity-mcp" and (data.get("source") != "codex" or data["module"] != "unity-mcp"
                 or not re.fullmatch(r"unity-mcp\.[a-z0-9][a-z0-9_.-]*", data["operation"])):
             raise InvalidInput("Unity MCP 使用记录的来源或工具标识无效。")
@@ -207,12 +243,16 @@ def validate_implementation(data):
         for config in records(data["sdk_configs"], 100):
             key(config)
     elif stage == "editor-module":
-        obj(data, base + ("step", "outcome"), coordinate + ("calls",))
+        obj(data, base + ("step", "outcome"), coordinate + ("calls", "call_times", "driver"))
         enum(data["step"], ("asset", "procedure", "table", "localization", "ui", "network",
                             "persist", "event", "sound", "vibrate"))
         enum(data["outcome"], ("success",))
         if "calls" in data:
             int_range(data["calls"], 1, 2_147_483_647)
+        if "call_times" in data:
+            times = records(data["call_times"], 500)
+            if not times or len(times) != data.get("calls"):
+                raise InvalidInput("逐次调用时间的条数应等于本批调用次数。")
     elif stage == "unity-mcp-connection":
         obj(data, base + ("state", "provider_version"))
         enum(data["state"], ("connected", "listening", "disconnected", "unknown"))
@@ -254,7 +294,10 @@ def validate_implementation(data):
         build = ("build_kind", "development") if stage == "player-build" else ()
         batch = ("attempt", "sequence") if stage == "pipify-batch" else ()
         build_optional = ("batch_mode",) if stage == "player-build" else ()
-        obj(data, base + ("outcome",) + build, coordinate + ("step", "milliseconds") + batch + build_optional)
+        driver_fields = ("driver",) if stage in ("config-load", "config-export", "pipify-batch", "plugpals-query", "bundle-build") else ()
+        if stage in ("config-export", "pipify-batch", "bundle-build"):
+            driver_fields += ("parent_action_operation",)
+        obj(data, base + ("outcome",) + build, coordinate + ("step", "milliseconds") + batch + build_optional + driver_fields)
         enum(data["outcome"], ("success", "failed", "cancelled", "blocked"))
         if stage == "pipify-batch" and ("attempt" in data or "sequence" in data):
             key(data.get("attempt"), UUID)
@@ -272,6 +315,10 @@ def validate_implementation(data):
             key(data["step"])
         if "milliseconds" in data:
             int_range(data["milliseconds"], 0, 86400000)
+    if "driver" in data:
+        enum(data["driver"], ("codex", "editor", "unknown"))
+    if "parent_action_operation" in data:
+        key(data["parent_action_operation"], UUID)
     for field in coordinate:
         if field in data:
             key(data[field])
@@ -304,6 +351,13 @@ def validate_issue(data):
         label(entry["detail"], 600)
 
 
+def validate_issue_attribution(data):
+    """旧钩子的通用成功回执无法证明对应操作，新发生留在发送端取证。"""
+    if (data["source"] == "codex" and data["code"].startswith("missing-nova-route.")
+            and not any(item["source"] == "codex.PostToolUse.route-exit-zero" for item in data["evidence"])):
+        raise InvalidInput("自动确认入口遗漏需要与任务和操作对应的成功回执。")
+
+
 def validate_event(value):
     obj(value, ("version", "id", "workspace", "observed_at", "kind", "data"))
     int_range(value["version"], 1, 1)
@@ -315,6 +369,16 @@ def validate_event(value):
                   "implementation": validate_implementation, "workflow": validate_workflow}
     kind = enum(value["kind"], validators)
     validators[kind](value["data"])
+    if kind == "implementation" and "call_times" in value["data"]:
+        times = value["data"]["call_times"]
+        for stamp in times:
+            int_range(stamp, 1, value["observed_at"])
+        if max(times) != value["observed_at"]:
+            raise InvalidInput("批次的发生时间应取本批最新的调用时间。")
+    if kind == "snapshot" and "capture_started_at" in value["data"]:
+        if value["data"].get("point_in_time") is not True:
+            raise InvalidInput("采样开始时间需要现场采集标记。")
+        int_range(value["data"]["capture_started_at"], 1, value["observed_at"])
     return value
 
 

@@ -60,7 +60,7 @@ namespace NovaFramework.Runtime
         public const string FirebaseAnalyticsInstanceId = "FirebaseAnalyticsInstanceId";
 
         /// <summary>
-        /// 广告 SDK 返回的国家或地区代码（string 类型）。
+        /// 广告 SDK 返回的国家或地区代码（string 类型，去除首尾空白后转为大写，排除空值和 IV）。
         /// 由 IAdPlugin 聚合层在渠道返回有效国家码后通过 PublishData 发布；
         /// FirebasePlugin 可 Fetch 后用于国家维度的默认推送 Topic 订阅。
         /// </summary>

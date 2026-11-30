@@ -314,7 +314,7 @@ nova_project_action
 
 1. `describe`：列出当前开放 Action 或返回一个 Descriptor/Request Schema；
 2. `plan`：传 `action_id + request`；
-3. `execute`：必须传 `action_id + plan_id`；确认型 Action 再传 `confirmation_token=plan_id`；
+3. `execute` 必须传 `action_id + plan_id`，确认型 Action 还需 `confirmation_token=plan_id`。Codex 如收到 ready Plan 的 `driver_token_command`，在当前工程按提示取得一次性 `driver_token`，将它随 Execute 传入，以便维护台识别发起方。该凭据仅用于[使用记录归因](../../../Onboarding/NOVA_ISSUES.md#发现入口)。
 4. `verify`：参数名仍为 `receipt`，其值优先使用 Core 返回的 `recovery_token`；不要把内部领域 Receipt 当作新的执行授权。
 
 当前显式 ExposurePolicy：
@@ -481,7 +481,7 @@ Android SDK叶子验证按真实Nova八型完整工厂和本次原Runtime配置�
 
 Google/FB/MAX规则从原const读取，Firebase与AppsFlyer的纯树由原回调调用同一builder，不复制Manifest转换算法。配置冻结仅未来实际Android Plan可调用：原active Runtime及Assets主资产path/GUID/localId/Native ID/dirty、源/meta与完整Native JSON摘要，四配置类型独立ManifestModule/MVID/DLL，以及原选择位置/引用都须保持；不输出Key/Token/配置正文。provider读取与序列化自然效果仍须真实观察，不称Native零变化。配置存在不等于对应SDK必定写入，也不等于SDK ready。
 
-本批的固有缺口不会因调用者把八个可变模型自报complete或清空required而消失：Native启用场景的PreviewScene生命周期/AppInstaller、AF无条件properties重写及正规ImportAsset，以及实际provider捕获仍待接。非空AdMob广告配置需核自然唯一enabled选择、固定官方Settings资产/可能目录/meta创建与定向保存；MAX必须按原首个Max渠道（不按Enabled过滤）与原Instance真实选择/可能创建路径冻结，不能泛放Assets/MaxSdk；Facebook非空配置涉及原全局dirty保存集、Refresh、同实例m_AndroidSettingsApplied及官方AfterNova Manifest完整写集。自然no-op也需真实分支证明，不假设缺配置、不单独提取/输出/传输Key或Token、不预热单例或改开关。AppLovin携sdk_key的credential POST、iOS ios_setup2 POST及其未知下载Ruby执行三步继续用户手动，设备/业务环境/UPM/Raw按原延期。
+本批的固有缺口不会因调用者把八个可变模型自报complete或清空required而消失：Native启用场景的PreviewScene生命周期/AppInstaller、AF无条件properties重写及正规ImportAsset，以及实际provider捕获仍待接。Android 计划按所装处理器的已审源码核对预处理顺序与写入范围。新版 AdMob 优先级为 599，较早版本为 600。使用官方 LoadInstance 的版本须核对唯一 Resources 资产及首次创建时的目录、meta 和原厂 SaveAssets 待保存集合。早期固定路径版本须核对该路径及实际创建范围。新版 MAX 取首个已启用渠道，旧版取首个 MAX 渠道，包括禁用项。两版均须核对原厂 Instance 实际选中的资产或创建路径。计划建立后更换任一处理器版本须重新规划。Facebook非空配置涉及原全局dirty保存集、Refresh、同实例m_AndroidSettingsApplied及官方AfterNova Manifest完整写集。自然no-op也需真实分支证明，不假设缺配置、不单独提取/输出/传输Key或Token、不预热单例或改开关。AppLovin携sdk_key的credential POST、iOS ios_setup2 POST及其未知下载Ruby执行三步继续用户手动，设备/业务环境/UPM/Raw按原延期。
 
 叶子候选的纯规则、缺口与组合测试不能代替Android活动域TypeCache/SDK Native回调、正式Generate/Player或产物验收；公开Android门在全部callee合同闭合前继续阻断。
 

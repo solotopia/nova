@@ -37,7 +37,9 @@ namespace NovaFramework.Editor
             new[] { "Assets/Framework/Prefabs/Nova.prefab", "82aeb4ac23666b4fa949c30315e3cd40fd8c4677a40cc8213f0376dae6764b80" },
             new[] { "Assets/Framework/Prefabs/Nova.prefab.meta", "b92550383edfad3e074e17f1fba78eeb5a198a6e8922d7ec30c074dcb28cbb2c" },
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildPreviewObservers.cs", "4094febb68b8dade04c9158afee5a77ea196ffd9165d0576b775d7aec9c135cd" },
-            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs", "d39e80105ff80fda84e02263524b940d1185204fbb1a674e0831add27611ae01" },
+            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeQueryBuildSettings.cs", "b512de003d34afb1f4e08c5dd18b9b2a95d3f7df266e709e5b30396a42634659" },
+            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeQueryBuildSettings.cs.meta", "97851c2c8b3e3784278d6dda5052b3d6702c51114e555f3b708b841c545a6fd7" },
+            new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs", "e0fc638f00c79df294cae9a3ea4314cdb433845245d5c7b751eaacce86bdaea3" },
             new[] { "Assets/Framework/Scripts/Editor/BuildProcessor/Native/NativeBuildProcessor.cs.meta", "e10983b0c25c8e269ff98215c2eae67f429f0e29fe50f63597b5852543c00bbe" },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.HybridCLR/EditorUtil.HybridCLR.Methods.cs", "a5541fd39e75f14dd9b5239508b16d4615407b8906ed513c233e21dd0b6005c4" },
             new[] { "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.HybridCLR/EditorUtil.HybridCLR.Methods.cs.meta", "7a1a7a5631ec3b90cddafa08f8c7c1277020f5f281e08ee576d17f61fffffa26" },
@@ -87,7 +89,7 @@ namespace NovaFramework.Editor
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Localization/LocalizationComponent.cs.meta", "27b4fff4eab7a0a8a52e2c35983f6d6e9fd49fa79358b26574c092c3f3c72393" },
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Localization/Managers/Definitions/LocalizationSettings.cs", "d511a81f5063418f322c24ed0f8444a0e13b4121a20557c173a7063da9460a73" },
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Localization/Managers/Definitions/LocalizationSettings.cs.meta", "512d83c8ac4689d00d37a360578b29ae5eff20d62110ed00821a6bf9c7abf6b4" },
-            new[] { "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Definitions/NativeManagerConfig.cs", "3503077f2a9b61dac73c7875601000979ad90c936087f430b322f9b6fda85cc0" },
+            new[] { "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Definitions/NativeManagerConfig.cs", "5fd616a4a8986566f12ed7e1bb3cab80ad0f77b48fae3ff4438242a73a576ac5" },
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Native/Managers/Definitions/NativeManagerConfig.cs.meta", "6af045f8c178044b351d9ff8bb177220db634df43fe49f4a8595cb3e86bb44b5" },
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.AppInstall.cs", "5fc27ff36a0dd96d48dd5c00a70f52f872eb02b99ff6ec1c3e2f416301bc9e3f" },
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Native/NativeComponent.AppInstall.cs.meta", "ebdc136ea315990ca7a70923b1f20cd86d84d90a148f372a9da8a279d9dd9b77" },
@@ -189,7 +191,7 @@ namespace NovaFramework.Editor
             new[] { "Assets/Framework/Scripts/Runtime/Modules/Vibrate/VibrateComponent.cs.meta", "30f1f54900162b99959f139994765a2b6b4ee6efc96032ad5acf3057bfe84918" },
             new[] { "Assets/Framework/Scripts/Runtime/NovaFramework.Runtime.asmdef", "498b84a1db23dbddd5b70bc2d869248be85bb9ed925e7d9aca0216fb762803e7" },
             new[] { "Assets/Framework/Scripts/Runtime/NovaFramework.Runtime.asmdef.meta", "f5b070a55ecd4dafede0e8b6845fa1ff69cd1ea1ef66ff8bd8191581285ec5ce" },
-            new[] { "Assets/Samples/MainDemo/MainDemo.unity", "46f25eeb621586066513031448cc45e98b7c37f5f951e88e4b9d349c22f31a4e" },
+            new[] { "Assets/Samples/MainDemo/MainDemo.unity", "c97bc30d13a5b36a549da3508df73a1f332c8b9e1e3fe69801e34cf508e6004b" },
             new[] { "Assets/Samples/MainDemo/MainDemo.unity.meta", "874666e5820bd8bd42f87b22a9b2310a96cd9e67a6ad5e3b0a16d5e7bd78f6e3" },
             new[] { "Library/PackageCache/com.unity.inputsystem@21a28c3a6c83/InputSystem/Actions/InputAction.cs", "ee0d5b348b9abe6287590dc7478480e3888f60457eec6855823b54b95aa86dad" },
             new[] { "Library/PackageCache/com.unity.inputsystem@21a28c3a6c83/InputSystem/Actions/InputAction.cs.meta", "7b80d6ecad037fe0a825c58c0f124f1059acaf1593ef75ceeda6c5bd1fcb2cd1" },
@@ -254,6 +256,8 @@ namespace NovaFramework.Editor
             public string[] sceneOpenedSubscribers;
             public string expectedResultBasis;
             public bool predictedAppInstaller;
+            public bool predictedVpnQuery;
+            public string[] predictedQueryPackages;
         }
 
         /// <summary>只从当前Build Settings、固定源闭包和实际加载类型建立计划；不打开预览或提前读取Native配置。</summary>
@@ -265,7 +269,7 @@ namespace NovaFramework.Editor
             EditorBuildSettingsScene[] entries = EditorBuildSettings.scenes;
             if (entries == null || entries.Any(entry => entry == null) || !entries.Where(entry => entry.enabled).Select(entry => entry.path).SequenceEqual(scenes, StringComparer.Ordinal)) throw new InvalidOperationException("Native原Build Settings场景不符合冻结输入。");
             string[] sources = CaptureSources(token);
-            Type[] types = Components.Select(ResolveType).Concat(new[] { typeof(NativeBuildProcessor), typeof(NativeBuildPreviewObservers) }).ToArray();
+            Type[] types = Components.Select(ResolveType).Concat(new[] { typeof(NativeBuildProcessor), typeof(NativeQueryBuildSettings), typeof(NativeBuildPreviewObservers) }).ToArray();
             foreach (Type type in types.Where(value => typeof(MonoBehaviour).IsAssignableFrom(value)))
             {
                 var execution = new List<string>();
@@ -278,7 +282,8 @@ namespace NovaFramework.Editor
                 .Select(value => value.FullName + "|" + value.ManifestModule.ModuleVersionId.ToString("D") + "|" + GenerateActionCommon.ComputeFileHash(value.Location, token)).ToArray();
             Delegate[] subscribers = SceneOpenedDelegates(null); ValidateSceneOpenedSubscribers(subscribers);
             return new Plan { scenes = SceneRows(entries), sourcePins = sources, modulePins = modules, sceneOpenedSubscribers = subscribers.Select(DelegateIdentity).ToArray(), predictedAppInstaller = false,
-                expectedResultBasis = "reviewed-exact-scene-prefab-source-default;not-observed-native-getter" };
+                predictedVpnQuery = true, predictedQueryPackages = new[] { "com.android.settings", "com.solotopia.demo.missing" },
+                expectedResultBasis = "reviewed-exact-scene-overrides-and-prefab;not-observed-native-getter" };
         }
 
         /// <summary>核原完整source与实际编译身份，不把请求DTO改动或同名文件当源码见证。</summary>

@@ -1,6 +1,6 @@
 ---
 name: nova-project-onboard-sdk-kit
-description: Use when 项目组要接入已发布的 Nova SDK/Kit 或已有 Framework Native 系统能力，完成配置与业务接入、受控提交已导出的 IAP 商品目录，或定向维护项目自有 Tracks 权威表及本地汇总时使用。
+description: Use when 项目组要接入已发布的 Nova SDK/Kit 或已有 Framework Native 系统能力（手机地区、时区、SIM、VPN、指定外部应用）、立即读取广告国家码，完成配置与业务接入、受控提交已导出的 IAP 商品目录，或定向维护项目自有 Tracks 权威表及本地汇总时使用。
 ---
 
 # Nova 接入 SDK、Kit 与已有系统能力
@@ -18,6 +18,7 @@ SDK/Kit 随带 Excel 模板或项目自有配表同样遵守 [Docs/Onboarding/RE
 | 用户目标 | 按需引用 |
 |---|---|
 | 游客/三方登录、账号绑定、云存档 | [身份与存档](references/identity-and-save.md) |
+| 读取手机地区和时区、查 SIM 或 VPN、查指定 Android 应用、问 iOS 能否打开外部 App、立即拿广告国家码 | [按来源选择地区和外部应用查询](references/service-capabilities.md#地区时区和指定外部应用) |
 | 广告、支付、统计归因、推送、客服、ABTest、Native 通知权限/评价/设置 | [服务能力](references/service-capabilities.md) |
 | 提交已正式导出的完整 IAP 商品目录、核对一次提交结果 | [商品目录上传](references/product-catalog-upload.md) |
 | 微信小游戏及其平台长尾能力 | [微信平台](references/wechat-platform.md) |

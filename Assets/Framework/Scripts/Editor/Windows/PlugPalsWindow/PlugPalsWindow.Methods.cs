@@ -207,7 +207,8 @@ namespace NovaFramework.Editor
             }
 
             EditorUtil.NovaIssues.ObserveImplementation("plugpals-query",
-                result.ErrorMessage == null ? "success" : "failed", step: isInternal ? "internal" : "external");
+                result.ErrorMessage == null ? "success" : "failed", step: isInternal ? "internal" : "external",
+                origin: EditorUtil.NovaIssues.UsageOrigin.Editor);
             return result;
         }
 

@@ -22,7 +22,7 @@
 
 ## 关键语义
 
-- `Success=true` 表示结果产生时已有可用广告，可能是新加载或已有缓存。`PlacementId`、`Revenue` 可用于诊断；缓存可能在之后过期或被消费，展示前仍需按实现查询当前 Ready。
+- `Success=true` 表示产生结果时有可用广告。使用 Nova 广告聚合包时，命中缓存会带回该创意加载时的 `PlacementId`、`Network`、`Revenue`、`Currency` 与 `CustomProps`。每次返回独立的结果和属性字典，字典内的对象值按引用传递。缓存稍后可能过期或被消费，展示前仍需查询当前 Ready。
 - `Success=false` 表示本次观察的加载结果失败，调用方直接读取 `ErrorCode` 和 `ErrorMessage`。具体实现可能继续后台重试，不能把一次失败结果当成整个渠道已停止；各 ID 的失败事件与聚合请求结果也不是同一粒度。
 
 ## 关联文档

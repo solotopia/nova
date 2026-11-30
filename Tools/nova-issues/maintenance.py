@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from database import (
     ARCHIVE_REPORT_DAYS, CURRENT_USAGE_SELECT, DEVELOPMENT_ENTRIES, MODULE_DEVELOPMENT_CALL,
-    MODULE_IMPLEMENTATION_SELECT, RECENT_REPORT_DAYS, USAGE_ENTRIES_SELECT, encoded, now,
+    RECENT_REPORT_DAYS, implementation_events_sql,
+    USAGE_ENTRIES_SELECT, action_key_sql, encoded, now,
 )
 
 
@@ -29,7 +30,7 @@ BACKUP_NAME = re.compile(r"nova-issues-\d{4}-\d{2}-\d{2}\.sqlite3\Z")
 TEMP_BACKUP_NAME = re.compile(r"\.backup-[0-9a-f]{32}\.tmp(?:-wal|-shm|-journal)?\Z")
 
 
-ARCHIVE_CANDIDATES = """
+ARCHIVE_CANDIDATES = f"""
 WITH first_reports AS (
     SELECT (SELECT MIN(rowid) FROM current_reports WHERE project_id=a.project_id) AS rowid
     FROM (SELECT DISTINCT project_id FROM automatic_workspaces) a
@@ -51,11 +52,11 @@ AND (
     )
 )
 AND (
-    r.kind!='usage' OR json_extract(r.payload,'$.action_operation') IS NULL
+    r.kind!='usage' OR {action_key_sql('r')} IS NULL
     OR NOT EXISTS (
         SELECT 1 FROM reports peer
         WHERE peer.kind='usage' AND peer.project_id=r.project_id AND peer.workspace=r.workspace
-        AND json_extract(peer.payload,'$.action_operation')=json_extract(r.payload,'$.action_operation')
+        AND {action_key_sql('peer')}={action_key_sql('r')}
         AND (peer.observed_at>=:cutoff OR peer.received_at>=:cutoff OR peer.rowid IN (SELECT rowid FROM first_reports))
     )
 )
@@ -74,11 +75,11 @@ def archive_batch(database, stamp):
             return 0
 
         # 一次 Action 的两侧观察使用同一归档事务，即使落在两批的交界处。
-        db.execute("""
+        db.execute(f"""
             INSERT OR IGNORE INTO archive_candidates
             SELECT peer.rowid FROM archive_candidates c JOIN reports r ON r.rowid=c.rowid
             JOIN reports peer ON peer.project_id=r.project_id AND peer.workspace=r.workspace
-              AND json_extract(peer.payload,'$.action_operation')=json_extract(r.payload,'$.action_operation')
+              AND {action_key_sql('peer')}={action_key_sql('r')}
             WHERE r.kind='usage' AND peer.kind='usage'
             """)
         db.execute(f"""
@@ -87,17 +88,17 @@ def archive_batch(database, stamp):
                 SELECT r.* FROM archive_candidates c JOIN current_reports r ON r.rowid=c.rowid
             ), candidate_usage AS ({CURRENT_USAGE_SELECT.format(report_source="candidate_reports")}),
                entries AS ({USAGE_ENTRIES_SELECT.format(usage_source="candidate_usage")}),
-               implementation AS ({MODULE_IMPLEMENTATION_SELECT.format(report_source="candidate_reports")})
-            SELECT project_id,module,operation,source,entry,observed_at,outcome,NULL AS play_calls FROM entries
+               implementation AS ({implementation_events_sql("candidate_reports")})
+            SELECT project_id,module,operation,source,entry,observed_at,outcome,NULL AS play_calls,workspace,operation_id FROM entries
             UNION ALL
-            SELECT project_id,module,stage,source,'play',observed_at,outcome,play_calls
+            SELECT project_id,module,stage,source,'play',observed_at,outcome,play_calls,workspace,NULL
             FROM implementation WHERE play_session OR play_calls IS NOT NULL
             """)
         db.execute(f"""
             INSERT INTO archived_usage_history
             SELECT project_id,module,operation,source,entry,COUNT(*),
                    SUM(CASE WHEN entry IN {DEVELOPMENT_ENTRIES} THEN {MODULE_DEVELOPMENT_CALL} ELSE 0 END),SUM(play_calls)
-            FROM archive_usage GROUP BY project_id,module,operation,source,entry
+            FROM archive_usage WHERE operation_id IS NULL GROUP BY project_id,module,operation,source,entry
             ON CONFLICT(project_id,module,operation,source,entry) DO UPDATE SET
                 count=archived_usage_history.count+excluded.count,
                 development_calls=archived_usage_history.development_calls+excluded.development_calls,
@@ -106,12 +107,13 @@ def archive_batch(database, stamp):
             """)
         db.execute("""
             INSERT INTO archived_module_history
-            SELECT project_id,detail_module,MAX(observed_at),MAX(CASE WHEN outcome='success' THEN observed_at ELSE 0 END),
+            SELECT project_id,detail_module,MAX(observed_at),
+                   MAX(CASE WHEN outcome='success' AND entry!='skill' THEN observed_at ELSE 0 END),
                    MAX(CASE WHEN entry='play' THEN observed_at ELSE 0 END)
             FROM (
                 SELECT *, CASE WHEN operation IN ('nova.project.bundle.build-asset','nova.project.bundle.build-raw-file')
                                THEN 'asset' ELSE module END AS detail_module
-                FROM archive_usage WHERE entry!='skill'
+                FROM archive_usage
             ) GROUP BY project_id,detail_module
             ON CONFLICT(project_id,module) DO UPDATE SET
                 last_use=MAX(archived_module_history.last_use,excluded.last_use),
@@ -119,10 +121,8 @@ def archive_batch(database, stamp):
                 last_play=MAX(archived_module_history.last_play,excluded.last_play)
             """)
         db.execute("""
-            INSERT OR IGNORE INTO archived_actions
-            SELECT r.project_id,r.workspace,json_extract(r.payload,'$.action_operation')
-            FROM archive_candidates c JOIN reports r ON r.rowid=c.rowid
-            WHERE r.kind='usage' AND json_extract(r.payload,'$.action_operation') IS NOT NULL
+            INSERT INTO archived_action_drivers(project_id,workspace,operation_id,module,operation,source)
+            SELECT project_id,workspace,operation_id,module,operation,source FROM archive_usage WHERE operation_id IS NOT NULL
             """)
         rows = list(map(dict, db.execute("""
             SELECT r.*,a.id AS activity_id FROM archive_candidates c JOIN reports r ON r.rowid=c.rowid

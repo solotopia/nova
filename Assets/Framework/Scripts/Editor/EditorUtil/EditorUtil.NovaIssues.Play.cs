@@ -7,6 +7,7 @@
  ***************************************************************/
 
 using System;
+using System.Collections.Generic;
 using NovaFramework.Runtime;
 using UnityEditor;
 
@@ -20,30 +21,70 @@ namespace NovaFramework.Editor
             private const double c_PlayCallsIntervalSeconds = 15;
             private static readonly EditorPlayModule[] s_PlayModules =
                 (EditorPlayModule[])Enum.GetValues(typeof(EditorPlayModule));
+            private const int c_PlayCallBatchSize = 500;
+            private static readonly LinkedList<List<long>>[] s_PlayCallBatches = new LinkedList<List<long>>[s_PlayModules.Length];
+            // 域重载后的首帧也能记录调用，框架包归属由已有工作区检查更新。
+            private static volatile bool s_CollectPlayCalls = true;
             private static string s_PlayAttempt;
             private static double s_NextPlayCallsReport;
 
-            /// <summary>定时汇总 Play 调用，避免频繁调用的入口逐次写入队列。</summary>
+            /// <summary>只在消费工程的调用点记录秒级时间。高频入口仅写内存。</summary>
+            private static void ObservePlayCall(EditorPlayModule module)
+            {
+                if (!s_CollectPlayCalls)
+                    return;
+                long stamp = Now();
+                lock (s_PlayCallBatches)
+                {
+                    var batches = s_PlayCallBatches[(int)module] ??= new LinkedList<List<long>>();
+                    if (batches.Last == null || batches.Last.Value.Count == c_PlayCallBatchSize)
+                        batches.AddLast(new List<long>());
+                    batches.Last.Value.Add(stamp);
+                }
+            }
+
+            /// <summary>定时提交。积压时逐帧提交每个模块的一批，避免在一帧处理整段高频调用。</summary>
             private static void PollPlayCalls(double editorTime)
             {
                 if (editorTime < s_NextPlayCallsReport)
                     return;
-                s_NextPlayCallsReport = editorTime + c_PlayCallsIntervalSeconds;
-                FlushPlayCalls();
+                bool more = FlushPlayCalls(oneBatchPerModule: true);
+                s_NextPlayCallsReport = more ? editorTime : editorTime + c_PlayCallsIntervalSeconds;
             }
 
-            /// <summary>以本批最后调用时间入队。成功入队后由既有回执保护重试及去重。</summary>
-            private static void FlushPlayCalls()
+            /// <summary>退出和重载前提交全部批次，入队失败的批次保留原时间等待重试。</summary>
+            private static bool FlushPlayCalls(bool oneBatchPerModule = false)
             {
+                bool more = false;
                 foreach (var module in s_PlayModules)
                 {
-                    var (count, observedAt) = EditorPlayEvidence.TakeCalls(module);
-                    if (count == 0)
-                        continue;
-                    string step = module.ToString().ToLowerInvariant();
-                    if (!ObserveImplementation("editor-module", "success", step: step, observedAt: observedAt, calls: count))
-                        EditorPlayEvidence.AddCalls(module, count, observedAt);
+                    while (true)
+                    {
+                        List<long> times;
+                        lock (s_PlayCallBatches)
+                        {
+                            var batches = s_PlayCallBatches[(int)module];
+                            if (batches?.First == null)
+                                break;
+                            times = batches.First.Value;
+                            batches.RemoveFirst();
+                        }
+                        if (!ObserveImplementation("editor-module", "success", step: module.ToString().ToLowerInvariant(),
+                                callTimes: times, origin: UsageOrigin.Editor))
+                        {
+                            lock (s_PlayCallBatches)
+                                s_PlayCallBatches[(int)module].AddFirst(times);
+                            break;
+                        }
+                        if (oneBatchPerModule)
+                        {
+                            lock (s_PlayCallBatches)
+                                more |= s_PlayCallBatches[(int)module].Count != 0;
+                            break;
+                        }
+                    }
                 }
+                return more;
             }
 
             /// <summary>表注册成功属于准备情况，与业务取表使用不同。</summary>

@@ -83,7 +83,11 @@ namespace NovaFramework.Editor
         /// <param name="batch">待执行的 Batch。</param>
         private void OnClickRunBatch(Batch batch)
         {
-            EditorApplication.delayCall += () => EditorUtil.Pipify.RunBatchAsync(batch, this).Forget();
+            EditorApplication.delayCall += () =>
+            {
+                using var origin = EditorUtil.NovaIssues.UsageOrigin.Editor.Enter();
+                EditorUtil.Pipify.RunBatchAsync(batch, this).Forget();
+            };
         }
     }
 }
