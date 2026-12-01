@@ -32,6 +32,48 @@ MODULE_ALIASES = {"persist": "persistence", "vibrate": "vibration"}
 RECENT_REPORT_DAYS = 30
 ARCHIVE_REPORT_DAYS = 365
 
+WORKFLOW_GAPS = ("unmatched", "missing_terminal", "missing_execution_receipt")
+
+# 一轮收尾时已明确缺回执的事实予以保留；同名执行可能是另一调用，不能覆盖该检查。
+WORKFLOW_TRACES = """
+WITH events AS (
+    SELECT workspace, observed_at, received_at, rowid AS seq, json_extract(payload,'$.trace') AS trace,
+           json_extract(payload,'$.stage') AS stage, json_extract(payload,'$.reason') AS reason,
+           json_extract(payload,'$.operation') AS operation, json_extract(payload,'$.outcome') AS outcome
+    FROM reports WHERE project_id=:project AND kind='workflow' AND observed_at BETWEEN :since AND :through
+          AND json_extract(payload,'$.source')='codex'
+), evidence AS (
+    SELECT *, stage='started' AND reason IN ('prompt-matched','prompt-unmatched') AS is_prompt,
+           CASE WHEN stage='finished' THEN COALESCE(reason,'unspecified')
+                WHEN stage='interrupted' AND reason IS NULL THEN 'interrupted' END AS terminal_reason,
+           stage='execute' AND outcome IN ('executed','success','partial','blocked','failed','cancelled') AS execution,
+           stage='check' AND reason IS 'execution-receipt-missing' AS receipt_gap
+    FROM events
+), stages AS (
+    SELECT *, FIRST_VALUE(terminal_reason) OVER (PARTITION BY workspace,trace
+               ORDER BY (terminal_reason IS NOT NULL) DESC,observed_at DESC,(stage='finished') DESC,
+                        received_at DESC,seq DESC) AS terminal
+    FROM evidence
+), traces AS (
+    SELECT workspace,trace,terminal,
+           MAX(CASE WHEN is_prompt THEN 1 ELSE 0 END) AS prompt,
+           MAX(CASE WHEN stage='started' AND reason='prompt-matched' THEN 1 ELSE 0 END) AS matched,
+           MAX(stage='started') AS started, MAX(stage='entry') AS entry, MAX(execution) AS executed,
+           MAX(receipt_gap) AS receipt_missing,
+           MIN(CASE WHEN receipt_gap THEN operation END) AS missing_operation,
+           MAX(CASE WHEN stage='check' AND operation='nova-task' AND reason='prompt-not-observed'
+                    THEN 1 ELSE 0 END) AS missing,
+           MAX(CASE WHEN stage='check' AND operation='nova-task' AND reason='hook-identity-missing'
+                    THEN observed_at END) AS identity_gap
+    FROM stages GROUP BY workspace,trace,terminal
+), flags AS (
+    SELECT *, prompt AND NOT matched AS unmatched, prompt AND terminal IS NULL AS missing_terminal,
+           prompt AND receipt_missing AS missing_execution_receipt
+    FROM traces
+)
+"""
+
+
 def action_key_sql(alias=""):
     """旧本地 Action 补发记录使用执行摘要作为上报编号。仅该入口允许用编号对齐回执。"""
     prefix = f"{alias}." if alias else ""
@@ -270,6 +312,8 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE INDEX IF NOT EXISTS reports_project_kind_time ON reports(project_id, kind, received_at DESC);
 CREATE INDEX IF NOT EXISTS reports_kind_time ON reports(kind, received_at DESC);
 CREATE INDEX IF NOT EXISTS reports_kind_observed ON reports(kind, observed_at DESC);
+CREATE INDEX IF NOT EXISTS reports_project_workspace ON reports(project_id, workspace);
+CREATE INDEX IF NOT EXISTS reports_workflow_window ON reports(project_id, observed_at DESC) WHERE kind='workflow';
 CREATE INDEX IF NOT EXISTS reports_snapshot_workspace ON reports(project_id, workspace, observed_at DESC, received_at DESC)
     WHERE kind='snapshot';
 CREATE INDEX IF NOT EXISTS reports_mcp_workspace ON reports(project_id, workspace, observed_at DESC, received_at DESC)
@@ -517,6 +561,10 @@ def issue_report_details(data):
             if not compact_version and diagnostic["detail"] != f"{location}。{actual}":
                 text += f"\n{diagnostic['detail']}"
             error_log = {"source": diagnostic["source"], "text": text}
+    elif data.get("source") == "local-agent" and any(e["source"] == "package.source" for e in data["evidence"]):
+        package = next((e["detail"] for e in data["evidence"] if e["source"] == "nova.package"
+                        and re.fullmatch(re.escape(FRAMEWORK_PACKAGE) + r"(?:\.[a-z0-9][a-z0-9-]*)+", e["detail"])), None)
+        version = data.get("version")
     elif any(entry["source"] == "framework.source" for entry in data["evidence"]):
         package = FRAMEWORK_PACKAGE
 
@@ -948,7 +996,12 @@ class Database:
         """按稳定的问题归属合并发生记录；旧表的优先级列对新版报告使用默认值。"""
         item = event["data"]
         timestamp = event["observed_at"]
-        fingerprint = digest(encoded([item["area"], item["code"]]))
+        identity = [item["area"], item["code"]]
+        if item["source"] == "local-agent":
+            package, _ = issue_report_details(item)
+            if package and package["id"] != FRAMEWORK_PACKAGE:
+                identity.append(package["id"])
+        fingerprint = digest(encoded(identity))
         row = db.execute("SELECT id, duplicate_of FROM issues WHERE fingerprint=?", (fingerprint,)).fetchone()
         if row is None:
             # 已删除的问题编号不能重新指向不同的问题。旧数据库从当前最大编号继续分配。
@@ -1353,17 +1406,129 @@ class Database:
             return timeline_page_items(rows, partial, offset, size), pagination
 
     def list_workflow(self, project_id, trace, page):
-        """读取一个项目的协作记录，支持按同一次任务或操作检查全部回执。"""
+        """兼容内部调用方只取协作记录和分页的接口。"""
+        result = self.workflow_page(project_id, trace, page, include_coverage=False)
+        return result["workflow"], result["pagination"]
+
+    def workflow_page(self, project_id, trace, page, *, workspace="", gap="", as_of=None, include_coverage=True):
+        """在同一读取事务中返回明细，并为无追踪筛选的首页汇总整窗证据。"""
+        through = now() if as_of is None else as_of
         with self.connect() as db:
             db.execute("BEGIN")
-            scope = "FROM reports WHERE project_id=:project AND kind='workflow' AND observed_at>=:since"
+            bindings = {"project": project_id, "trace": trace, "workspace": workspace,
+                        "since": through - RECENT_REPORT_DAYS * 86400, "through": through}
+            if gap:
+                return self.workflow_gaps(db, bindings, gap, page)
+            scope = "FROM reports WHERE project_id=:project AND kind='workflow' AND observed_at BETWEEN :since AND :through"
             if trace:
                 scope += " AND (json_extract(payload,'$.trace')=:trace OR json_extract(payload,'$.receipt')=:trace)"
-            bindings = {"project": project_id, "trace": trace, "since": now() - RECENT_REPORT_DAYS * 86400}
+            if workspace:
+                scope += " AND workspace=:workspace"
             rows, pagination = select_list_page(db, f"SELECT workspace,observed_at,payload {scope} "
                                                 "ORDER BY observed_at DESC,rowid DESC",
                                                 f"SELECT COUNT(*) {scope}", bindings, page)
-            return list(map(self.decode, rows)), pagination
+            result = {"workflow": list(map(self.decode, rows)), "pagination": pagination}
+            if include_coverage and not trace and not workspace and page[0] == 1:
+                result["coverage"] = self.workflow_coverage(db, bindings)
+            return result
+
+    @staticmethod
+    def workflow_gaps(db, bindings, gap, page):
+        """缺口共用汇总的逐轮判据，只返回当前页的时间、操作和追踪键。"""
+        if gap not in WORKFLOW_GAPS:
+            raise ValueError("未知的协作缺口。")
+        number, size = page
+        # 本页和总数在同一次查询计算；超过末页时与其他列表一样回到最后一页。
+        rows = db.execute(WORKFLOW_TRACES + f"""
+            , starts AS (
+                SELECT workspace,trace,operation, MIN(observed_at) AS observed_at
+                FROM evidence WHERE is_prompt GROUP BY workspace,trace
+            ), ranked AS (
+                SELECT workspace,trace,observed_at,
+                       CASE WHEN :gap='missing_execution_receipt' THEN missing_operation ELSE starts.operation END AS operation,
+                       ROW_NUMBER() OVER (ORDER BY observed_at DESC,workspace,trace) AS position, COUNT(*) OVER () AS total
+                FROM flags JOIN starts USING(workspace,trace)
+                WHERE flags.{gap} AND (:workspace='' OR workspace=:workspace)
+            )
+            SELECT workspace,trace,observed_at,operation,total FROM ranked
+            WHERE position BETWEEN MIN(:page-1,(total-1)/:size)*:size+1 AND (MIN(:page-1,(total-1)/:size)+1)*:size
+            ORDER BY position
+            """, bindings | {"page": number, "size": size, "gap": gap})
+        gaps = []
+        total = 0
+        for row in rows:
+            total = row["total"]
+            gaps.append({name: row[name] for name in ("workspace", "trace", "observed_at", "operation")})
+        return {"gaps": gaps, "pagination": {"page": min(number, max(1, (total + size - 1) // size)),
+                "page_size": size, "total": total}}
+
+    @staticmethod
+    def workflow_coverage(db, bindings):
+        """只计本窗实际观察到的 Codex 请求。旧开始、缺开始和无法归属回调独立保留。"""
+        # 初始事件可能迟到，且新旧钩子可在同一工作区记录同一轮，只按工作区、trace 合并。
+        counts = db.execute(WORKFLOW_TRACES + """
+            SELECT workspace, SUM(prompt) AS prompts, SUM(unmatched) AS unmatched, SUM(missing_terminal) AS missing_terminal,
+                   SUM(CASE WHEN prompt AND terminal='pending-evidence' THEN 1 ELSE 0 END) AS pending_evidence,
+                   SUM(missing_execution_receipt) AS missing_execution_receipt,
+                   SUM(prompt AND entry AND NOT executed) AS entry_only, SUM(prompt AND executed) AS with_execution,
+                   SUM(CASE WHEN prompt AND terminal='interrupted' THEN 1 ELSE 0 END) AS interrupted,
+                   SUM(CASE WHEN prompt AND terminal='not-assessed' THEN 1 ELSE 0 END) AS not_assessed,
+                   SUM(NOT prompt AND missing) AS missing_prompt,
+                   SUM(started AND NOT prompt AND NOT missing) AS legacy_starts,
+                   SUM(terminal IS NOT NULL AND NOT started) AS terminal_without_start,
+                   MAX(identity_gap) AS last_identity_gap_at
+            FROM flags GROUP BY workspace
+            """, bindings)
+        names = [column[0] for column in counts.description if column[0] not in ("workspace", "last_identity_gap_at")]
+        observed = {row["workspace"]: row for row in counts}
+        # 工作区清单只读登记和索引。旧快照只取最新一份，另在窗口内查最近一次明确受限的现场取样。
+        environments = db.execute("""
+            WITH known AS (
+                SELECT workspace FROM automatic_workspaces WHERE project_id=:project
+                UNION SELECT workspace FROM reports WHERE project_id=:project
+                UNION SELECT workspace FROM archived_actions WHERE project_id=:project
+                UNION SELECT workspace FROM archived_action_drivers WHERE project_id=:project
+            )
+            SELECT known.workspace, snap.observed_at, json_extract(snap.payload,'$.point_in_time') AS captured,
+                   json_extract(snap.payload,'$.codex_hook_review') AS review,
+                   json_extract(snap.payload,'$.codex_hook_script') AS script,
+                   limited.observed_at AS limited_at,json_extract(limited.payload,'$.codex_hook_review') AS limited_review,
+                   json_extract(limited.payload,'$.codex_hook_script') AS limited_script
+            FROM known LEFT JOIN reports snap ON snap.rowid=(
+                SELECT rowid FROM reports WHERE project_id=:project AND workspace=known.workspace AND kind='snapshot'
+                AND observed_at<=:through ORDER BY observed_at DESC,received_at DESC,rowid DESC LIMIT 1)
+            LEFT JOIN reports limited ON limited.rowid=(
+                SELECT rowid FROM reports WHERE project_id=:project AND workspace=known.workspace AND kind='snapshot'
+                AND observed_at BETWEEN :since AND :through AND json_extract(payload,'$.point_in_time')=1
+                AND (json_extract(payload,'$.codex_hook_review') IN ('disabled','unapproved','mixed')
+                     OR json_extract(payload,'$.codex_hook_script') IN ('missing','outdated'))
+                ORDER BY observed_at DESC,received_at DESC,rowid DESC LIMIT 1)
+            ORDER BY known.workspace
+            """, bindings)
+        total = dict.fromkeys(names, 0)
+        workspaces = []
+        last_gap = None
+        for environment in environments:
+            row = observed.get(environment["workspace"])
+            values = {name: row[name] if row else 0 for name in names}
+            for name, value in values.items():
+                total[name] += value
+            snapshot = None
+            if environment["observed_at"] is not None:
+                snapshot = {"observed_at": environment["observed_at"],
+                            "review": environment["review"] if environment["captured"] else None,
+                            "script": environment["script"] if environment["captured"] else None}
+            gap = row["last_identity_gap_at"] if row else None
+            if gap is not None:
+                last_gap = max(last_gap or 0, gap)
+            limited = None
+            if environment["limited_at"] is not None:
+                limited = {"observed_at": environment["limited_at"], "review": environment["limited_review"],
+                           "script": environment["limited_script"]}
+            workspaces.append({"workspace": environment["workspace"], "counts": values, "snapshot": snapshot,
+                               "last_limited_snapshot": limited, "last_identity_gap_at": gap})
+        return {"days": RECENT_REPORT_DAYS, "since": bindings["since"], "through": bindings["through"],
+                "counts": total, "workspaces": workspaces, "last_identity_gap_at": last_gap}
 
     def usage_analysis(self, days, *, project_id="", module="", source="", entry=None, unread=None, through=None,
                        exact_filters=None, excluded_filters=None):
@@ -1509,8 +1674,9 @@ class Database:
                 "reporter": (snapshot.get("gitlab_username"), snapshot.get("git_user_name")),
                 "system": snapshot.get("operating_system"),
                 "application-identifiers": snapshot.get("application_identifiers"),
-                "hooks": (snapshot.get("codex_hooks"), snapshot.get("codex_hook_counts")),
+                "hooks": (snapshot.get("codex_hooks"), snapshot.get("codex_hook_counts"), snapshot.get("codex_hook_evidence")),
                 "hook-review": snapshot.get("codex_hook_review"),
+                "hook-script": snapshot.get("codex_hook_script"),
                 "enabled": set(snapshot["enabled"]) if "enabled" in snapshot else None,
                 "packages": {(p["id"], p["version"], p["source"], p.get("latest_compatible")) for p in snapshot["packages"]},
                 **{f"coverage:{name}": state for name, state in snapshot["coverage"].items() if captured},

@@ -69,12 +69,62 @@ def records(value, limit):
     return value
 
 
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt", "UnityMcp")
+HOOK_CONFIG_ABSENT = ("missing_file", "missing_hooks", "no_nova")
+HOOK_CONFIG_UNREADABLE = ("invalid_json", "invalid_shape", "too_large", "unsafe_path", "access_denied", "io_error")
+HOOK_PREPARATION = (
+    "not_observed", "current", "updated", "no_repository", "git_unavailable", "git_timeout", "git_process_error",
+    "config_path_conflict",
+    "config_tracked", "custom_config", "invalid_config", "access_denied", "io_error", "script_path_conflict",
+    "script_modified", "package_script_missing", "config_changed", "explicit_include", "exclude_unverified",
+    "exclude_link", "not_ignored", "ledger_unavailable",
+)
+HOOK_REVIEW_REASONS = (
+    "definitions_incomplete", "definitions_ambiguous", "ambiguous_native_entry", "not_discovered", "codex_unavailable",
+    "definitions_changed", "probe_timeout", "probe_failed", "python_unavailable", "invalid_response", "project_unavailable",
+)
+HOOK_EVENT_RESULTS = (
+    "verified", "missing_entry", "definition_mismatch", "script_missing", "script_path_conflict",
+    "script_digest_mismatch", "access_denied", "io_error",
+)
+
+
+def validate_hook_evidence(data):
+    """只接收本次采样的固定原因码，校验原始配置观察、逐项结果和展示数量一致。"""
+    if data.get("point_in_time") is not True:
+        raise InvalidInput("钩子核对依据需要现场采集标记。")
+    evidence = data["codex_hook_evidence"]
+    obj(evidence, ("config", "prepare"), ("review", *HOOK_EVENTS))
+    config = enum(evidence["config"], ("ready", *HOOK_CONFIG_ABSENT, *HOOK_CONFIG_UNREADABLE))
+    enum(evidence["prepare"], HOOK_PREPARATION)
+    if "review" in evidence:
+        enum(evidence["review"], HOOK_REVIEW_REASONS)
+        if data.get("codex_hook_review") != "unknown":
+            raise InvalidInput("授权查询失败时应上报未能核实。")
+    status, counts = data.get("codex_hooks"), data.get("codex_hook_counts")
+    if config == "ready":
+        if not all(event in evidence for event in HOOK_EVENTS):
+            raise InvalidInput("钩子逐项核对记录不完整。")
+        added = sum(enum(evidence[event], HOOK_EVENT_RESULTS) == "verified" for event in HOOK_EVENTS)
+        expected_status = "complete" if added == len(HOOK_EVENTS) else "incomplete"
+    else:
+        if any(event in evidence for event in HOOK_EVENTS):
+            raise InvalidInput("该配置观察结果没有逐项核对依据。")
+        if config in HOOK_CONFIG_UNREADABLE:
+            if status is not None or counts is not None:
+                raise InvalidInput("无法读取钩子配置时应省略追加状态和数量。")
+            return
+        added, expected_status = 0, "pending"
+    if status != expected_status or counts != {"added": added, "expected": len(HOOK_EVENTS)}:
+        raise InvalidInput("钩子状态或数量与本次核对依据不符。")
+
+
 def validate_snapshot(data):
     """接收环境快照，历史包来源证据标签仍可随旧客户端提交。"""
     obj(data, ("framework", "unity", "packages", "tools", "coverage"),
         ("platform", "channel", "mode", "enabled", "coordinate_source", "application_identifiers", "codex_hooks",
          "git_user_name", "gitlab_username", "operating_system", "editor_framework", "codex_hook_counts",
-         "point_in_time", "codex_hook_review", "capture_started_at"))
+         "point_in_time", "codex_hook_review", "codex_hook_script", "capture_started_at", "codex_hook_evidence"))
     captured = data.get("point_in_time") is True
     if "point_in_time" in data and not captured:
         raise InvalidInput("现场采集标记无效。")
@@ -82,6 +132,10 @@ def validate_snapshot(data):
         if not captured:
             raise InvalidInput("钩子授权状态需要现场采集标记。")
         enum(data["codex_hook_review"], ("ready", "disabled", "unapproved", "mixed", "unknown"))
+    if "codex_hook_script" in data:
+        if not captured:
+            raise InvalidInput("反馈脚本状态需要现场采集标记。")
+        enum(data["codex_hook_script"], ("current", "outdated", "missing", "unknown"))
     for name in ("framework", "unity", "editor_framework", "platform", "channel", "mode", "coordinate_source"):
         if name in data:
             label(data[name], 80, empty=name not in ("framework", "unity", "editor_framework"))
@@ -106,6 +160,8 @@ def validate_snapshot(data):
         status = data.get("codex_hooks")
         if status is None or (status == "complete") != (added == expected) or (status == "pending" and added != 0):
             raise InvalidInput("钩子数量与上报状态不一致。")
+    if "codex_hook_evidence" in data:
+        validate_hook_evidence(data)
     if "operating_system" in data:
         enum(data["operating_system"], ("macos", "windows", "linux"))
     if "git_user_name" in data:

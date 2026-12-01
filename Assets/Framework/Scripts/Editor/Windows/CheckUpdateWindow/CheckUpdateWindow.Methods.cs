@@ -59,7 +59,7 @@ namespace NovaFramework.Editor
             s_Instance.Repaint();
         }
 
-        /// <summary>自动结果只创建普通非模态窗口；不进入手动 utility 入口，也不覆盖用户已有窗口的选择。</summary>
+        /// <summary>在 Unity 主窗口上方展示非模态更新提示，已有窗口保留当前选择。</summary>
         /// <param name="externalItems">已完成查询并按当前状态筛选的公网结果。</param>
         /// <param name="internalItems">已完成查询并按当前状态筛选的内部结果。</param>
         /// <returns>本轮实际显示时为 true；已有窗口仍在使用时为 false，调用方保留队列等待。</returns>
@@ -75,7 +75,13 @@ namespace NovaFramework.Editor
             window.m_IsChecking = false;
             window.m_SkipDay = default;
             s_Instance = window;
-            try { window.Show(); }
+            try
+            {
+                window.ShowUtility();
+                Rect bounds = window.position;
+                bounds.center = EditorGUIUtility.GetMainWindowPosition().center;
+                window.position = bounds;
+            }
             catch
             {
                 s_Instance = null;

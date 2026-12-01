@@ -1,6 +1,6 @@
 {
   "name": "com.solotopia.nova.framework.memory.protection",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "coreVersion": "0.1.0",
   "displayName": "Nova Framework - MemoryProtection",
   "description": "Nova Framework 核心内存数值防护：可选 Anti-Cheat Toolkit 适配、异常隔离与密钥轮换。",
@@ -30,6 +30,6 @@
         "purchaseUrl": "https://marketplace.unity.com/packages/tools/utilities/anti-cheat-toolkit-202695"
       }
     },
-    "releaseTime": "2026-11-13T07:08:51Z"
+    "releaseTime": "2026-12-01T06:31:05Z"
   }
 }

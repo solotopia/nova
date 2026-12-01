@@ -23,13 +23,13 @@
 
 ## Sample 演示
 
-`GameLoginDemo` 是本包附带的 Sample；通过 Package Manager 导入后，按实际导入清单定位目录，由 `ProcedurePlaying.OnEnter` 直接打开 `DemoLoginView`。源码开发态来源见 [示例清单](../../nova-samples.json)，不将其 `sourceDir` 当作消费项目导入目录。
+在 Package Manager 中选择本包，从 Samples 页签导入 `GameLoginDemo`，再打开导入目录下的同名场景。`ProcedurePlaying.OnEnter` 会打开 `DemoGameLoginView`。示例名称和包内路径见已安装包 [package.json](../../package.json) 的 `samples`。
 
 | 类 | 演示 API | 交互元素 |
 |---|---|---|
-| `DemoLoginView` | `Nova.Network.Kit<Login>().Async(uid, openid, forceNewAccount)` / `Nova.Network.Kit<Login>().Clear()` | OpenID 输入框（`TMP_InputField`）、forceNewAccount 开关（`Toggle`）、登录按钮、登出按钮 |
+| `DemoGameLoginView` | `Nova.Network.Kit<Login>().Async(uid, openId, forceNewAccount)` / `Clear()` / `DeleteAsync()` | UID、OpenID 输入框，强制新账号开关，登录、清除本地登录态、删除账号按钮 |
 
-**打开方式：** 启动 GameLoginDemo 场景，流程进入 `ProcedurePlaying` 后自动打开；UI 在 `UIs.xlsx` UI1 表注册，UIGroupName=Demo，Asset 地址=DemoLoginView。
+示例在 `UIs.xlsx` 的 UI1 表注册页面。导出后的 `UIs.json` 中，`UIGroupName` 为 `Demo`，`AssetLocation` 为 `DemoGameLoginView`。
 
 **范式说明：** `ProcedurePlaying` 作为收口，所有子 Demo 的演示 View 均在此直接通过 `Nova.UI.OpenUIViewAsync<DemoXXXView>()` 打开，无需在 Procedure 外额外触发。
 

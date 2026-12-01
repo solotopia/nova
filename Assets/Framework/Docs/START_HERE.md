@@ -37,6 +37,8 @@
 
 Nova 项目先执行 [NA-002：先核对当前能力，再选择接口或提出补充](Onboarding/DEVELOPMENT_CONSTRAINTS.md#na-002先核对当前能力再选择接口或提出补充) 的识别与入口优先要求；无需用户在每条需求中重复说 Nova。宿主发现阶段由 [项目任务路由](../Agents/Skills/nova-project-router/SKILL.md) 的描述覆盖一般 Unity 请求，进入后按当前包事实选择最窄路径。通用 Unity Skill 在选定路径中提供引擎操作指导，不单独替换框架方案；包未解析或工具未连接按具体缺项处理。
 
+成员已启用当前版本的 Nova 自动反馈钩子时，Codex 开始任务会收到本页入口，能识别的目标还会附上对应 Skill。使用其他宿主或暂缓反馈的项目，也可在项目自有 Agent 规则中写明“处理 Unity 任务时，先定位当前解析的 Nova Framework 并读取其 `Docs/START_HERE.md`”。若宿主查不到已安装能力，直接从本页或[已安装 SDK / Kit 的包内文档](Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)继续定位。
+
 所有 `nova-project-*` Skill 触发后都先读取本页。本页定义项目组消费态日常任务的共同底线；它不是需要用户手工选择或按顺序执行的 Skill。
 
 查场景层级、跑 Unity 测试或截图时，按 [NA-002：先核对当前能力，再选择接口或提出补充](Onboarding/DEVELOPMENT_CONSTRAINTS.md#na-002先核对当前能力再选择接口或提出补充) 的「通用编辑器操作优先用官方 CLI」选择工具。

@@ -1,6 +1,6 @@
 {
   "name": "com.solotopia.nova.framework.sdk.googlesignin",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "SEE LICENSE IN LICENSE.md",
   "coreVersion": "1.0.0",
   "displayName": "Nova Framework - SDK - Google Sign-In",
@@ -29,6 +29,6 @@
     "com.solotopia.nova.framework.kit.network.gamebind": "0.1.9"
   },
   "nova": {
-    "releaseTime": "2026-11-18T11:34:31Z"
+    "releaseTime": "2026-12-01T06:31:47Z"
   }
 }

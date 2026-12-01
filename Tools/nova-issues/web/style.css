@@ -159,8 +159,47 @@ input, select, textarea { font-weight: 400; }
 .toolbar { margin-bottom: 1rem; }
 .toolbar label { width: min(100%, 210px); }
 .toolbar .search { width: min(100%, 330px); }
-.issues-toolbar label { flex: 1 1 145px; min-width: 0; }
-.issues-toolbar .search { flex: 1.5 1 205px; }
+.issues-panel { container-type: inline-size; }
+.issue-filter-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
+  gap: .75rem 1rem;
+  --control-height: 2.6rem;
+}
+.issue-filter-fields label { min-width: 0; }
+.issue-filter-fields :is(input, select) { width: 100%; height: var(--control-height); }
+.issues-panel label:has(> select) { position: relative; }
+.issues-panel select { appearance: none; padding-inline-end: 2rem; }
+.issues-panel label:has(> select)::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: .85rem;
+  bottom: calc(var(--control-height) / 2 - .1rem);
+  width: .42rem;
+  height: .42rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.issue-filter-options {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.25rem;
+  margin-block: .65rem 1rem; padding-bottom: .65rem; border-bottom: 1px solid var(--line);
+}
+.issue-filter-options label { display: inline-flex; align-items: center; gap: .45rem; min-height: 2rem; cursor: pointer; }
+.issue-filter-options input { width: 1rem; height: 1rem; margin: 0; }
+.issues-panel .empty { padding: 1.25rem .5rem; text-align: center; }
+.issues-panel .pagination { --control-height: 2.25rem; }
+.issues-panel .pagination :is(select, button) { height: var(--control-height); }
+.issues-panel .pagination select { padding-inline-end: 2rem; }
+@container (max-width: 46rem) {
+  .issue-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 24rem) {
+  .issue-filter-fields { grid-template-columns: minmax(0, 1fr); }
+  .issues-panel .pagination { justify-content: space-between; }
+  .issues-panel .pagination-summary { flex-basis: 100%; }
+}
 .issue-batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem 1rem; margin-bottom: .8rem; }
 .issue-batch-bar label { display: inline-flex; align-items: center; gap: .4rem; }
 .issue-selection input[type="checkbox"] { width: 1rem; height: 1rem; accent-color: var(--accent); }
@@ -188,6 +227,7 @@ input, select, textarea { font-weight: 400; }
   gap: .65rem .85rem;
 }
 .usage-extra-filters { margin-top: .75rem; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.project-report-filters { margin-bottom: .85rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .more-filters { margin-top: .75rem; font-size: .87rem; }
 .more-filters::after { content: "⌄"; display: inline-block; margin-inline-start: .32rem; }
 .more-filters[aria-expanded="true"]::after { transform: rotate(180deg); }
@@ -415,6 +455,7 @@ td.mono { font-size: .84rem; }
 .project-team button { font-size: .86rem; white-space: nowrap; }
 .snapshot-packages { margin-top: .85rem; padding-top: .7rem; border-top: 1px solid var(--line); }
 .snapshot-packages > h3 { margin-bottom: .25rem; }
+.hook-evidence { display: grid; gap: .25rem; }
 .snapshot-package-groups { padding-inline-start: .65rem; }
 .snapshot-package-groups > details { margin-bottom: .25rem; }
 .snapshot-package-groups > details > summary { padding-block: .3rem; font-size: .9rem; font-weight: 600; }
@@ -459,6 +500,13 @@ summary { cursor: pointer; color: #245951; font-weight: 650; padding: .5rem .15r
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .85rem; margin: .45rem 0 .8rem; }
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
+.workflow-counts {
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
+  gap: .65rem;
+}
+.workflow-counts > div { padding: .55rem .7rem; border-left: 3px solid var(--line); }
+.workflow-counts dd { font-size: 1.45rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.workflow-counts button.link { font: inherit; text-decoration: underline; }
 @media (max-width: 1080px) {
   .timeline-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -479,7 +527,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .metric { padding: .72rem; }
   .fields { grid-template-columns: 1fr; }
   .toolbar label, .toolbar .search { width: 100%; }
-  .issues-toolbar label, .issues-toolbar .search { flex-basis: 100%; }
   .usage-chart-row { grid-template-columns: minmax(0, 1fr) 3.3rem 3.4rem; gap: .4rem; }
   .usage-module-rankings .usage-chart-row {
     grid-template-columns: minmax(0, 1fr) minmax(3.3rem, max-content) 3.4rem;

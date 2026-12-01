@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-01
+
+### Fixed
+
+- 修复 MemoryProtectionDemo 导入说明中的失效链接。现在可从 Package Manager 的 Samples 页签导入示例，并在已安装包的 package.json 中核对示例路径。
+
 ## [0.1.4] - 2026-11-13
 
 ### Changed

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-01
+
+### Fixed
+
+- 修复 GameLoginDemo 导入说明中的失效链接。现在可从 Package Manager 的 Samples 页签导入示例，并在已安装包的 package.json 中核对示例路径。
+
+- 示例说明已与实际打开的 DemoGameLoginView 对齐，列出登录、清除本地登录态和删除账号的入口。
+
 ## [0.2.0] - 2026-11-13
 
 ### Fixed

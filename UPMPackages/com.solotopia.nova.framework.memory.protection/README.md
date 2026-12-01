@@ -1,7 +1,7 @@
 # Nova Framework - MemoryProtection
 
 > 包名：`com.solotopia.nova.framework.memory.protection`
-> 当前版本：`0.1.4`
+> 当前版本：`0.1.5`
 > Unity：`6000.4.x`（最低 `6000.4.2f1`）
 
 Nova 独立核心扩展包，提供 `ProtectedInt` / `ProtectedLong`、异常隔离、密钥轮换和脱敏埋点。主 Framework 不强制依赖本包；安装本包后无需增加 SDK、Component 或场景节点。
@@ -16,7 +16,7 @@ Nova 独立核心扩展包，提供 `ProtectedInt` / `ProtectedLong`、异常隔
 
 ```json
 "dependencies": {
-  "com.solotopia.nova.framework.memory.protection": "0.1.4"
+  "com.solotopia.nova.framework.memory.protection": "0.1.5"
 }
 ```
 
@@ -34,7 +34,7 @@ Nova 独立核心扩展包，提供 `ProtectedInt` / `ProtectedLong`、异常隔
 
 包内 Editor 通过主框架通用隐私面板扩展提供检测、换钥开关，默认均开启。设置保存在 `PrivacyConfigs.ExtensionConfigsJson` 的本包键内，沿用原三维配置导出链；旧配置已有的 `false` 自动迁移并保持关闭。
 
-Package Manager 可导入本包 `MemoryProtectionDemo` Sample，入口为实际导入目录内的同名场景；源码开发态来源见本包 [示例清单](nova-samples.json)。MainDemo 已移除原 Core 1.10 演示。埋点表位于 [Nova/Tracks/Tracks.xlsx](Nova/Tracks/Tracks.xlsx)，由主框架 TrackRegistry 自动汇总。
+在 Package Manager 中选择本包，从 Samples 页签导入 `MemoryProtectionDemo`，再打开导入目录下的同名场景。示例的包内路径见已安装包 [package.json](package.json) 的 `samples`。MainDemo 已移除原 Core 1.10 演示。埋点表位于 [Nova/Tracks/Tracks.xlsx](Nova/Tracks/Tracks.xlsx)，由主框架 TrackRegistry 自动汇总。
 
 ## 维护与协议
 

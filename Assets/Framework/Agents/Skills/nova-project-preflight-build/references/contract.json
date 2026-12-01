@@ -69,7 +69,7 @@
     "运行中的 nova.project.build.inspect-readiness Descriptor 与本次冻结请求",
     "目标 BuildTarget、activeBuildTarget 与 Build Support 规则",
     "启用场景、Globals ConfigMaster 绑定、三维坐标与 ConfigRuntimeSO 一致性规则",
-    "YooAsset Settings、Collector、目标 Package 与 HybridCLR 前置规则",
+    "YooAsset Settings、Collector、目标 Package 与 HybridCLR 前置规则。启用时核对安装目录以及当前包版本与本地工具链版本，版本缺失或不匹配返回 blocked",
     "data.ready、错误/警告计数、逐条规则及未执行任何修复或构建的边界",
     "HybridCLR包、本地安装、启用策略与所需产物分别说明；禁用分支预检未阻断不表示已安装或热更可用，不改开关绕过。data.ready仅覆盖当前探针范围，不替代全部新项目开工与运行验收。",
     "完整Nova项目交付按NA-004与PROJECT_STRUCTURE三平台构建及HybridCLR基线另核安装、启用、程序集/Config DLL/link及正式生成；旧探针禁用分支的ready不能豁免必备基线。缺项如实转准备Operation，本Skill保持只读，不因小体量/单机/离线默认省略。"

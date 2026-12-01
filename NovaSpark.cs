@@ -95,13 +95,13 @@ namespace NovaBootstrap
         private const string c_FrameworkKey = "com.solotopia.nova.framework";
 
         /// <summary>Nova 框架主包最低正式版本（经 Solotopia registry 解析，会传递安装一众 com.solotopia.* 核心子包）。</summary>
-        private const string c_FrameworkValue = "0.7.21";
+        private const string c_FrameworkValue = "0.7.22";
 
         /// <summary>默认显式安装的 Nova 内存防护扩展包键；不随之安装付费 Anti-Cheat Toolkit。</summary>
         private const string c_MemoryProtectionKey = "com.solotopia.nova.framework.memory.protection";
 
         /// <summary>Nova 内存防护扩展包的最低正式版本，经 Solotopia registry 解析。</summary>
-        private const string c_MemoryProtectionValue = "0.1.4";
+        private const string c_MemoryProtectionValue = "0.1.5";
 
         /// <summary>默认显式安装的 Nova MCP 中立契约包键，与 Unity MCP Provider 包分开管理。</summary>
         private const string c_NovaMcpKey = "com.solotopia.nova.framework.mcp";

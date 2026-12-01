@@ -209,6 +209,65 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(1, states.call_count)
         self.assertEqual(1, result['nextOffset'])
 
+    def test_natural_query_distinguishes_related_no_match_and_empty_page(self):
+        """一个口语助词仍可找到相关任务，未知词与翻过末页的查询分别返回。"""
+        task = self.add_task()
+        task['goal'] = '给按钮加点击音效'
+        self.persist()
+        for phrase, offset, status, ids in [('给按钮加个点击音效', 0, 'related', [task['id']]),
+                                          ('火星天气', 0, 'no_match', []),
+                                          ('点击音效', 1, 'matched', [])]:
+            result = cap.inventory(self.root, self.agents, 'tasks', None, phrase, 1, offset)
+            self.assertEqual(status, result['queryStatus'])
+            self.assertEqual(ids, [row['id'] for row in result['items']])
+
+    def test_external_task_uses_consumer_package_identity_and_existing_index(self):
+        """独立任务可从随包导航查询，缺锁、错误包、丢失文档和实际可读逐层区分。"""
+        root = self.consumer()
+        package = 'com.solotopia.nova.framework.sdk.aihelp'
+        task = self.add_task()
+        task.update(functions=[], packageCandidates=[package])
+        self.persist()
+        def query():
+            """从公开查询入口读取主体合同、可用性和独立包入口。"""
+            result = cap.describe(root, self.agents, task['id'])
+            self.assertEqual('success', result['status'], result)
+            return result['task']
+
+        self.assertEqual('not_applicable', query()['applicability'])
+        packages = root / 'Packages'
+        packages.mkdir()
+        (packages / 'manifest.json').write_text(json.dumps({'dependencies': {package: '1.0.0'}}))
+        source = 'UPMPackages/' + package + '/Nova/Runtime.cs'
+        self.assertEqual('unresolved', cap._source_applicability(root, self.agents, source)['status'])
+        self.assertEqual('unresolved', query()['applicability'])
+        self.write_lock(root, package, {'source': 'registry', 'version': '1.0.0'})
+        installed = root / ('Library/PackageCache/' + package + '@fixture')
+        installed.mkdir(parents=True)
+        metadata = installed / 'package.json'
+        metadata.write_text(json.dumps({'name': 'wrong', 'version': '1.0.0'}))
+        self.assertEqual('unresolved', query()['packages'][0]['status'])
+        metadata.write_text(json.dumps({'name': package, 'version': '1.0.0'}))
+        self.assertEqual('missing_index', query()['packages'][0]['status'])
+        index = installed / 'Nova/Docs/INDEX.md'
+        index.parent.mkdir(parents=True)
+        index.write_text('# 客服接入')
+        row = query()
+        self.assertEqual('applicable', row['applicability'])
+        self.assertEqual('unknown', row['sourceStatus'])
+        self.assertEqual([{'package': package, 'status': 'resolved', 'index': str(index)}], row['packages'])
+        result = cap.inventory(root, self.agents, 'tasks', 'package.sdk.aihelp', None, 1, 0)
+        self.assertEqual(task['id'], result['items'][0]['id'])
+        family = cap.describe(root, self.agents, 'package.sdk.aihelp')['feature']
+        self.assertEqual([str(index)], family['docs'])
+        self.assertEqual([task['id']], family['taskRefs'])
+        found = cap.inventory(root, self.agents, 'features', None, 'aihelp', 1, 0)['items']
+        self.assertEqual('package.sdk.aihelp', found[0]['id'])
+        # 某些发行包保留 Sample 的定位。消费工程未导入 Demo 时，已安装的 SDK 仍然适用。
+        task['functions'] = ['Assets/Samples/HelpDemo/Example.cs#HelpDemo.Open()']
+        self.persist()
+        self.assertEqual('applicable', query()['applicability'])
+
     def test_fields_never_expose_initializer_or_effective_asset_value(self):
         """字段导航保留声明，初始化表达式与当前资产值均不进入快照或响应。"""
         self.sources['fields'] = [{'source': self.rel, 'sourceFileHash': self.node['sourceFileHash'],
@@ -407,6 +466,9 @@ class CapabilityTests(unittest.TestCase):
         result = cap.describe(self.root, self.agents, task['id'])
         self.assertEqual('blocked', result['status'])
         self.assertTrue(any('confirmation' in error for error in result['errors']))
+        listing = cap.inventory(self.root, self.agents, 'tasks', None, task['id'], 1, 0)
+        self.assertEqual(('blocked', 'matched'), (listing['status'], listing['queryStatus']))
+        self.assertTrue(any('confirmation' in error for error in listing['errors']))
 
     def test_missing_task_function_is_invalid_not_not_applicable(self):
         """Framework 中不存在的任务函数不能通过未安装范围豁免。"""

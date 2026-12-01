@@ -5,9 +5,9 @@ description: Use when 处理 Nova 消费项目的日常任务，包括普通代�
 
 # Nova 项目任务路由
 
-触发后先读取当前 Framework 的 [Docs/START_HERE.md](../../../Docs/START_HERE.md)，作为所有 `nova-project-*` Skill 的共同底线。用户只要求继续上次 Framework 升级验收时，直接进入该任务的只读分支，核对已有反馈审查证据。其他任务定位到已接入的工程后检查 Nova 自动反馈，返回 `blocked` 时暂停当前任务，按反馈说明等成员完成授权和开启，或明确选择当天暂缓，再继续路由。
+触发后先读取当前 Framework 的 [Docs/START_HERE.md](../../../Docs/START_HERE.md)，作为所有 `nova-project-*` Skill 的共同底线。用户只要求继续上次 Framework 升级验收时，直接进入该任务的只读分支，核对已有反馈审查证据。其他任务定位到已接入的工程后，按[反馈审查说明](../../../Docs/Onboarding/NOVA_ISSUES.md#在-codex-任务开始时检查审查状态)分别核对五项钩子定义、实际配置的脚本与当前包是否一致，以及宿主中的授权和启用状态。返回 `blocked` 时暂停，按结果等成员完成授权和开启，或明确选择当天暂缓。成员决定前应知道，启用后普通业务请求也会登记开始和收尾，正文留在本机。[可查看的记录](../../../Docs/Onboarding/NOVA_ISSUES.md#在维护台查看协作记录)
 
-再读取 [references/contract.json](references/contract.json)，然后只读当前消费项目和 Framework 包内 [Docs/INDEX.md](../../../Docs/INDEX.md)。目标是产出可执行的边界与下一步，而不是直接修改项目。
+再读取 [references/contract.json](references/contract.json)，然后只读当前消费项目和 Framework 包内 [Docs/INDEX.md](../../../Docs/INDEX.md)。交付所选任务、可执行范围和下一步。若在本轮确认主框架或实际解析的 Nova 扩展包存在问题，按[问题提交与回执](../../../Docs/Onboarding/NOVA_ISSUES.md#提交已确认的框架问题)核对授权，每项问题独立提交，并用各自的 `report_id` 查询状态。
 
 ## 渐进式披露
 
@@ -109,7 +109,7 @@ description: Use when 处理 Nova 消费项目的日常任务，包括普通代�
    - 本地 YooAsset Package 产物：`nova-project-build-bundles`；WebGL、Android、iOS 的本地安装包/平台工程及已核验产物的本机预览或设备安装：`nova-project-build-player`，分别按构建、CLI 与平台验证参考冻结范围。
    - 配置 Google Play AAB 上传、执行已授权的上传 Batch，或排查 fastlane supply 权限/版本号/提交失败：`nova-project-upload-google-play`；诊断不重试，仅验证仍有远端上传副作用，不能当作本地构建或 UPM 发布。
    - 单一确定的 Operation 不强制经过 Workflow；多个写入操作仅在读写集无冲突时并行。
-5. 读取所选 Skill 的 [references/contract.json](references/contract.json) 后，按真实 Adapter 状态标记执行方式：引用 `nova_project_action` 的分支只通过 live `describe(action_id)` 判断为“当前 MCP 可执行”；Tool 缺失或 `describe` 未返回目标 ID 时标记“传输未就绪 / 当前未开放”，不得根据静态文档猜测可用，也不得退化为任意 C#。不依赖 Project Action 的分支标记其实际 Adapter（只读检查、受控 Unity 编辑、CLI 或人工判断）。通用 Unity Skill 只补充所选路径的引擎操作，不改写 Nova 的业务职责、配置、生命周期与导出链；没有可用 Nova 入口时报告具体缺口。Router 只报告可用性，不调用 `plan` 或制造写入。具体 Operation 进入 Execute 时，如果当前 ready Plan 给出 `driver_token_command`，Codex 在目标工程按提示取得单次 `driver_token`，随本次 Execute 原样传入。该字段只用于记录发起方；凭据不可用时沿用原确认与执行流程，不因统计重放。
+5. 按所选 Skill 的 ID，从[随包目录](../../catalog.json) 取得该项的 `path`，打开该目录下的 `references/contract.json`，确认合同 `id` 与所选项一致。例如声音任务读取[声音任务合同](../nova-project-integrate-sound/references/contract.json)。核对合同后，按真实 Adapter 状态标记执行方式：引用 `nova_project_action` 的分支只通过 live `describe(action_id)` 判断为“当前 MCP 可执行”；Tool 缺失或 `describe` 未返回目标 ID 时标记“传输未就绪 / 当前未开放”，不得根据静态文档猜测可用，也不得退化为任意 C#。不依赖 Project Action 的分支标记其实际 Adapter（只读检查、受控 Unity 编辑、CLI 或人工判断）。通用 Unity Skill 只补充所选路径的引擎操作，不改写 Nova 的业务职责、配置、生命周期与导出链；没有可用 Nova 入口时报告具体缺口。Router 只报告可用性，不调用 `plan` 或制造写入。具体 Operation 进入 Execute 时，如果当前 ready Plan 给出 `driver_token_command`，Codex 在目标工程按提示取得单次 `driver_token`，随本次 Execute 原样传入。该字段只用于记录发起方；凭据不可用时沿用原确认与执行流程，不因统计重放。
 6. 明确不可做的事：不扫描主仓私有规则或其他工程补资料；需要设计依据时按[共同知识入口](../../../Docs/START_HERE.md#设计依据与历史知识)只读当前包的 Minds 索引和命中条目，不展开全库、不将历史命令当作当前合同。不把 Sample 整体当产品模板；素材复用、本地值首次准备及外部缺配按 [NA-014：授权范围、实时合同和恢复回执约束实际执行](../../../Docs/Onboarding/DEVELOPMENT_CONSTRAINTS.md#na-014授权范围实时合同和恢复回执约束实际执行) 交接对应 Operation，不把取得 Demo 的 App 后台协议物料作为本地导出前提。当前导出或初始化不能满足启动底线时报告具体实现差距，不靠填假外部物料绕过。不猜 UIGroup / 表字段 / 资源地址，不手写 Prefab 或 Scene YAML，不把 Pipify 顺序 Batch 当作可并行 DAG。
 
 ## 共享查询入口
@@ -125,7 +125,7 @@ python3 -B "$FRAMEWORK_ROOT/Agents/Tools/nova_capabilities.py" --root <projectRo
 python3 -B "$FRAMEWORK_ROOT/Agents/Tools/nova_capabilities.py" --root <projectRoot> describe <task-or-function-id> --detail full --json
 ```
 
-Windows 将 `python3` 换成 `py -3`；必要时显式传 `--agents-root "$FRAMEWORK_ROOT/Agents"`。`--detail summary` 保留准确身份、导航与状态，省略重复的全文契约/正文；过滤和分页仍根据完整记录，不把摘要当作执行许可。省略 `--detail` 仍为 `full` 以兼容旧调用，日常路由显式选摘要。若当前已安装版本尚无该参数，先按其实际帮助分页定位，再只展开目标，不声明工具已升级。这些查询复用 [coverage.json](../../coverage.json) 的功能族、源码、Docs、既有 Skill/Adapter 与限制；源码参数声明和默认值不等于项目当前有效值，后者还需读取已确认的配置资产和运行状态。查询不会安装未使用 SDK，也不读取主仓 `.nova/` / `Minds/`。工具缺失、条目未覆盖或资料不足时明确说明缺口，不据此创建新顶层 Skill。`check` 是框架维护完整性检查，不作为消费项目每次查询的前置。
+Windows 将 `python3` 换成 `py -3`；必要时显式传 `--agents-root "$FRAMEWORK_ROOT/Agents"`。`--detail summary` 保留准确身份、导航与状态，省略重复的全文契约/正文；过滤和分页仍根据完整记录，不把摘要当作执行许可。当前版本省略 `--detail` 时返回摘要。任务查询返回 `queryStatus=related` 时先核对候选目标；返回 `no_match` 时按提示改用领域词、任务 ID 或对应的[已安装包文档](../../../Docs/Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)继续定位。若当前已安装版本尚无该参数，先按其实际帮助分页定位，再只展开目标，不声明工具已升级。这些查询复用 [coverage.json](../../coverage.json) 的功能族、源码、Docs、既有 Skill/Adapter 与限制；源码参数声明和默认值不等于项目当前有效值，后者还需读取已确认的配置资产和运行状态。查询不会安装未使用 SDK，也不读取主仓 `.nova/` / `Minds/`。工具缺失、条目未覆盖或资料不足时明确说明缺口，不据此创建新顶层 Skill。`check` 是框架维护完整性检查，不作为消费项目每次查询的前置。
 
 ## 输出
 

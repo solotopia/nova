@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Read the native Codex review state of this project's Nova feedback hooks."""
+"""核对项目的 Nova 自动反馈脚本，以及 Codex 对五个反馈钩子的授权状态。"""
 
 from __future__ import annotations
 
 import argparse
 from contextlib import closing
 from datetime import date
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from threading import Timer
+from threading import Event, Timer
 from typing import NamedTuple
 
 from nova_issues_agent import FRAMEWORK, WORKDIR, compact, event_id, nova_project, project_folder, read_json, version
@@ -32,11 +33,12 @@ EVENTS = {
     "Interrupt": "interrupt",
 }
 AGENT_NAME = re.compile(r"nova_issues_agent-[a-f0-9]{64}\.py\Z")
-TIMEOUT_SECONDS = 3
-SNAPSHOT_TIMEOUT_SECONDS = 25
+TIMEOUT_SECONDS = 30
 
 
 class FeedbackHook(NamedTuple):
+    """保存单个项目钩子的宿主标识、可匹配命令，以及本机绑定的脚本路径。"""
+
     event: str
     key: str
     commands: set
@@ -44,9 +46,11 @@ class FeedbackHook(NamedTuple):
     message: str | None
     timeout: int | None
     known_handler: bool
+    script: Path | None = None
 
 
 def feedback_commands(handler, folder):
+    """识别绑定工程反馈目录的命令，返回可与 Codex 回执匹配的命令写法。"""
     if not isinstance(handler, dict) or handler.get("type") != "command":
         return set()
     command = handler.get("command")
@@ -63,7 +67,7 @@ def feedback_commands(handler, folder):
         return set()
 
     commands = {command}
-    # Match the PowerShell variant emitted by EditorUtil.NovaIssues.CodexHooks.cs.
+    # Windows 使用 Editor 生成的 PowerShell 命令，路径中的单引号用两个单引号表示。
     quoted = "'" + words[2].replace("'", "''") + "'"
     windows = (f"if (Get-Command py -ErrorAction SilentlyContinue) {{ py -3 -B {quoted} hook }} "
                f"else {{ python -B {quoted} hook }}")
@@ -73,6 +77,7 @@ def feedback_commands(handler, folder):
 
 
 def feedback_entries(root):
+    """读取项目配置中的反馈条目，保留宿主位置和脚本路径供授权与版本分别核对。"""
     path = root / HOOK_CONFIG
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError("unsafe Codex hook path")
@@ -99,24 +104,58 @@ def feedback_entries(root):
             for handler_index, handler in enumerate(handlers):
                 commands = feedback_commands(handler, root / WORKDIR)
                 if commands:
-                    # Codex identifies project hooks by source, event, group index and handler index.
+                    # Codex 用配置来源、事件、分组下标和处理器下标定位项目钩子。
                     event_key = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
                     key = f"{path}:{event_key}:{group_index}:{handler_index}"
-                    # With no native command, only the fields used by Nova's generator are understood.
+                    # 宿主省略命令时，仅能根据 Nova 已识别的处理器字段核对身份。
                     known_fields = {"type", "command", "commandWindows", "statusMessage", "timeout"}
                     windows = handler.get("commandWindows")
                     known_handler = (handler.keys() <= known_fields and
                                      ("commandWindows" not in handler or isinstance(windows, str) and windows in commands))
+                    script = Path(shlex.split(handler["command"])[2])
                     entries.append(FeedbackHook(native_event, key, commands, group.get("matcher"),
-                                                handler.get("statusMessage"), handler.get("timeout"), known_handler))
+                                                handler.get("statusMessage"), handler.get("timeout"), known_handler, script))
     return entries
 
 
-def feedback_definitions(root):
-    definitions = {}
-    for entry in feedback_entries(root):
-        definitions.setdefault(entry.event, []).append(entry.commands)
-    return definitions
+def definition_issue(entries):
+    """检查五个反馈事件是否各有一个条目，返回重复或缺项的原因；完整时返回 None。"""
+    events = [entry.event for entry in entries]
+    if len(set(events)) != len(events):
+        return "definitions_ambiguous"
+    if set(events) != set(EVENTS.values()):
+        return "definitions_incomplete"
+    return None
+
+
+def script_status(entries):
+    """用脚本字节核对文件名中的摘要，再与安装包比较，区分当前、旧版、缺失和无法核实。"""
+    issue = definition_issue(entries)
+    if issue:
+        return "missing" if issue == "definitions_incomplete" else "unknown"
+    try:
+        package = Path(__file__).with_name("nova_issues_agent.py")
+        current = hashlib.sha256(package.read_bytes()).hexdigest()
+        missing = False
+        outdated = False
+        for script in {entry.script for entry in entries}:
+            if script is None or script.is_symlink():
+                return "unknown"
+            if not script.exists():
+                missing = True
+                continue
+            if not script.is_file() or script.stat().st_size > 2 << 20:
+                return "unknown"
+            digest = hashlib.sha256(script.read_bytes()).hexdigest()
+            if script.name != f"nova_issues_agent-{digest}.py":
+                return "unknown"
+            if digest != current:
+                outdated = True
+        if missing:
+            return "missing"
+        return "outdated" if outdated else "current"
+    except OSError:
+        return "unknown"
 
 
 def codex_binary(root):
@@ -162,13 +201,21 @@ def rpc(process, method, params=None, request_id=None):
 
 
 def native_hooks(root, codex, folder, *, timeout=None):
-    # Use the user's actual Codex profile. Keep the probe's database and logs in scratch space.
+    """读取 Codex 对当前工程的钩子记录；宿主关闭全局钩子时返回 None，超时则终止本次探测。"""
+    # 沿用成员的 Codex 配置，将本次探测的数据库和日志写入临时目录。
     command = [codex, "app-server", "--listen", "stdio://", "--disable", "plugins",
                "-c", "analytics.enabled=false", "-c", "sqlite_home=" + json.dumps(folder, ensure_ascii=False),
                "-c", "log_dir=" + json.dumps(str(Path(folder) / "log"), ensure_ascii=False)]
     with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
-        deadline = Timer(TIMEOUT_SECONDS if timeout is None else timeout, process.kill)
+        timed_out = Event()
+
+        def expire():
+            """先记录超时，再结束宿主进程，使调用方能区分超时和其他读取失败。"""
+            timed_out.set()
+            process.kill()
+
+        deadline = Timer(TIMEOUT_SECONDS if timeout is None else timeout, expire)
         deadline.start()
         try:
             rpc(process, "initialize", {"clientInfo": {"name": "nova-hook-review", "version": "1"},
@@ -183,7 +230,11 @@ def native_hooks(root, codex, folder, *, timeout=None):
                 features = rpc(process, "experimentalFeature/list", {"limit": 500}, 3)
                 if any(feature.get("name") == "hooks" and feature.get("enabled") is False
                        for feature in features["data"]):
-                    return None  # The host confirmed that all hooks are switched off.
+                    return None  # 宿主已确认关闭全局钩子。
+        except (OSError, ValueError) as error:
+            if timed_out.is_set():
+                raise TimeoutError("Codex hook review timed out") from error
+            raise
         finally:
             try:
                 process.stdin.close()
@@ -252,24 +303,22 @@ def task_review(result, folder, *, defer_token=None):
 
 
 def review(project, *, task_start=False, defer_token=None):
+    """核对任务开始时的授权和脚本状态；需要成员决定时，按工作区处理提醒或暂缓。"""
     root = nova_project(project.resolve())
     if root is None:
         return review_status("not_applicable")
-    definitions = feedback_definitions(root)
-    if not definitions:
-        return review_status("not_applicable")
-    codex = codex_binary(root)
-    if not codex:
-        return review_status("unknown", reason="codex_unavailable")
-    folder = project_folder(root)
-    if folder is None:
-        return review_status("unknown", reason="library_unavailable")
-
-    with tempfile.TemporaryDirectory(prefix="hook-review-", dir=folder) as scratch:
-        hooks = native_hooks(root, codex, scratch)
-    result = classify_hooks(hooks, definitions)
-    if (task_start or defer_token is not None) and result["status"] in ("ready", "blocked"):
-        return task_review(result, folder, defer_token=defer_token)
+    result = observe(root)
+    # 即使脚本缺失或过期，已核实的停用或待授权状态仍须交给成员处理。
+    if result["status"] == "blocked":
+        if task_start or defer_token is not None:
+            folder = project_folder(root)
+            if folder is None:
+                return dict(result, reason="library_unavailable")
+            return task_review(result, folder, defer_token=defer_token)
+        return result
+    if result["scriptStatus"] != "current":
+        reason = result.get("reason") or "feedback_script_" + result["scriptStatus"]
+        return dict(result, status="unknown", reason=reason)
     return result
 
 
@@ -286,44 +335,42 @@ def hook_state(row):
     return "unknown", False
 
 
-def classify_hooks(hooks, definitions):
-    """按宿主的实际授权判定，区分已授权但停用和停用时仍未授权的条目。"""
+def classify_hooks(hooks, entries):
+    """将宿主记录与五个项目条目逐项匹配，返回授权状态与提醒计数；证据缺失或重复时返回未知。"""
+    issue = definition_issue(entries)
+    if issue:
+        return review_status("unknown", authorization="unknown", reason=issue)
     if hooks is None:
-        return review_status("ready", disabled=sum(map(len, definitions.values())), unapproved=None)
-    remaining = {event: groups.copy() for event, groups in definitions.items()}
-    pending = 0
-    disabled = 0
-    unapproved = 0
+        return review_status("blocked", authorization="disabled", disabled=len(entries), unapproved=None)
+    expected = {entry.event: entry for entry in entries}
+    observed = {}
     for row in hooks:
         event = row.get("eventName")
-        groups = remaining.get(event) if isinstance(event, str) else None
-        if not groups:
+        entry = expected.get(event)
+        if entry is None or not matches_entry(row, entry):
             continue
-        command = row.get("command")
-        index = next((i for i, commands in enumerate(groups) if command in commands), None)
-        if index is None:
-            continue
-
-        state, needs_trust = hook_state(row)
-        if state == "unknown":
-            continue
-        disabled += int(state == "disabled")
-        pending += int(state == "unapproved")
-        unapproved += int(needs_trust)
-        groups.pop(index)
-    if pending:
-        return review_status("blocked", pending, disabled=disabled, unapproved=unapproved)
-    if not any(remaining.values()):
-        return review_status("ready", disabled=disabled, unapproved=unapproved)
-    return review_status("unknown", reason="not_discovered")
+        if event in observed:
+            return review_status("unknown", authorization="unknown", reason="ambiguous_native_entry")
+        observed[event] = hook_state(row)
+    if len(observed) != len(entries) or any(state == "unknown" for state, _ in observed.values()):
+        return review_status("unknown", authorization="unknown", reason="not_discovered")
+    disabled = sum(state == "disabled" for state, _ in observed.values())
+    pending = sum(state == "unapproved" for state, _ in observed.values())
+    unapproved = sum(needs_trust for _, needs_trust in observed.values())
+    if disabled:
+        authorization = "mixed" if pending else "disabled"
+    else:
+        authorization = "unapproved" if pending else "ready"
+    return review_status("blocked" if disabled or pending else "ready", pending, authorization=authorization,
+                         disabled=disabled, unapproved=unapproved)
 
 
 def matches_entry(row, entry):
-    # native_hooks has already restricted rows to this workspace's project hook file.
+    """匹配当前工程的宿主钩子和配置项；宿主未给出命令时，用条目位置及处理器元数据核对。"""
+    # native_hooks 已按工程配置来源筛选宿主返回的记录。
     command = row.get("command")
     if command is not None:
         return command in entry.commands
-    # Hosts that omit the command must identify its exact slot and matching metadata.
     key = row.get("key")
     return (entry.known_handler and isinstance(key, str) and os.path.normcase(key) == os.path.normcase(entry.key)
             and row.get("handlerType") == "command"
@@ -333,50 +380,47 @@ def matches_entry(row, entry):
 
 
 def snapshot_status(hooks, entries):
-    expected = {entry.event: entry for entry in entries}
-    if len(entries) != len(EVENTS) or set(expected) != set(EVENTS.values()):
-        return "unknown"
-    if hooks is None:
-        return "disabled"  # Confirmed by the native host's global hooks setting.
-    states = {}
-    for row in hooks:
-        event = row.get("eventName")
-        entry = expected.get(event)
-        if entry is None or not matches_entry(row, entry):
-            continue
-        if event in states:
-            return "unknown"
-        states[event] = hook_state(row)[0]
-    if len(states) != len(expected) or "unknown" in states.values():
-        return "unknown"
-    observed = set(states.values())
-    if {"disabled", "unapproved"} <= observed:
-        return "mixed"
-    if "disabled" in observed:
-        return "disabled"
-    return "unapproved" if "unapproved" in observed else "ready"
+    """从共用核对结果中取出快照所需的授权状态。"""
+    return classify_hooks(hooks, entries)["authorization"]
+
+
+def observe(root):
+    """分别采集脚本状态与宿主授权；探测期间配置或脚本状态变化时，标记本次结果无法核实。"""
+    result = review_status("unknown", authorization="unknown", scriptStatus="unknown")
+    try:
+        entries = feedback_entries(root)
+        result["scriptStatus"] = script_status(entries)
+        issue = definition_issue(entries)
+        if issue:
+            return dict(result, reason=issue)
+        codex = codex_binary(root)
+        if not codex:
+            return dict(result, reason="codex_unavailable")
+        with tempfile.TemporaryDirectory(prefix="nova-hook-review-") as scratch:
+            rows = native_hooks(root, codex, scratch)
+        if feedback_entries(root) != entries or script_status(entries) != result["scriptStatus"]:
+            return dict(result, scriptStatus="unknown", reason="definitions_changed")
+        return dict(classify_hooks(rows, entries), scriptStatus=result["scriptStatus"])
+    except TimeoutError:
+        return dict(result, reason="probe_timeout")
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError):
+        return dict(result, reason="probe_failed")
 
 
 def snapshot_review(project):
-    """Read current native authorization for the five feedback hooks without running a hook or consulting reminders."""
-    unknown = {"status": "unknown"}
+    """只读返回快照所需的宿主授权和脚本状态，供 Editor 采集，无需成员处理任务提醒。"""
     try:
         root = nova_project(Path(project).resolve())
-        if root is None:
-            return unknown
-        entries = feedback_entries(root)
-        if not entries:
-            return unknown
-        codex = codex_binary(root)
-        if not codex:
-            return unknown
-        with tempfile.TemporaryDirectory(prefix="nova-hook-snapshot-") as scratch:
-            rows = native_hooks(root, codex, scratch, timeout=SNAPSHOT_TIMEOUT_SECONDS)
-        if feedback_entries(root) != entries:
-            return unknown  # The project definitions changed while Codex was opening the workspace.
-        return {"status": snapshot_status(rows, entries)}
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError):
-        return unknown
+        if root is not None:
+            observed = observe(root)
+            sample = {"status": observed["authorization"], "scriptStatus": observed["scriptStatus"]}
+            if "reason" in observed:
+                sample["reason"] = observed["reason"]
+            return sample
+        return {"status": "unknown", "scriptStatus": "unknown", "reason": "project_unavailable"}
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return {"status": "unknown", "scriptStatus": "unknown", "reason": "probe_failed"}
 
 
 def main():

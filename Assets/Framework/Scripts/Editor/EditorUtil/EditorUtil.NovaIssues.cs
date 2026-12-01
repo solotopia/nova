@@ -150,17 +150,20 @@ namespace NovaFramework.Editor
                 s_CapturingEnvironment = true;
                 try
                 {
-                    long started = Now();
                     string frameworkRoot = s_FrameworkRoot;
+                    string version = s_FrameworkVersion;
+                    string preparation = await UniTask.RunOnThreadPool(() =>
+                        PrepareCodexHooksIfNeeded(s_Project, frameworkRoot, version, LedgerPath(), verifyBeforeSnapshot: true));
+                    long started = Now();
                     var before = await UniTask.RunOnThreadPool(ReadSnapshotHookActivity);
                     await UniTask.SwitchToMainThread();
                     var (unityCli, host) = await UniTask.WhenAll(AgentSkills.ObserveSnapshotUnityCliAsync(),
-                        UniTask.RunOnThreadPool(() => CaptureSnapshotHost(frameworkRoot)));
+                        UniTask.RunOnThreadPool(() => CaptureSnapshotHost(frameworkRoot, preparation)));
                     var after = await UniTask.RunOnThreadPool(ReadSnapshotHookActivity);
                     await UniTask.SwitchToMainThread();
                     long finished = Now();
                     if (EditorApplication.isCompiling || EditorApplication.isUpdating || !BindFrameworkPackage() ||
-                        s_FrameworkRoot != frameworkRoot || finished < started || finished - started >= 60)
+                        s_FrameworkRoot != frameworkRoot || s_FrameworkVersion != version || finished < started || finished - started >= 60)
                         return; // 域切换或 Editor 长时间暂停后在下一轮重新采样。
                     if (!Config.WorkspaceActive.TryGetPersistedConfigMaster(out var master, out _, out _, out _))
                         master = null;
@@ -201,10 +204,12 @@ namespace NovaFramework.Editor
             }
 
             /// <summary>在后台读取本次工作区的反馈配置、宿主授权和 GitLab 上报人。</summary>
-            private static JObject CaptureSnapshotHost(string frameworkRoot)
+            private static JObject CaptureSnapshotHost(string frameworkRoot, string preparation)
             {
-                var (state, added, expected) = ObserveCodexHookStatus(s_Project, Path.Combine(s_Project, c_WorkDirectory));
-                var host = new JObject { ["codex_hook_review"] = ReadSnapshotHookReview(frameworkRoot) };
+                var evidence = new JObject { ["prepare"] = preparation };
+                var (state, added, expected) = ObserveCodexHookStatus(s_Project, evidence);
+                JObject host = ReadSnapshotHookReview(frameworkRoot, evidence);
+                host["codex_hook_evidence"] = evidence;
                 if (added.HasValue)
                 {
                     host["codex_hooks"] = state;
@@ -215,22 +220,45 @@ namespace NovaFramework.Editor
                 return host;
             }
 
-            /// <summary>只读取当前工程的 Codex 授权结果；未取得宿主响应时保留未知。</summary>
-            private static string ReadSnapshotHookReview(string frameworkRoot)
+            /// <summary>一次查询取得反馈钩子的宿主授权和绑定脚本状态，旧探针缺项保持未采集。</summary>
+            private static JObject ReadSnapshotHookReview(string frameworkRoot, JObject evidence)
             {
+                var sample = new JObject { ["codex_hook_review"] = "unknown", ["codex_hook_script"] = "unknown" };
                 string script = Path.Combine(frameworkRoot, "Agents", "Tools", "nova_hook_review.py");
                 string args = $"-B {Quote(script)} --project {Quote(s_Project)} --snapshot";
                 bool windows = Path.DirectorySeparatorChar == '\\';
                 var result = ProcessRunner.RunSync(windows ? "py" : "python3", windows ? "-3 " + args : args, 35000);
                 if (windows && result.ExitCode == -1 && !result.TimedOut)
                     result = ProcessRunner.RunSync("python", args, 35000);
-                if (!result.Success) return "unknown";
+                if (!result.Success)
+                {
+                    evidence["review"] = result.TimedOut ? "probe_timeout" :
+                        result.ExitCode == -1 ? "python_unavailable" : "probe_failed";
+                    return sample;
+                }
                 try
                 {
-                    string status = ReportText(JObject.Parse(result.Stdout), "status");
-                    return status is "ready" or "disabled" or "unapproved" or "mixed" ? status : "unknown";
+                    var probe = JObject.Parse(result.Stdout);
+                    string status = ReportText(probe, "status");
+                    if (probe.ContainsKey("reason"))
+                    {
+                        string reason = ReportText(probe, "reason");
+                        evidence["review"] = status == "unknown" && reason is
+                            ("definitions_incomplete" or "definitions_ambiguous" or "ambiguous_native_entry" or
+                             "not_discovered" or "codex_unavailable" or "definitions_changed" or "probe_timeout" or
+                             "probe_failed" or "project_unavailable") ? reason : "invalid_response";
+                    }
+                    else if (status is "ready" or "disabled" or "unapproved" or "mixed")
+                        sample["codex_hook_review"] = status;
+                    else if (status != "unknown")
+                        evidence["review"] = "invalid_response";
+                    if (!probe.ContainsKey("scriptStatus")) sample.Remove("codex_hook_script");
+                    else if (ReportText(probe, "scriptStatus") is string scriptStatus &&
+                        scriptStatus is "current" or "outdated" or "missing")
+                        sample["codex_hook_script"] = scriptStatus;
                 }
-                catch (JsonException) { return "unknown"; }
+                catch (JsonException) { evidence["review"] = "invalid_response"; }
+                return sample;
             }
 
             /// <summary>读取当前 Editor 已注册的包、配置和桥接状态，不依赖上次工具检查。</summary>
@@ -453,7 +481,7 @@ namespace NovaFramework.Editor
                         var storage = LedgerPath();
                         if (s_Pending.ToArray().FirstOrDefault(item =>
                                 (string)item["event"] == "snapshot" || (string)item["implementation"]?["stage"] == "workspace") is JObject first)
-                            PrepareCodexHooksIfNeeded(s_Project, first, storage);
+                            PrepareCodexHooksIfNeeded(s_Project, (string)first["framework_root"], (string)first["framework"], storage);
                         if (storage.Path == null)
                         {
                             if (!storage.Retryable)
@@ -588,7 +616,7 @@ namespace NovaFramework.Editor
                     }
                     if (LinkedLedgerPath() is string relative)
                         return (null, $"反馈记录路径 {relative} 指向链接。", false);
-                    string folder = Path.Combine(s_Project, c_WorkDirectory);
+                    string folder = CodexFeedbackFolder(s_Project);
                     Directory.CreateDirectory(folder);
                     return (Path.Combine(folder, "agent.sqlite3"), null, false);
                 }
@@ -684,7 +712,7 @@ namespace NovaFramework.Editor
                 var data = new JObject();
                 foreach (string field in new[] { "framework", "unity", "packages", "tools", "enabled", "coverage",
                              "application_identifiers", "codex_hooks", "operating_system", "editor_framework", "codex_hook_counts",
-                             "point_in_time", "capture_started_at", "codex_hook_review" })
+                             "point_in_time", "capture_started_at", "codex_hook_review", "codex_hook_script", "codex_hook_evidence" })
                 {
                     if (input[field] != null) data[field] = input[field].DeepClone();
                 }
@@ -718,6 +746,11 @@ namespace NovaFramework.Editor
                     signatureParts = signatureParts.Concat(new[] { "point_in_time", (string)data["codex_hook_review"] ?? "unknown",
                         data["enabled"] != null ? "enabled" : "", data["application_identifiers"] != null ? "application_identifiers" : "",
                         (string)data["coverage"]?["codex"] ?? "" }).ToArray();
+                if (data["codex_hook_script"] != null)
+                    signatureParts = signatureParts.Concat(new[] { "codex_hook_script", (string)data["codex_hook_script"] }).ToArray();
+                if (data["codex_hook_evidence"] is JObject evidence)
+                    signatureParts = signatureParts.Concat(new[] { "codex_hook_evidence", string.Join("\n",
+                        evidence.Properties().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Name + "=" + (string)p.Value)) }).ToArray();
                 string signature = EventId(signatureParts);
                 if ((string)previous?["hash"] != signature)
                     AppendReport(db, workspace, (string)input["id"], stamp, "snapshot", data);
@@ -954,6 +987,8 @@ namespace NovaFramework.Editor
                     (stage == "editor-module" && ReportText(data, "step") is "persist" or "event" or "sound" or "vibrate");
                 return (data["driver"] != null && (bool?)health["usage_drivers"] != true) ||
                        (kind == "snapshot" && (bool?)data["point_in_time"] == true && (bool?)health["point_in_time_snapshots"] != true) ||
+                       (kind == "snapshot" && data["codex_hook_evidence"] != null && (bool?)health["snapshot_hook_evidence"] != true) ||
+                       (kind == "snapshot" && data["codex_hook_script"] != null && (bool?)health["snapshot_hook_script"] != true) ||
                        (kind == "hook_activity" && (bool?)health["hook_activity"] != true) ||
                        (needsWorkflowMonitoring && (bool?)health["workflow_monitoring"] != true) ||
                        (kind == "implementation" && (bool?)health["implementation_tracking"] != true) ||
@@ -1084,7 +1119,9 @@ namespace NovaFramework.Editor
                     "-o ClearAllForwardings=yes -o ForwardAgent=no -o PermitLocalCommand=no " +
                     "-o PreferredAuthentications=publickey -o ConnectTimeout=3 -o ConnectionAttempts=1" + port + $" git@{host}";
                 var ssh = ProcessRunner.RunSync("ssh", arguments, 4000);
-                if (ssh.ExitCode == -1 && !ssh.TimedOut && Path.DirectorySeparatorChar == '\\')
+                // 系统 SSH 与 Git 自带 SSH 可能使用不同的认证代理。仅在无法启动或公钥被拒时尝试后者。
+                bool publicKeyDenied = ssh.ExitCode == 255 && ssh.Stderr.Contains("Permission denied (publickey");
+                if (Path.DirectorySeparatorChar == '\\' && !ssh.TimedOut && (ssh.ExitCode == -1 || publicKeyDenied))
                 {
                     var execPath = CodexGit(project, "--exec-path");
                     // Git for Windows 将 ssh.exe 与 mingw64/libexec/git-core 放在同一安装目录。

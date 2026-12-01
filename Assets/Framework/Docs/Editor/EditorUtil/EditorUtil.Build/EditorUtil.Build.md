@@ -195,6 +195,8 @@ catch (InvalidOperationException ex)
 
 保留的 `NOVA-BUILD-001` 至 `NOVA-BUILD-012` 检查覆盖活动目标、Build Support、启用场景、持久化 ConfigMaster 绑定与有效坐标、Runtime 坐标和场景渠道快照、YooAsset 配置与 Package、HybridCLR 安装和 link.xml。探针不初始化缺失配置、不保存、不生成、不构建；报告的 `ready` 只代表当前前置条件。
 
+启用 HybridCLR 时，`NOVA-BUILD-009` 要求本地安装目录存在，且安装器读出的本地工具链版本与当前包版本完全一致。版本缺失或不一致会阻断预检，规则证据列出两个版本。升级后出现此项错误，请用当前包的 Installer 完成本地安装，再重新预检。`hybridClrInstalled` 字段只记录安装器是否找到本地目录。
+
 已删除的 Project Guard 场景结构与 Resources 规则不属于该探针，不再执行 canonical Prefab/根数量/Resources 策略扫描或自动 Play 拦截。场景使用约束与真实运行由当前任务按 [验证与构建](../../../Onboarding/VALIDATION.md) 落实。
 
 ## 三平台构建与验收导航

@@ -20,6 +20,10 @@ python3 -B Assets/Framework/Agents/Tools/nova_capabilities.py --root . describe 
 
 消费项目把脚本路径替换成已核实的 [Agents/Tools/nova_capabilities.py](../../Agents/Tools/nova_capabilities.py)，`--root` 为消费项目根；需要显式包位置时，`--agents-root` 指向上文已核实的 [Agents 目录](../../Agents)。Windows 使用 `py -3 -B`。`inventory` 支持 `functions / fields / files / inputs / entries / features / tasks`，默认25条、最多200条，按 `nextOffset` 分页。默认 `summary`；锁定精确函数或任务 ID 后用 `describe <id> --detail full` 展开。同名和重载存在歧义时返回候选，不猜选。
 
+查询任务可直接输入“给按钮加个点击音效”或“能不能打包”。`queryStatus=matched` 表示词句匹配；`related` 给出可能相关的业务目标；`no_match` 表示这次没有搜到，可以缩短为领域词或改查准确任务 ID。确认目标后从对应 Skill 读取执行合同。
+
+查询云存档、客服、广告等独立包任务时，可用 `inventory --kind tasks --query 云存档` 或按准确包名搜索。支持独立包导航的 Framework 会在任务的 `packages` 中给出候选包和本机状态。打开 `resolved` 对应的 `index` 阅读实际安装包的说明。`unresolved` 表示工程已声明或锁定依赖，当前仍缺唯一可核实的包根；`missing_index` 表示已找到包而文档入口缺失；`not_installed` 表示当前依赖中未找到该包。候选包按业务需要选择。Framework 的便携函数索引仅覆盖本次分发的文件，独立包的具体接口和启用情况需在当前工程核实。早期版本未提供这些字段时，沿[独立包文档发现入口](../Runtime/Modules/SDK/INDEX.md#sdk--kit-包文档发现)读取当前安装包。
+
 日常函数查询只取命中的索引条目、所属导航和实际来源文件，不加载全库 Docs/知识/源文件。首次使用便携快照时在项目 `Library/Nova/AgentIndex/` 建立 SQLite 派生缓存；后续按键读取。快照变化则重建缓存，缓存可删除，不入 Git。安装包已携带便携索引，查询只需 Python 标准库，无需 .NET。
 
 输出的 `sourceStatus` 区分 `current / stale / unavailable / not_applicable`，只说明当前位置是否可用；`semanticReview=not-performed` 明确工具没有进行人工语义审查。`full` 只在文件和 span 指纹均匹配时返回正文及附近 XML。参数含义与来源在 XML/Docs 查阅；声明默认值不能当作当前资产值。读取源码不授予执行任意 C# 的权限。

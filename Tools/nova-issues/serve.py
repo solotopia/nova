@@ -25,7 +25,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from database import (
-    ACTIVITY_SECTIONS, DEVELOPMENT_ENTRIES, MODULE_ALIASES, RECENT_REPORT_DAYS, TIMELINE_FIELDS,
+    ACTIVITY_SECTIONS, DEVELOPMENT_ENTRIES, MODULE_ALIASES, RECENT_REPORT_DAYS, TIMELINE_FIELDS, WORKFLOW_GAPS,
     Conflict, Database, EnrollmentLimit,
 )
 from maintenance import DatabaseMaintenance, backup
@@ -608,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
                              "gitlab_username_reporting": True,
                              "gitlab_ssh_host": self.server.gitlab_ssh_host if automatic else "",
                              "snapshot_operating_system": True, "snapshot_version_and_hook_counts": True,
-                             "point_in_time_snapshots": True,
+                             "point_in_time_snapshots": True, "snapshot_hook_script": True, "snapshot_hook_evidence": True,
                              "hook_activity": True, "implementation_tracking": True,
                              "execution_evidence": True, "feedback_timings": True, "play_call_counts": True,
                              "play_call_times": True, "usage_drivers": True,
@@ -840,11 +840,23 @@ class Handler(BaseHTTPRequestHandler):
             page = requested_page(parse_qs(url.query), default_size=10) or (1, 10)
             self.reply_found(db.list_project_snapshots(key(match[1]), page))
         elif method == "GET" and (match := re.fullmatch(r"projects/([^/]+)/workflow", path)):
-            query = parse_qs(url.query)
-            value = query.get("trace", [""])[0]
-            rows, pagination = db.list_workflow(key(match[1]), key(value, UUID) if value else "",
-                                                requested_page(query) or (1, 50))
-            self.reply(200, {"workflow": rows, "pagination": pagination})
+            query = parse_qs(url.query, keep_blank_values=True)
+            trace = query.get("trace", [""])[0]
+            workspace = query.get("workspace", [""])[0]
+            gap = enum(query.get("gap", [""])[0], ("", *WORKFLOW_GAPS))
+            if trace and gap:
+                raise InvalidInput("请选择缺口列表或单轮明细。")
+            as_of = None
+            if "as_of" in query:
+                stamp = query["as_of"]
+                if len(stamp) != 1 or not re.fullmatch(r"[0-9]{1,12}", stamp[0]):
+                    raise InvalidInput("协作记录窗口的截止时间无效。")
+                as_of = int_range(int(stamp[0]), 1, int(time.time()))
+            result = db.workflow_page(key(match[1]), key(trace, UUID) if trace else "", requested_page(query) or (1, 50),
+                                      workspace=key(workspace, UUID) if workspace else "", gap=gap, as_of=as_of)
+            for item in result.get("gaps", ()):
+                item["description"] = self.server.usage_descriptions.get(item["operation"], "")
+            self.reply(200, result)
         elif method == "DELETE" and (match := re.fullmatch(r"projects/([^/]+)", path)):
             self.reply_found({"deleted": True} if db.delete_project(key(match[1])) else None)
         elif method == "GET" and (match := re.fullmatch(r"projects/([^/]+)/package-versions", path)):

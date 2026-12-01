@@ -357,7 +357,7 @@ namespace NovaFramework.Editor
             }
 
             /// <summary>
-            /// 检查 HybridCLR 启用、安装、场景和 link.xml 配置一致性，不生成任何产物。
+            /// 检查 HybridCLR 启用状态、本地安装版本及 link.xml 配置，不生成任何产物。
             /// </summary>
             private static void InspectHybridClr(ConfigMasterSO master, BuildReadinessReport result,
                 ICollection<BuildReadinessRule> rules)
@@ -365,7 +365,17 @@ namespace NovaFramework.Editor
                 try
                 {
                     result.hybridClrEnabled = SettingsUtil.Enable;
-                    result.hybridClrInstalled = result.hybridClrEnabled && new InstallerController().HasInstalledHybridCLR();
+                    if (!result.hybridClrEnabled)
+                    {
+                        AddRule(rules, "NOVA-BUILD-009", "hybridclr", BuildReadinessRuleStatus.NotApplicable,
+                            "当前项目未启用 HybridCLR。", "SettingsUtil.Enable=false");
+                        return;
+                    }
+
+                    var installer = new InstallerController();
+                    result.hybridClrInstalled = installer.HasInstalledHybridCLR();
+                    rules.Add(InspectHybridClrInstallation(result.hybridClrInstalled,
+                        installer.PackageVersion, installer.InstalledLibil2cppVersion));
                 }
                 catch (Exception exception)
                 {
@@ -373,17 +383,6 @@ namespace NovaFramework.Editor
                         "HybridCLR 设置或安装状态无法读取。", exception.Message);
                     return;
                 }
-                if (!result.hybridClrEnabled)
-                {
-                    AddRule(rules, "NOVA-BUILD-009", "hybridclr", BuildReadinessRuleStatus.NotApplicable,
-                        "当前项目未启用 HybridCLR。", "SettingsUtil.Enable=false");
-                    return;
-                }
-
-                AddRule(rules, "NOVA-BUILD-009", "hybridclr",
-                    result.hybridClrInstalled ? BuildReadinessRuleStatus.Pass : BuildReadinessRuleStatus.Error,
-                    result.hybridClrInstalled ? "HybridCLR 已启用并完成安装。" : "HybridCLR 已启用但安装状态未就绪。",
-                    $"enabled={result.hybridClrEnabled}; installed={result.hybridClrInstalled}");
                 if (!result.hybridClrInstalled) return;
 
                 EditorUtil.Config.DimensionalResolver.HybridCLRResult hybrid =
@@ -399,6 +398,22 @@ namespace NovaFramework.Editor
                     linkMatched ? BuildReadinessRuleStatus.Pass : BuildReadinessRuleStatus.Error,
                     linkMatched ? "ConfigMaster 与 HybridCLR 的 link.xml 输出路径一致。" : "ConfigMaster 与 HybridCLR 的 link.xml 输出路径不一致。",
                     $"config={configLink}; hybridclr={settingsLink}");
+            }
+
+            /// <summary>
+            /// 按正式构建的安装目录与精确版本要求判定就绪，保留包版本和本地版本供项目组核对。
+            /// </summary>
+            internal static BuildReadinessRule InspectHybridClrInstallation(bool directoryExists,
+                string packageVersion, string installedVersion)
+            {
+                bool ready = directoryExists && !string.IsNullOrWhiteSpace(packageVersion) &&
+                             string.Equals(packageVersion, installedVersion, StringComparison.Ordinal);
+                return CreateRule("NOVA-BUILD-009", "hybridclr",
+                    ready ? BuildReadinessRuleStatus.Pass : BuildReadinessRuleStatus.Error,
+                    ready ? "HybridCLR 本地工具链与当前包版本一致。"
+                        : "HybridCLR 本地工具链缺失或版本不匹配。请核对当前包，并使用该版本的 Installer 重新安装后再预检。",
+                    $"enabled=True; installed={directoryExists}; packageVersion={packageVersion ?? "<missing>"}; " +
+                    $"installedVersion={installedVersion ?? "<missing>"}");
             }
 
             /// <summary>

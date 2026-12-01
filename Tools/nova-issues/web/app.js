@@ -24,9 +24,79 @@ const unityMcpStates = {
 };
 const operatingSystemNames = { macos: "macOS", windows: "Windows", linux: "Linux" };
 const hookStatuses = {
-  complete: ["已加全", "success", "项目钩子和绑定脚本已就绪。授权状态可在 Codex 中查看。"],
+  complete: ["已加全", "success", "项目钩子已配置，绑定文件校验通过。任务反馈脚本版本和授权另行显示。"],
   pending: ["待追加", "warning", "工作区中还没有 Nova 自动反馈钩子。"],
   incomplete: ["不完整", "urgent", "工作区的反馈钩子或绑定脚本缺失，或校验未通过。"],
+};
+const reviewLabels = {
+  ready: "已授权并启用", unapproved: "有待授权项", disabled: "有停用项",
+  mixed: "有待授权和停用项", unknown: "本次未能核实",
+};
+const scriptLabels = {
+  current: "与当时安装包一致", outdated: "仍绑定旧脚本，任务记录可能不完整",
+  missing: "反馈入口或脚本缺失", unknown: "本次未能核实",
+};
+const hookConfigFacts = {
+  ready: "已读到 Nova 钩子定义。",
+  missing_file: "工程中未找到 .codex/hooks.json。",
+  missing_hooks: "已读取 .codex/hooks.json，文件内没有 hooks 配置。",
+  no_nova: "已读取项目钩子配置，其中没有 Nova 反馈条目。",
+  invalid_json: "项目钩子文件无法解析。请检查 .codex/hooks.json 的 JSON 内容。",
+  invalid_shape: "钩子配置结构无效。请检查 .codex/hooks.json 中的 hooks 对象。",
+  too_large: "项目钩子文件超过 64 KiB 的读取上限。请检查文件内容和大小。",
+  unsafe_path: "钩子配置路径存在文件类型或链接冲突。请检查工程内的 .codex 和 hooks.json。",
+  access_denied: "读取项目钩子配置时被拒绝。请检查 Unity 运行账号的读取权限。",
+  io_error: "读取项目钩子配置时发生文件读写错误。请在该工作区核对文件可读性。",
+};
+const hookPreparationFacts = {
+  not_observed: "采样时没有可用的准备记录。请在当前工程的 Unity Console 查看反馈入口准备结果。",
+  current: "已有 Nova 反馈入口通过准备检查。",
+  updated: "Unity 已写入 Nova 反馈入口。",
+  no_repository: "Git 未识别到此工程所属的仓库。请核对工程目录是否位于预期的 Git 工作区。",
+  git_unavailable: "Git 已返回失败结果。请在该工程核对 Git 状态和 Unity Console 的提示。",
+  git_timeout: "Git 查询超过等待时间。请核对工作站响应情况及后续自动重试结果。",
+  git_process_error: "Unity 未取得 Git 进程退出结果。请核对 Unity 运行账号能否启动和访问 Git。",
+  config_path_conflict: "工程的钩子配置路径被其他文件、目录或链接占用。请核对 .codex/hooks.json。",
+  config_tracked: "Git 已跟踪项目钩子配置。请与项目维护者核对该文件的管理方式。",
+  custom_config: "已有配置未通过 Nova 自有配置识别，Unity 已保留原文件。请核对项目自定义钩子。",
+  invalid_config: "已有配置无法解析。请检查 .codex/hooks.json 的 JSON 内容。",
+  access_denied: "准备反馈文件时被拒绝。请核对 Unity 运行账号对相关目录的权限。",
+  io_error: "读写反馈文件时出错。请核对工作区文件状态并查看下一次准备结果。",
+  script_path_conflict: "反馈脚本路径存在文件类型或链接冲突。请检查 Library/Nova/Issues。",
+  script_modified: "本地反馈脚本内容与预期不符。请与项目维护者核对已有更改。",
+  package_script_missing: "安装包内的反馈脚本尚未就绪。请核对 Framework 包解析结果。",
+  config_changed: "准备期间项目配置发生变化。请在配置稳定后查看下一次准备结果。",
+  explicit_include: "工程 Git 规则显式保留钩子配置。请与维护者核对这条规则。",
+  exclude_unverified: "无法确认 Git 本机排除文件的位置。请核对工程仓库与 Git 配置。",
+  exclude_link: "Git 本机排除文件路径含有链接。请核对仓库的 info/exclude 路径。",
+  not_ignored: "准备后 Git 仍会显示钩子配置。请核对该文件的忽略规则。",
+  ledger_unavailable: "本地反馈记录目录未就绪。请在该工程的 Unity Console 查看目录检查结果。",
+};
+const hookReviewFacts = {
+  definitions_incomplete: "五个反馈事件中有缺项。请先核对工程钩子配置。",
+  definitions_ambiguous: "同一反馈事件匹配到多条项目定义。请核对重复配置。",
+  ambiguous_native_entry: "Codex 返回多条匹配同一事件的记录。请在该工程查看 Hooks 审查列表。",
+  not_discovered: "Codex 返回的信息不足以核实全部反馈条目。请在同一工程查看 Hooks 审查列表。",
+  codex_unavailable: "未找到可用于查询的 Codex 程序。请核对该工作站的安装位置。",
+  definitions_changed: "查询期间反馈配置或脚本发生变化。请在变更结束后复查。",
+  probe_timeout: "授权查询超时。请在同一工程复查 Codex Hooks 状态。",
+  probe_failed: "授权查询执行失败。请在同一工程运行反馈审查检查，查看本机结果。",
+  python_unavailable: "未能启动用于查询的 Python。请核对该工作站的 Python 3。",
+  invalid_response: "查询返回的内容无法识别。请检查该工作站使用的反馈审查脚本。",
+  project_unavailable: "查询未能确认当前 Nova 工程。请核对工程根目录和 Framework 包。",
+};
+const hookEventLabels = {
+  SessionStart: "会话开始", UserPromptSubmit: "任务开始", PostToolUse: "框架功能使用",
+  Stop: "任务收尾", Interrupt: "任务中断", UnityMcp: "Unity MCP 调用",
+};
+const hookEventFacts = {
+  missing_entry: "缺少条目，请核对项目钩子配置",
+  definition_mismatch: "条目与预期定义不匹配，请核对事件配置及绑定命令",
+  script_missing: "绑定的脚本文件缺失，请核对 Library/Nova/Issues 中的脚本",
+  script_path_conflict: "脚本路径存在类型或链接冲突，请核对绑定目标",
+  script_digest_mismatch: "脚本内容与绑定时的摘要不同，请核对文件是否被修改",
+  access_denied: "校验脚本时读取被拒绝，请检查文件权限",
+  io_error: "校验脚本时发生读写错误，请检查该工作区的反馈文件",
 };
 const titles = { overview: "总览", projects: "项目", issues: "问题", analysis: "使用分析", usage: "使用记录" };
 const sortOptions = [["latest", "最新时间"], ["count", "触发次数"]];
@@ -49,6 +119,7 @@ let data = null;
 let readProgress = {};
 let unreadRows = {};
 let unreadUsageIds = new Set();
+const displayedUsageCalls = new Map();
 let view = "overview";
 let loadCounter = 0;
 let refreshing = false;
@@ -75,6 +146,11 @@ const analysisFilters = createUsageFilters([...analysisPrimaryKeys, ...analysisE
 const extraTimelineKeys = ["source", "entry", "reporter", "framework", "unity", "os"];
 const expandedUsageFilters = new Set();
 const timelineFilters = createUsageFilters(Object.keys(timelineDimensions));
+const projectReportDimensions = {
+  team: ["团队", "未设置团队"], framework: ["Framework 版本", "待上报"], unity: ["Unity 版本", "暂无"],
+};
+const projectReportFilters = createUsageFilters(Object.keys(projectReportDimensions));
+const projectListFilters = createUsageFilters(Object.keys(projectReportDimensions));
 
 /** 全选时只存被取消的值，清空后只存重新勾选的值。 */
 function createUsageFilters(keys) {
@@ -281,6 +357,7 @@ function updateUnread({ sidebarOnly = false } = {}) {
   }
   const markAll = byId("mark-all-read");
   if (markAll) markAll.disabled = !unreadRows[view]?.size;
+  for (const item of document.querySelectorAll("button[data-usage-receipt]")) updateTimelineReadButton(item);
   if (sidebarOnly) {
     for (const item of document.querySelectorAll('button[data-unread-section="projects"]')) {
       item.dataset.unreadThrough = activity?.latest ?? 0;
@@ -290,7 +367,6 @@ function updateUnread({ sidebarOnly = false } = {}) {
   }
   for (const item of document.querySelectorAll("button[data-unread-section]")) updateUnreadButton(item);
   for (const item of document.querySelectorAll(".unread-increment")) updateUnreadIncrement(item);
-  for (const item of document.querySelectorAll("button[data-usage-receipt]")) updateTimelineReadButton(item);
 }
 
 /** 将本栏截至最近一次刷新收到的上报全部标为已读。 */
@@ -392,6 +468,8 @@ function addUnreadIndicator(item, section, key) {
 
 /** 清除上一会话的页面数据与临时已读进度。 */
 function setSession(value) {
+  saveDisplayedUsage();
+  displayedUsageCalls.clear();
   session = value;
   data = null;
   readProgress = {};
@@ -399,6 +477,8 @@ function setSession(value) {
   unreadOnly.clear();
   listPages.clear();
   expandedUsageFilters.clear();
+  resetUsageFilters(projectReportFilters);
+  resetUsageFilters(projectListFilters);
   resetUsageFilters(analysisFilters, days);
   resetUsageFilters(timelineFilters, days);
   Object.assign(usageChart, { dimension: "module", search: "", historyOnly: false });
@@ -537,7 +617,7 @@ async function remoteListPage(resource, filters, page, size, onlyUnread = false)
 }
 
 /** 每张列表独立保存页码和条数，过期请求不能覆盖新的翻页或筛选结果。 */
-function paginatedList(id, title, defaultSize, readPage, renderRows, availableSizes = pageSizes.filter(size => size >= defaultSize), topControls) {
+function paginatedList(id, title, defaultSize, readPage, renderRows, availableSizes = pageSizes.filter(size => size >= defaultSize), topControls, onDisplayed) {
   const state = listPages.get(id) || { page: 1, size: defaultSize };
   listPages.set(id, state);
   const element = node("div");
@@ -602,6 +682,7 @@ function paginatedList(id, title, defaultSize, readPage, renderRows, availableSi
         lastPage = Math.max(1, Math.ceil(total / state.size));
         const content = renderRows(items, page);
         if (results.firstChild !== content) results.replaceChildren(content);
+        onDisplayed?.();
         summary.textContent = total ? `第 ${page} / ${lastPage} 页 · 共 ${total} 条` : "共 0 条";
         previous.disabled = page <= 1;
         next.disabled = page >= lastPage;
@@ -694,24 +775,34 @@ function teamControl(project, returnToProject = false) {
   return control;
 }
 
-/** 读取工作区上报的 Editor 实际载入版本。 */
-function loadedFrameworkVersion(item) {
-  return item.editor_framework === "unknown" ? null : item.editor_framework;
+/** 工作区已按上报时间倒序排列。筛选选项和表格读取同一份项目汇总，每列取最近的有效版本。 */
+function projectReports() {
+  const reports = new Map(data.projects.map(project => [project.id, {
+    ...project, framework: "", unity: "", snapshotAt: 0, hasImplementation: false,
+  }]));
+  for (const item of data.workspaces) {
+    const report = reports.get(item.project_id);
+    if (!report) continue;
+    report.unity ||= reportedVersion(item.unity, "");
+    report.snapshotAt = Math.max(report.snapshotAt, item.observed_at);
+  }
+  for (const item of data.implementation || []) {
+    const report = reports.get(item.project_id);
+    if (!report) continue;
+    report.framework ||= reportedVersion(item.editor_framework, "");
+    report.hasImplementation = true;
+  }
+  return [...reports.values()];
 }
 
 /** 汇总项目环境和实施状态，并标记新登记或收到新上报的项目。 */
-function projectRows(projects, editable = false) {
-  return table(["项目", "团队", "Framework版本", "Unity", ...(editable ? ["实施状态"] : []), "最近环境上报"], projects.map((project) => {
-    const workspaces = data.workspaces.filter((item) => item.project_id === project.id);
-    const implementation = (data.implementation || []).filter((item) => item.project_id === project.id);
-    const framework = implementation.map(loadedFrameworkVersion).find(Boolean);
-    const unity = workspaces.find((item) => item.unity && item.unity !== "unknown")?.unity;
+function projectRows(projects) {
+  return table(["项目", "团队", "Framework版本", "Unity", "实施状态", "最近环境上报"], projects.map((project) => {
     const name = unreadButton("projects", project.id, project.name, (ids) => openProject(project.id, ids));
     return [
-      name, editable ? teamControl(project) : project.team || "—",
-      framework || "待上报", unity || "暂无",
-      ...(editable ? [implementationSummary(implementation.length, data.configured_tools?.[project.id] || [])] : []),
-      stamp(Math.max(0, ...workspaces.map((item) => item.observed_at))),
+      name, teamControl(project), project.framework || "待上报", project.unity || "暂无",
+      implementationSummary(project.hasImplementation, data.configured_tools?.[project.id] || []),
+      stamp(project.snapshotAt),
     ];
   }));
 }
@@ -721,6 +812,26 @@ function implementationSummary(hasReport, configuredTools) {
   if (!hasReport) return statusPill("待上报", false);
   const configured = configuredTools.length;
   return statusPill(`三工具已配置 ${configured}/3`, configured === 3);
+}
+
+/** 两个项目列表共用筛选和分页，各自保存勾选；栏目的额外条件也在分页前匹配。 */
+function projectReportList(id, title, selections, includeProject = () => true) {
+  const reports = projectReports();
+  const dimensions = Object.keys(projectReportDimensions);
+  const list = paginatedList(id, title, 10, (page, size) => {
+    const matches = reports.filter(project => includeProject(project) &&
+      dimensions.every(key => usageMatches(selections[key], project[key] || "")));
+    return localListPage(matches, page, size);
+  }, projectRows);
+  const controls = node("div", null, "timeline-filters project-report-filters");
+  for (const key of dimensions) {
+    const [label, missing] = projectReportDimensions[key];
+    const picker = multiSelectFilter(label, selections[key], value => value || missing, () => list.paint({ reset: true }));
+    const values = new Set(reports.map(project => project[key] || ""));
+    picker.setOptions([...values].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true })));
+    controls.append(picker.field);
+  }
+  return { ...list, controls };
 }
 
 /** 展示总览数量，点击卡片打开对应栏目并套用筛选。 */
@@ -735,6 +846,7 @@ function overview() {
   ]) {
     const entry = button(null, () => {
       Object.assign(filters, preset);
+      if (section === "projects") resetUsageFilters(projectListFilters);
       unreadOnly.delete(section);
       resetListPage(section);
       openView(section);
@@ -745,28 +857,25 @@ function overview() {
   }
   const issues = paginatedList("overviewIssues", "待处理问题", 10,
     (page, size) => remoteListPage("issues", { status: "open", sort: "latest" }, page, size), items => issueRows(items));
-  const projects = paginatedList("overviewProjects", "项目上报", 10,
-    (page, size) => localListPage(data.projects, page, size), projectRows);
+  const projects = projectReportList("overviewProjects", "项目上报", projectReportFilters);
   paintLists = (options) => {
     issues.paint(options);
     projects.paint(options);
   };
-  return [grid, panel("待处理问题", issues.element), panel("项目上报", projects.element)];
+  return [grid, panel("待处理问题", issues.element), panel("项目上报", projects.controls, projects.element)];
 }
 
 /** 项目列表与总览共用 24 小时上报口径，切换筛选时只刷新表格。 */
 function projectsPage() {
   const toolbar = node("div", null, "toolbar");
-  const list = paginatedList("projects", "项目", 10, (page, size) => {
-    let projects = data.projects;
-    if (filters.projectActivity === "24h") projects = projects.filter(activeProject);
-    if (unreadOnly.has("projects")) projects = projects.filter((project) => unreadRows.projects?.has(project.id));
-    return localListPage(projects, page, size);
-  }, (projects) => projectRows(projects, true));
+  const list = projectReportList("projects", "项目", projectListFilters, project =>
+    (filters.projectActivity !== "24h" || activeProject(project)) &&
+    (!unreadOnly.has("projects") || unreadRows.projects?.has(project.id)));
   toolbar.append(filter("projectActivity", "上报时间", [["", "全部项目"], ["24h", "过去 24 小时有上报"]],
     () => list.paint({ reset: true })), unreadFilter("projects", list.paint));
   paintLists = paintUnreadList = list.paint;
-  return panel(null, toolbar, node("p", `近 24 小时上报环境快照 ${usageNumber.format(data.snapshot_count_24h)} 份`, "muted"), list.element);
+  return panel(null, toolbar, list.controls,
+    node("p", `近 24 小时上报环境快照 ${usageNumber.format(data.snapshot_count_24h)} 份`, "muted"), list.element);
 }
 
 /** 本页选择随表格一起重建，批处理只提交用户看到并勾选的版本。 */
@@ -857,7 +966,8 @@ function selectableIssueRows(items, onSaved) {
 
 /** 将筛选条件和排序一起交给服务端查询问题。 */
 function issuesPage() {
-  const toolbar = node("div", null, "toolbar issues-toolbar");
+  const fields = node("div", null, "issue-filter-fields");
+  const options = node("div", null, "issue-filter-options");
   const nameCounts = new Map();
   for (const { name } of data.projects) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
   const projects = data.projects.map(({ id, name }) => [id, nameCounts.get(name) > 1 ? `${name}（${id}）` : name]);
@@ -865,7 +975,7 @@ function issuesPage() {
     filters.issueProject = "";
     resetListPage("issues");
   }
-  const search = node("label", "搜索问题", "search");
+  const search = node("label", "搜索问题");
   const input = node("input");
   input.type = "search";
   input.placeholder = "编号、模块或标题";
@@ -898,20 +1008,24 @@ function issuesPage() {
     filters.includeRecurred = include.checked;
     applyFilters();
   });
-  toolbar.append(search, filter("issueProject", "项目", [["", "全部项目"], ...projects], applyFilters),
+  fields.append(search, filter("issueProject", "项目", [["", "全部项目"], ...projects], applyFilters),
     filter("status", "状态", [["", "全部"], ...Object.entries(statusNames)], () => {
       include.checked = filters.includeRecurred = false;
       recurrences.hidden = filters.status !== "open";
       applyFilters();
-    }), filter("issueSort", "排序", sortOptions, applyFilters), recurrences, unreadFilter("issues", list.paint));
+    }), filter("issueSort", "排序", sortOptions, applyFilters));
+  options.append(recurrences, unreadFilter("issues", list.paint));
   paintLists = paintUnreadList = list.paint;
-  return panel(null, toolbar, receipt, list.element);
+  const box = panel(null, fields, options, receipt, list.element);
+  box.classList.add("issues-panel");
+  return box;
 }
 
 function usageReporter(record, snapshotAt = record.snapshot_at) {
   const username = record.gitlab_username;
-  const reporter = node("span", username ? `@${username}` : (snapshotAt ? "暂无公司账号" : "待上报"));
+  const reporter = node("span", username ? `@${username}` : (snapshotAt ? "本次未取得公司账号" : "待上报"));
   const details = [snapshotAt ? `环境快照 · ${preciseStamp(snapshotAt)}` : "暂无对应环境快照"];
+  if (snapshotAt && !username) details.push("这份快照未记录公司 GitLab 用户名。请在上报电脑检查工程的 Git 远端和个人 SSH 认证。");
   if (record.git_user_name) details.push(`历史 Git 签名 · ${record.git_user_name}`);
   reporter.title = details.join("\n");
   return reporter;
@@ -923,21 +1037,51 @@ function updateTimelineReadButton(item) {
   item.hidden = !unreadUsageIds.has(id) || Boolean(readProgress.usage?.partial?.get(id)?.indices.has(Number(item.dataset.callIndex)));
 }
 
+/** 只登记已挂到使用记录当前页且显示红点的行。切页、改筛选时保留之前展示过的行。 */
+function rememberDisplayedUsage() {
+  if (view !== "usage" || document.hidden) return;
+  for (const dot of byId("content").querySelectorAll("button[data-usage-receipt]:not([hidden])")) {
+    const { usageReceipt, callIndex, batchSize } = dot.dataset;
+    displayedUsageCalls.set(`${usageReceipt}:${callIndex}`, [Number(usageReceipt), Number(callIndex), Number(batchSize)]);
+  }
+}
+
+/** 单行点击与刷新共用逐次调用的已读进度；跨页批次继续保留尚未展示的行。 */
+function markUsageCallsRead(calls) {
+  if (!calls.length) return false;
+  const progress = currentReadProgress("usage");
+  if (!progress) return false;
+  let changed = false;
+  for (const [id, index, size] of calls) {
+    displayedUsageCalls.delete(`${id}:${index}`);
+    if (id <= progress.after || progress.viewed.has(id)) continue;
+    if (size === 1) progress.viewed.add(id);
+    else {
+      const batch = progress.partial.get(id) || { size, indices: new Set() };
+      if (batch.indices.has(index)) continue;
+      batch.indices.add(index);
+      progress.partial.set(id, batch);
+    }
+    changed = true;
+  }
+  readProgress.usage = progress;
+  return changed;
+}
+
+/** 整页重载或退出账号前，用同一份浏览器已读进度保存已经展示过的行。 */
+function saveDisplayedUsage() {
+  if (markUsageCallsRead([...displayedUsageCalls.values()])) updateUnread();
+}
+
+document.addEventListener("visibilitychange", rememberDisplayedUsage);
+window.addEventListener("pagehide", saveDisplayedUsage);
+
 function timelineReadButton(record) {
   const id = record.activity_id;
   const index = record.call_index;
   const size = record.batch_size;
   const item = button(null, () => {
-    if (item.hidden || !unreadUsageIds.has(id)) return;
-    const progress = currentReadProgress("usage");
-    if (!progress || id <= progress.after || progress.viewed.has(id)) return;
-    if (size === 1) progress.viewed.add(id);
-    else {
-      const batch = progress.partial.get(id) || { size, indices: new Set() };
-      batch.indices.add(index);
-      progress.partial.set(id, batch);
-    }
-    readProgress.usage = progress;
+    if (item.hidden || !markUsageCallsRead([[id, index, size]])) return;
     updateUnread();
     refreshUnreadList("usage");
   }, "timeline-read");
@@ -946,6 +1090,7 @@ function timelineReadButton(record) {
   item.setAttribute("aria-label", label);
   item.dataset.usageReceipt = id;
   item.dataset.callIndex = index;
+  item.dataset.batchSize = size;
   item.append(node("span", null, "row-unread"));
   updateTimelineReadButton(item);
   return item;
@@ -1362,14 +1507,13 @@ function timelineLabel(key, value) {
     case "source": return usageSources[value] || value;
     case "outcome": return outcomeNames[value] || value;
     case "os": return operatingSystemNames[value] || value || "待上报";
-    case "reporter": return value ? `@${value}` : "无公司账号";
+    case "reporter": return value ? `@${value}` : "未取得公司账号";
     default: return reportedVersion(value);
   }
 }
 
 /** 点击选项立即筛选，面板保持打开，便于继续勾选同一维度的其他值。 */
-function usagePicker(key, selection, onChange) {
-  const title = timelineDimensions[key];
+function multiSelectFilter(title, selection, optionLabel, onChange) {
   let choices = [];
   const field = node("div", null, "timeline-field");
   const caption = node("span", title);
@@ -1400,7 +1544,7 @@ function usagePicker(key, selection, onChange) {
   const empty = node("span", "暂无匹配项", "muted");
 
   function updateSummary() {
-    const names = choices.filter(value => usageMatches(selection, value)).map(value => timelineLabel(key, value));
+    const names = choices.filter(value => usageMatches(selection, value)).map(optionLabel);
     master.checked = choices.length ? names.length === choices.length : selection.all;
     master.indeterminate = names.length > 0 && !master.checked;
     current.textContent = master.checked ? "全部" : names.length > 1 ? `${names[0]} 等 ${names.length} 项` : names[0] || "未选择";
@@ -1425,7 +1569,7 @@ function usagePicker(key, selection, onChange) {
     choices = [...new Set([...values, ...selection.values])];
     for (const value of choices) {
       const row = node("label");
-      const name = timelineLabel(key, value);
+      const name = optionLabel(value);
       row.dataset.search = `${name} ${value}`.toLowerCase();
       const input = node("input");
       input.type = "checkbox";
@@ -1529,7 +1673,7 @@ function usageFilterPanel(section, fields, primary, extra, presets, onChange) {
     onChange();
   }
   for (const key of [...primary, ...extra]) {
-    const picker = usagePicker(key, fields[key], () => changed(key));
+    const picker = multiSelectFilter(timelineDimensions[key], fields[key], value => timelineLabel(key, value), () => changed(key));
     picker.setOptions(presets[key] || []);
     pickers.set(key, picker);
     (extra.includes(key) ? more : main).append(picker.field);
@@ -1597,7 +1741,7 @@ function usagePage() {
     const result = await remoteListPage("usage-timeline", query, page, size, unreadOnly.has("usage"));
     if (controls.element.isConnected) void controls.loadOptions(result.revision ?? null, result.as_of);
     return result;
-  }, usageRows, [...pageSizes, 500], topControls);
+  }, usageRows, [...pageSizes, 500], topControls, rememberDisplayedUsage);
   const controls = usageFilterPanel("usage", timelineFilters, ["days", "project", "module", "operation", "outcome"],
     extraTimelineKeys, { days: usagePeriods }, () => details.paint({ reset: true }));
   paintUnreadList = details.paint;
@@ -1638,6 +1782,7 @@ function render() {
 async function refresh(refreshPage = false) {
   if (!session || (!refreshPage && refreshing)) return;
   const run = ++loadCounter;
+  const displayed = [...displayedUsageCalls.values()];
   refreshing = true;
   try {
     const renderPage = refreshPage || !paintLists;
@@ -1651,12 +1796,16 @@ async function refresh(refreshPage = false) {
     latest.activity.sections = { ...oldActivity?.sections, ...changed };
     if (!changed.projects) latest.activity.project_changes = oldActivity?.project_changes || {};
     data = renderPage ? latest : { ...data, ...latest };
-    if (renderPage || Object.keys(changed).length || latest.activity.latest !== oldActivity?.latest) {
+    // 本轮请求期间新展示的红点留到下一轮；失败或被取代的刷新不会丢失已展示进度。
+    const usageRead = markUsageCallsRead(displayed);
+    if (usageRead || renderPage || Object.keys(changed).length || latest.activity.latest !== oldActivity?.latest) {
       updateUnread({ sidebarOnly: !renderPage });
     }
     if (renderPage) {
       showError(byId("page-error"), "");
       render();
+    } else if (usageRead) {
+      refreshUnreadList("usage");
     }
     void refreshProjectDetail();
   } catch (error) {
@@ -1836,6 +1985,28 @@ function hookStatus(snapshot) {
   return value;
 }
 
+/** 将同一次采样的文件、最近准备和逐项校验结果分开显示，相同故障合并列出受影响事件。 */
+function hookEvidence(snapshot) {
+  const evidence = snapshot.data.codex_hook_evidence;
+  if (!evidence) return "这份快照未记录原因。";
+  const facts = node("div", null, "hook-evidence");
+  facts.append(node("div", `本地工程 ${snapshot.workspace.slice(0, 8)} · ${preciseStamp(snapshot.observed_at)}`, "muted"),
+    node("div", hookConfigFacts[evidence.config]),
+    node("div", `最近一次准备检查　${hookPreparationFacts[evidence.prepare]}`));
+  const failures = new Map();
+  for (const [key, label] of Object.entries(hookEventLabels)) {
+    const code = evidence[key];
+    if (!code || code === "verified") continue;
+    if (!failures.has(code)) failures.set(code, []);
+    failures.get(code).push(label);
+  }
+  for (const [code, labels] of failures) {
+    facts.append(node("div", `${labels.join("、")} · ${hookEventFacts[code]}。`));
+  }
+  if (evidence.review) facts.append(node("div", `授权查询　${hookReviewFacts[evidence.review]}`));
+  return facts;
+}
+
 /** 按该份快照记录的 Unity 兼容版本分组。 */
 function renderPackageGroups(element, packages) {
   const groups = {
@@ -1896,39 +2067,177 @@ const workflowOperations = {
   "framework-loaded": "Framework 已载入", "framework-compilation": "Framework 编译",
   "reports-resumed": "待发上报恢复", "public-sync": "公开仓同步",
 };
+const workflowReasons = {
+  "prompt-matched": "已收到请求并匹配入口",
+  "prompt-unmatched": "已收到请求，未匹配入口",
+  "prompt-not-observed": "已收到其他回执，缺少原始请求记录",
+  "hook-identity-missing": "宿主回调缺少可关联的轮次标识",
+  "execution-receipt-missing": "该操作缺少执行回执",
+  "business-execution-unverified": "业务接线效果需核实",
+  "entry-observed": "已读取操作入口",
+  "execution-observed": "已取得各项操作的执行回执",
+  "not-assessed": "本轮未识别出可核对的操作",
+  "pending-evidence": "证据待核对",
+  confirmed: "已登记问题",
+  "alternate-after-entry": "读取入口后执行了其他命令",
+  "entry-after-alternate": "执行其他命令后补读入口",
+  "action-after-alternate": "执行其他命令后补做对应操作",
+};
 const preciseDate = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium" });
 
 function preciseStamp(value) {
   return value ? preciseDate.format(value * 1000) : "—";
 }
 
-function openWorkflow(project, trace = "") {
-  const list = paginatedList("projectWorkflow", "协作记录", 10, async (page, size) => {
-    const query = new URLSearchParams({ trace, page, page_size: size });
+function workflowCount(counts, key) {
+  const count = counts?.[key];
+  return Number.isSafeInteger(count) && count >= 0 ? String(count) : "未提供";
+}
+
+const workflowGaps = {
+  unmatched: "未匹配入口", missing_terminal: "未见收尾", missing_execution_receipt: "收尾时缺执行回执",
+};
+
+/** 显示最后一次环境采样，并保留过期、未采集和成员停用的区别。 */
+function workflowWorkspace(row, since) {
+  const snapshot = row.snapshot;
+  const sample = snapshot?.observed_at;
+  const status = node("div");
+  const old = sample && sample < since;
+  if (snapshot) {
+    status.append(node("div", `授权 · ${reviewLabels[snapshot.review] || "未采集"}`),
+      node("div", `脚本 · ${scriptLabels[snapshot.script] || "未采集"}`));
+  } else status.append("尚无环境快照");
+  const hints = [];
+  if (!sample || old) hints.push("在此工作区打开 Unity 工程，再查看新环境快照。");
+  if (snapshot && snapshot.script !== "current") hints.push("在 Unity Console 核对反馈脚本准备结果。");
+  if (snapshot && (snapshot.review !== "ready" || snapshot.script === "outdated")) {
+    hints.push("成员可在当前工程的 Codex 设置 → Hooks 或 CLI 的 /hooks 核对授权和停用项。");
+  }
+  if (row.last_identity_gap_at) hints.push(`最近有宿主回调缺少轮次标识（${preciseStamp(row.last_identity_gap_at)}），请核对该工作区的 Codex 和反馈脚本版本。`);
+  if (hints.length) status.append(node("p", hints.join(""), "muted"));
+  const limited = row.last_limited_snapshot;
+  if (limited && (limited.observed_at !== sample || limited.review !== snapshot?.review || limited.script !== snapshot?.script)) {
+    const reasons = [];
+    if (["disabled", "unapproved", "mixed"].includes(limited.review)) reasons.push(reviewLabels[limited.review]);
+    if (["missing", "outdated"].includes(limited.script)) reasons.push(scriptLabels[limited.script]);
+    if (reasons.length) status.append(node("p", `统计期内最近一次反馈受限采样 · ${preciseStamp(limited.observed_at)} · ${reasons.join("，")}。`, "muted"));
+  }
+  const workspace = node("code", row.workspace);
+  return [workspace, workflowCount(row.counts, "prompts"),
+    sample ? preciseStamp(sample) + (old ? "（早于统计期）" : "") : "未知", status];
+}
+
+function workflowCoverage(project, coverage) {
+  const section = panel("最近 30 天的任务可见范围");
+  if (!coverage?.counts) {
+    section.append(node("p", "当前服务未提供任务可见范围。请核对维护服务版本，已有阶段记录可在下方查阅。", "muted"));
+    return section;
+  }
+  section.append(node("p", `${preciseStamp(coverage.since)} 至 ${preciseStamp(coverage.through)}。按任务去重，只计已收到的回执。未上报的工作区和请求数量未知。`, "muted"));
+  const metrics = node("dl", null, "workflow-counts");
+  for (const [key, label] of [["prompts", "实收请求"], ...Object.entries(workflowGaps)]) {
+    const group = node("div");
+    const value = node("dd", workflowCount(coverage.counts, key));
+    if (Object.hasOwn(workflowGaps, key) && Number(value.textContent) > 0) {
+      const link = button(value.textContent, () => openWorkflowGaps(project, key, coverage.through), "link");
+      link.setAttribute("aria-label", `查看${label}的 ${value.textContent} 个任务`);
+      value.replaceChildren(link);
+    }
+    group.append(node("dt", label), value);
+    metrics.append(group);
+  }
+  section.append(metrics, node("p", "未见收尾的请求可能仍在进行。收尾时缺执行回执按当时的核对结果统计，后续补到的执行回执可在任务明细中查看。", "muted"));
+  const details = node("details");
+  const counts = [
+    ["有执行回执（含失败）", "with_execution"], ["只见入口，未见执行", "entry_only"],
+    ["收尾证据待核对", "pending_evidence"], ["已中断", "interrupted"], ["收尾未评估", "not_assessed"],
+    ["缺少原始请求记录", "missing_prompt"], ["仅见旧版开始记录的任务", "legacy_starts"],
+    ["有收尾，未见开始", "terminal_without_start"],
+  ];
+  details.append(node("summary", "查看阶段统计和缺少请求依据的记录"),
+    fields(counts.map(([label, key]) => [label, workflowCount(coverage.counts, key)])),
+    node("p", "同一任务可出现在多项统计中。缺少原始请求、仅见旧版开始、有收尾未见开始的记录单独列示。", "muted"));
+  section.append(details, node("h3", "已知工作区的最近快照"));
+  if (coverage.last_identity_gap_at) section.append(node("p", `最近一次无法关联任务的宿主回调发生在 ${preciseStamp(coverage.last_identity_gap_at)}，已从任务计数中排除。`, "muted"));
+  if (coverage.workspaces?.length) {
+    section.append(table(["工作区", "实收请求", "采样时间", "采样时的反馈状态"],
+      coverage.workspaces.map((row) => workflowWorkspace(row, coverage.since))));
+  } else section.append(node("p", Array.isArray(coverage.workspaces) ? "尚无已知工作区。" : "当前服务未提供工作区明细。", "empty"));
+  return section;
+}
+
+/** 缺口列表按工作区和任务去重。查看明细后沿用同一筛选和页码。 */
+function openWorkflowGaps(project, gap, asOf, restorePage = false) {
+  const title = workflowGaps[gap];
+  const operationLabel = gap === "missing_execution_receipt" ? "收尾时缺少回执的操作" : "请求时识别的入口";
+  const list = paginatedList(`workflowGaps:${project.id}:${gap}`, title, 10, async (page, size) => {
+    const query = new URLSearchParams({ gap, page, page_size: size });
+    if (asOf) query.set("as_of", asOf);
     const result = await request(`/api/maintainer/projects/${encodeURIComponent(project.id)}/workflow?${query}`);
-    return { items: result.workflow, ...result.pagination };
-  }, (items) => table(["发生时间", "工作区", "来源", "阶段", "记录", "状态", "编号"], items.map((row) => {
+    if (!Array.isArray(result.gaps)) throw new Error("当前服务未提供缺口任务明细，请核对维护服务版本。");
+    return { items: result.gaps, ...result.pagination };
+  }, (items) => table(["请求时间", "工作区", operationLabel, "任务编号"], items.map((row) => {
+    const operation = workflowOperations[row.operation] || row.description?.match(/「([^」]+)」/)?.[1] || row.operation;
+    const id = button(row.trace.slice(0, 8), () => openWorkflow(project, { trace: row.trace, workspace: row.workspace, gap, asOf }), "link");
+    id.title = row.trace;
+    return [preciseStamp(row.observed_at), node("code", row.workspace), gap === "unmatched" ? "未匹配入口" : operation, id];
+  })));
+  const controls = node("div", null, "toolbar");
+  controls.append(button("查看全部记录", () => openWorkflow(project)));
+  openDialog(`${title} · ${project.name}`, [controls, list.element], { closeOnBackdrop: true });
+  list.paint({ reset: !restorePage });
+}
+
+function workflowRows(project, items, gap, asOf) {
+  return table(["发生时间", "工作区", "来源", "阶段", "记录", "状态", "编号"], items.map((row) => {
     const item = row.data;
     const outcome = node("span", outcomeNames[item.outcome] || item.outcome);
-    if (item.reason) outcome.append(` · ${item.reason}`);
+    if (item.reason) {
+      const reason = Object.hasOwn(workflowReasons, item.reason) ? workflowReasons[item.reason] : item.reason;
+      outcome.append(` · ${reason}`);
+    }
     if (item.stage === "queue") outcome.append(` · 待发 ${item.pending} · 重试 ${item.retries}`);
     const scope = node("div");
-    for (const [id, label] of [[item.trace, "任务"], [item.receipt, "操作"]]) {
+    const identityGap = item.stage === "check" && item.reason === "hook-identity-missing";
+    for (const [id, label] of identityGap ? [] : [[item.trace, "任务"], [item.receipt, "操作"]]) {
       if (!id || (label === "操作" && id === item.trace)) continue;
-      const entry = button(`${label} ${id.slice(0, 8)}`, () => openWorkflow(project, id), "link");
+      const entry = button(`${label} ${id.slice(0, 8)}`, () => openWorkflow(project, { trace: id, workspace: row.workspace, gap, asOf }), "link");
       entry.title = id;
       scope.append(entry, " ");
     }
+    if (identityGap) scope.append("工作区诊断");
     const operation = workflowOperations[item.operation] || item.operation;
     const versions = [item.previous_version, item.target_version].filter(Boolean);
     const source = item.stage === "queue" ? "本地队列" : usageSources[item.source] || "发布工具";
-    return [preciseStamp(row.observed_at), row.workspace.slice(0, 8), source,
-      workflowStages[item.stage] || item.stage, [operation, versions.join(" → ")].filter(Boolean).join(" · "), outcome, scope];
-  })));
+    const legacyStart = item.source === "codex" && item.stage === "started" && !item.reason;
+    const stage = legacyStart ? "旧版开始记录" : workflowStages[item.stage] || item.stage;
+    return [preciseStamp(row.observed_at), row.workspace.slice(0, 8), source, stage,
+      [identityGap ? "工作区反馈" : operation, versions.join(" → ")].filter(Boolean).join(" · "), outcome, scope];
+  }));
+}
+
+function openWorkflow(project, { trace = "", workspace = "", gap = "", asOf = null } = {}) {
+  const overview = node("div");
+  const list = paginatedList("projectWorkflow", "协作记录", 10, async (page, size) => {
+    const query = new URLSearchParams({ trace, page, page_size: size });
+    if (workspace) query.set("workspace", workspace);
+    if (asOf) query.set("as_of", asOf);
+    const result = await request(`/api/maintainer/projects/${encodeURIComponent(project.id)}/workflow?${query}`);
+    if (workspace && result.workflow.some((row) => row.workspace !== workspace)) {
+      throw new Error("当前服务返回了其他工作区的记录，请核对维护服务版本后再查看本轮明细。");
+    }
+    return { items: { ...result, requestedPage: page }, ...result.pagination };
+  }, (result) => {
+    if (!trace && result.requestedPage === 1) overview.replaceChildren(workflowCoverage(project, result.coverage));
+    return workflowRows(project, result.workflow, gap, asOf);
+  });
   const controls = node("div", null, "toolbar");
   controls.append(button("返回项目", () => openProject(project.id)));
+  if (gap) controls.append(button(`返回${workflowGaps[gap]}任务`, () => openWorkflowGaps(project, gap, asOf, true)));
   if (trace) controls.append(button("查看全部记录", () => openWorkflow(project)));
-  openDialog(`协作记录 · ${project.name}${trace ? ` · ${trace.slice(0, 8)}` : ""}`, [controls, list.element],
+  const intro = trace ? node("p", `仅显示与所选编号关联的阶段记录。${workspace ? `工作区 ${workspace}` : ""}`, "muted") : overview;
+  openDialog(`协作记录 · ${project.name}${trace ? ` · ${trace.slice(0, 8)}` : ""}`, [controls, intro, list.element],
     { closeOnBackdrop: true });
   list.paint({ reset: true });
 }
@@ -2169,10 +2478,6 @@ function snapshotPanel(snapshot) {
   // 旧版工具和采集状态可能取自本地缓存，只展示明确属于本次观察的值。
   const coverage = snap.point_in_time ? snap.coverage : {};
   const tools = snap.point_in_time ? snap.tools : {};
-  const reviewLabels = {
-    ready: "已授权并启用", unapproved: "有待授权项", disabled: "有停用项",
-    mixed: "有待授权和停用项", unknown: "本次未能核实",
-  };
   const review = snap.codex_hook_review;
   const reviewValue = review && review !== "unknown" ? statusPill(reviewLabels[review], review === "ready")
     : reviewLabels[review] || missing;
@@ -2186,8 +2491,10 @@ function snapshotPanel(snapshot) {
   section.append(fields([["Framework版本", nova, "framework"], ["Unity", unity, "unity"], ["上报人", reporter, "reporter"],
       ["操作系统", operatingSystemNames[snap.operating_system] || missing, "system"],
       ["游戏包名", gamePackageNames(snap.application_identifiers), "application-identifiers"],
-      ["钩子追加", snap.codex_hooks ? hookStatus(snap) : missing, "hooks"],
+      ["钩子追加", snap.codex_hooks ? hookStatus(snap) : (snap.codex_hook_evidence ? "本次未能核实" : missing), "hooks"],
+      ["钩子核对依据", hookEvidence(snapshot), "hooks"],
       ["Codex 钩子授权", reviewValue, "hook-review"],
+      ["任务反馈脚本", scriptLabels[snap.codex_hook_script] || missing, "hook-script"],
       ["已启用", snap.enabled ? enabledModuleList(snap.enabled) : missing, "enabled"],
       ...["agent", "codex", "editor"].map((name) => {
         const state = coverage[name];

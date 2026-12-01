@@ -31,6 +31,8 @@ except ImportError:  # pragma: no cover - Unix 的等价实现由 fcntl 提供�
 
 
 FRAMEWORK_PACKAGE_NAME = "com.solotopia.nova.framework"
+# 独立消费任务只分发准确包名；路径、URL 和厂商源码不属于 Framework 导航。
+NAVIGATION_PACKAGE = re.compile(r"com\.solotopia\.nova\.framework\.(?:(?:sdk|kit)(?:\.[a-z0-9][a-z0-9-]*)+|memory\.protection)")
 PROJECT_SKILL_ID_PREFIX = "nova-project-"
 CATALOG_FILE_NAME = "catalog.json"
 STATE_FILE_NAME = "nova-skills.lock.json"
@@ -1179,7 +1181,7 @@ def execution_coverage_report(
         task_id = task["id"]
         task_errors: list[str] = []
         task_fields = {"id", "goal", "skill", "reference", "functions", "execution", "verification"}
-        if not task_fields.issubset(task) or set(task) - task_fields - {"profile"}:
+        if not task_fields.issubset(task) or set(task) - task_fields - {"profile", "packageCandidates"}:
             task_errors.append("任务仅声明目标、Skill引用、函数范围、执行方式和验收，不复制安全契约或已完成状态")
         if task_id in task_ids:
             task_errors.append("任务 ID 重复")
@@ -1222,7 +1224,15 @@ def execution_coverage_report(
         if isinstance(reference, str) and (reference.startswith((".nova/", ".agents/")) or "/Minds/" in reference):
             task_errors.append("消费任务 reference 须指向当前执行入口，不得用开发仓规则、投影或 Minds 历史条目替代")
         functions = task.get("functions")
-        if not isinstance(functions, list) or not functions or any(not isinstance(x, str) or re.fullmatch(r"[^#]+#.+", x) is None for x in functions):
+        packages = task.get("packageCandidates", [])
+        if (not isinstance(packages, list) or any(not isinstance(name, str) or not NAVIGATION_PACKAGE.fullmatch(name) for name in packages)
+                or len(packages) != len(set(packages))):
+            task_errors.append("packageCandidates 必须是唯一的独立包名称列表")
+            packages = []
+        # 开发真源始终要求准确函数；仅分发副本可用包文档导航承接独立发行的实现。
+        external_navigation = packages and agents_root != project_root / "Assets/Framework/Agents"
+        if (not isinstance(functions, list) or (not functions and not external_navigation)
+                or any(not isinstance(x, str) or re.fullmatch(r"[^#]+#.+", x) is None for x in functions)):
             task_errors.append("任务 functions 需非空精确函数 ID 数组")
             functions = []
         elif len(functions) != len(set(functions)):

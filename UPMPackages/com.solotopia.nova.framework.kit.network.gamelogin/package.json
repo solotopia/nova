@@ -1,6 +1,6 @@
 {
   "name": "com.solotopia.nova.framework.kit.network.gamelogin",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "coreVersion": "1.0.0",
   "displayName": "Nova Framework - Kit - Network - GameLogin",
@@ -24,6 +24,6 @@
     "com.solotopia.luban": "10.1.0"
   },
   "nova": {
-    "releaseTime": "2026-11-13T07:08:04Z"
+    "releaseTime": "2026-12-01T06:28:00Z"
   }
 }

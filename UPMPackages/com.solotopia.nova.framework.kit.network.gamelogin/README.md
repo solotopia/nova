@@ -1,7 +1,7 @@
 # Nova Framework - Kit - Network - GameLogin
 
 > 包名：`com.solotopia.nova.framework.kit.network.gamelogin`
-> 当前版本：`0.2.0`
+> 当前版本：`0.2.1`
 
 登录业务网络模块，封装登录协议及相关协议类型
 
@@ -13,13 +13,13 @@
 
 ```json
 "dependencies": {
-  "com.solotopia.nova.framework.kit.network.gamelogin": "0.2.0"
+  "com.solotopia.nova.framework.kit.network.gamelogin": "0.2.1"
 }
 ```
 
 ## 示例工程
 
-在 Package Manager 中导入 `GameLoginDemo`，再从实际导入目录打开同名场景；命名空间为 `NovaFramework.Kit.Network.GameLogin.Samples`。源码开发态的来源由本包 [示例清单](nova-samples.json) 的 `sourceDir` 标明，不作为消费项目的固定导入位置。
+在 Package Manager 中选择本包，打开 Samples 页签，导入 `GameLoginDemo` 后从导入目录打开同名场景。运行时示例代码的命名空间为 `NovaFramework.Kit.Network.GameLogin.Samples.Runtime`。已安装包的 [package.json](package.json) 在 `samples` 中列出该示例。
 
 ## 维护
 

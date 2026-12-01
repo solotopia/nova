@@ -191,7 +191,7 @@ MainDemo 实际导入根下的 `PSD2UGUI/` 是随公开 MainDemo 提供的可选
 
 `SamplePathManifest` 的字段 getter 只是读取配置，`RewriteTargets` 返回底层列表的只读接口而非独立快照。`SamplePathRewriter` 在 Editor 域加载后延迟检查并按清单改写导入路径，匹配完整目录前缀，兼容 Windows 分隔符和 JSON 转义；已经指向目标或名称相似的其它目录保持不变。重写目标限定在当前 Sample 内，并能找到暂存到 `Authoring~` 或已恢复原位的文件，避免缺插件时漏掉配置、编辑树和 `.ui.asset`。两处同时存在会拒绝猜测；外部自定义路径不匹配开发前缀，保持原值。它不是跨文件事务，也不提供通用符号链接安全保证。文件未齐时有界重试，不等于持续监听所有导入；标记只用于内部重写状态，不证明资产绑定正确。已有自动工具的资产文本写入不能成为 Agent 手工改写 YAML 的先例，实际资产维护仍经 Editor/MCP。
 
-导入准备还会先检查清单的 `GeneratedDirectories`，即使已有重写完成标记也会恢复缺失的生成目录。开发态 [nova-samples.json](../../nova-samples.json) 的 `generatedDirectories` 是发布声明，发布器将它写入暂存 Sample 的 `m_GeneratedDirectories`；旧清单默认空列表，不猜测或创建普通资源目录。当前各 Sample 声明 `Dlls/AOTMetas` 和 `Dlls/GameDlls`。发布仅保留这些目录的骨架、文件夹 `.meta` 与隐藏占位 `.nova-keep`，排除声明范围内的本机 DLL 输出；占位不作为 Unity 资产或 YooAsset 资源收集。其他位置的合法程序集、数据和插件保持原内容。
+导入准备还会先检查清单的 `GeneratedDirectories`，即使已有重写完成标记也会恢复缺失的生成目录。发布器按开发态 `nova-samples.json` 的 `generatedDirectories` 填写随包 Sample 清单的 `m_GeneratedDirectories`。项目组可在实际导入目录的 `Editor/SamplePathManifest.asset` 核对。旧清单默认空列表，不猜测或创建普通资源目录。当前各 Sample 声明 `Dlls/AOTMetas` 和 `Dlls/GameDlls`。发布仅保留这些目录的骨架、文件夹 `.meta` 与隐藏占位 `.nova-keep`，排除声明范围内的本机 DLL 输出；占位不作为 Unity 资产或 YooAsset 资源收集。其他位置的合法程序集、数据和插件保持原内容。
 
 目录准备仅限当前清单所属的 `Assets/Samples/` 根下，拒绝越界、符号链接、非法相对路径及同名文件，通过 `AssetDatabase` 注册并核验目录，不覆盖已有文件，不修改工作区绑定。该限制只约束新目录准备，不扩展为旧字符串重写器的通用安全保证。单个失效清单只报告自身问题，不阻断其他有效 Sample。目录存在仅证明 Editor 模拟采集可访问该路径；缺少普通源资产仍是错误，必需 DLL 的生成、复制、正式资源构建与 Player/设备验收仍须独立完成。
 

@@ -82,7 +82,7 @@ python3 -B provision.py --output /absolute/managed/nova-issues
 
 侧栏红色数字表示还有多少项待查看。「项目」按项目数，「问题」按问题数，「使用记录」按项目、模块和操作分组，只提醒近 30 天的上报。一个项目、问题或操作组收到多条上报时，侧栏计 1。
 
-有未读上报的条目名称旁显示红点。打开项目或问题详情会将该条目标为已读。操作流水可逐行标为已读。操作组内的未读条目全部查看后，侧栏数字减 1。同一浏览器按账号保留已读进度，首次登录从当时的数据开始计数。
+有未读上报的条目名称旁显示红点。打开项目或问题详情会将该条目标为已读。打开「使用记录」后，已展示过的操作行会在下次自动或手动刷新时清除红点，也可点击红点立即标为已读。筛选隐藏、未翻到的行和新收到但尚未展示的记录继续保留提醒。一个操作组的未读行全部看过后，侧栏数字减 1。同一浏览器按账号保留已读进度，首次登录从当时的数据开始计数。
 
 项目详情在本次打开期间保留变化红点。环境快照与同一工作区的前一份快照比较，新增快照的标题及变更字段分别提示。首份快照只在标题提示。最近钩子运行、工程实施中的配置或连接变化，以及新增项目构建结果也在对应位置提示。Unity MCP 状态发生变化时才新增提醒。
 
@@ -94,15 +94,19 @@ python3 -B provision.py --output /absolute/managed/nova-issues
 
 「总览」的项目上报和「项目」列表各显示一个 Framework 版本和 Unity 版本。「Framework版本」取最近一次实施上报中 Unity Editor 实际载入的有效版本，缺少该记录时显示「待上报」。Unity 取最近一次环境快照中的有效版本。点击团队列的「设置团队」或「修改」保存便于识别的团队名称，留空即可清除。自动登记的新项目团队留空。服务升级时清空旧自动登记项目的默认团队占位。
 
+「总览 → 项目上报」和侧栏「项目」均可按团队、Framework 版本、Unity 版本组合筛选，两页分别保留勾选。「项目」页还可叠加「上报时间」和「仅未读」。三个下拉框默认全选，取消「全部」后可只勾选想看的值。同一栏勾选多个值会一起显示，不同栏的条件同时生效。候选值取自所有项目，未设置团队或缺少版本的项目也能单独筛选。修改筛选后从结果的第一页显示。
+
 项目详情的「环境快照」按采集时间倒序排列，默认每页 10 条。标题显示该次的 Unity 版本、Nova 版本、上报人和采集时间。「最近环境上报」也按采集时间取最新一份，项目页可查看近 24 小时采集并上报的快照数。展开可看两项版本、游戏包名和「钩子追加」。新版快照优先使用当时 Editor 实际载入的 Framework 版本，旧快照沿用自己的已解析包版本。包名来自 Unity Player Settings。
 
 将鼠标移到新版快照标题可查看采样起止时间。Editor 在这段时间检查 Unity CLI 与当前工程的连接，读取 Unity MCP 桥接状态，并保存各自结果。后续心跳、离线补发和重新打开页面都不会改变这些值。旧快照缺少当次依据的工具和采集状态显示「本次未采集」。
 
-「钩子追加」显示该份快照的配置状态和数量，例如「已加全（6/6）」「待追加（0/6）」或「不完整（5/6）」。总数按该次 Framework 提供的钩子核对，已加数量按匹配的定义和校验通过的绑定脚本计数。「Codex 钩子授权」取采样时 Codex 对该工程五个反馈钩子的审查结果。「Codex 钩子执行」只有在本次采样期间观测到同一工作区实际处理新事件时才显示「本次已观测到执行」。已核对且没有新执行证据时显示「本次未观测到执行」。缺少当次观察时显示「本次未采集」。
+「钩子追加」显示该份快照的配置状态和数量，例如「已加全（6/6）」「待追加（0/6）」或「不完整（5/6）」。总数按该次 Framework 提供的钩子核对，已加数量按匹配的定义和校验通过的绑定脚本计数。「Codex 钩子授权」取采样时 Codex 对该工程五个反馈钩子的审查结果。「Codex 钩子执行」只有在本次采样期间观测到同一工作区实际处理新事件时才显示「本次已观测到执行」。已核对且没有新执行证据时显示「本次未观测到执行」。缺少当次观察时显示「本次未采集」。「任务反馈脚本」单列五个基础反馈钩子实际绑定的脚本与当时安装包是否一致。旧脚本可能缺少部分任务收尾记录；缺少定义或脚本显示缺失，未能完成核对显示「本次未能核实」。旧快照未采集的字段保留原状。
+
+排查 0/6 时，先核对工作区和采样时间。带诊断证据的快照给出文件检查结果与 Editor 最近一次准备结果。读到 Nova 定义时，可查看每项是否匹配、绑定脚本是否存在且通过校验；宿主审查失败时可查看已采集的原因。修复后对照同一工作区的下一份快照。其他数据的证据覆盖、告警与恢复验收见[异常取证与处理方案](ANOMALY_DIAGNOSIS.md)。
 
 自动登记的「标识」通常由 `auto-` 和 Unity 工程的 `productGUID` 组成，用于把同一工程的多份上报归到同一项目。工作区编号由 Nova 在当前本地工程首次初始化上报时随机生成，用于识别各工程副本。两者保存在工程的 `Library/Nova/Issues/agent.sqlite3`。
 
-当工程 Git `origin` 与服务指定的公司 GitLab 主机匹配时，工作站在环境检查中复用个人 SSH 认证，取 GitLab 返回的 `@用户名`。快照只携带用户名。查询失败时显示「暂无公司账号」。旧快照中的 Git 签名可在「上报人」的悬停提示中查看。
+当工程 Git `origin` 与服务指定的公司 GitLab 主机匹配时，工作站在环境检查中复用个人 SSH 认证，取 GitLab 返回的 `@用户名`。Windows 上，系统 SSH 无法启动或公钥认证被拒时，还会尝试 Git for Windows 自带的 SSH。主机校验失败时结束查询。维护台对缺少用户名的快照显示「本次未取得公司账号」，旧快照里的 Git 签名仍可在「上报人」的悬停提示中查看。工作站核对方法见[项目组使用说明](../../Assets/Framework/Docs/Onboarding/NOVA_ISSUES.md)。
 
 「操作系统」显示上报机器运行 Unity Editor 所用的 macOS、Windows 或 Linux。旧快照缺少该字段时显示「本次未采集」。
 
@@ -134,7 +138,7 @@ python3 -B provision.py --output /absolute/managed/nova-issues
 
 「Editor 驱动操作」和「Codex 驱动操作」按每次操作的发起证据分别排行。例如同一次本地化导出由 Codex 发起、Unity 执行，归入 Codex 一次。专项工具可按父 Action 的执行编号关联来源。未能确认发起方的新旧记录均保留在明细，两个排行均显示这类记录的条数，并只对各自已确认的操作计算表内占比。所选项目在该来源有过上报、当前筛选次数为零的操作显示「有历史记录」。使用排行中的「操作类型」仍按当前范围的全部上报条数计算占比。
 
-项目详情的「协作记录」展示最近 30 天发生的任务阶段、查阅和操作回执，也收录 Editor 启动、Framework 升级、队列恢复及正式发布的结果。按任务或操作编号查看相关记录。
+项目详情的「协作记录」按工作区显示最近 30 天收到的 Codex 请求数、未匹配入口数、尚缺收尾和已有执行回执的轮次。工作区同时列出最近一次 Editor 快照，以及窗口内最近一次明确受限的采样。采样时间只能证明当时的状态。旧版开始记录、缺请求的后续步骤和无法关联到轮次的回调另列。点击未匹配、缺收尾或收尾时缺执行回执的数量，能分页找到相应轮次，再点编号查看该工作区的阶段记录。同一轮可以既有某项操作的回执，又缺少另一项的回执。项目实际总任务数未知。明细也保留 Editor 启动、Framework 升级、队列恢复及正式发布记录。
 
 ## 接口
 
@@ -164,7 +168,7 @@ python3 -B provision.py --output /absolute/managed/nova-issues
 | `POST /api/maintainer/issues/batch` | 登录后提交 `action`（`update` 或 `delete`）和本页选中的 `issues`（每项含 `id`、`revision`，最多 200 项）。更新时传 `changes`，可选 `status`、`assignee`、`note`。省略字段保留原值，空负责人表示取消分配。成功返回 `count`，版本冲突或记录缺失时整批回滚。 |
 | `DELETE /api/maintainer/issues/<id>` | 登录后删除问题及其发生记录和处理记录。 |
 | `GET /api/maintainer/projects/<id>` | 登录后读取项目详情，包括环境快照及各工作区最新的钩子运行记录。 |
-| `GET /api/maintainer/projects/<id>/workflow` | 登录后分页读取协作记录。传 `trace` 可匹配任务或操作回执。 |
+| `GET /api/maintainer/projects/<id>/workflow` | 登录后分页读取协作记录。不筛选的首页附带最近 30 天的工作区汇总 `coverage`。传 `gap` 可分页查看未匹配入口（`unmatched`）、缺收尾（`missing_terminal`）或缺执行回执（`missing_execution_receipt`）的轮次。分页沿用汇总的截止时间 `as_of`。传 `workspace` 和 `trace` 可核对该工作区的任务或操作回执。 |
 | `GET /api/maintainer/projects/<id>/snapshots` | 登录后按采集时间倒序查看项目快照及当时的 Unity MCP 状态。使用 `page` 和 `page_size` 翻页，默认每页 10 条。 |
 | `DELETE /api/maintainer/projects/<id>` | 登录后删除项目及关联工作区和上报。 |
 | `POST /api/maintainer/projects/<id>/team` | 登录后保存项目团队名称 `team`，用编辑时读到的 `previous_team` 校验并发修改。 |
@@ -172,9 +176,11 @@ python3 -B provision.py --output /absolute/managed/nova-issues
 
 上报信封包含 `version=1`、`id`、`workspace`、`observed_at`、`kind` 和 `data`。两项 ID 为 32 位小写十六进制，时间为 Unix 秒。接收成功返回 `accepted`、原 `id` 和接收时间，Issue 同时返回编号。同一项目同一上报 ID 重试返回原回执。相同 ID 内容不同返回 409。
 
-`project_snapshot_details` 表示可接收 `application_identifiers` 和 `codex_hooks`。环境快照也可携带 `gitlab_username` 和 `operating_system`，后者由 `snapshot_operating_system` 声明支持。`snapshot_version_and_hook_counts` 表示可接收 `editor_framework` 和 `codex_hook_counts`，分别为 Editor 实际载入的 Framework 版本和匹配脚本的已加、应加数量。`point_in_time_snapshots` 表示支持当前采样结果，包括采样起点、Codex 授权、当次工具连接和注册包的兼容版本。服务声明支持后，本机按原编号、原时间和原内容补发待传快照。
+`project_snapshot_details` 表示可接收 `application_identifiers` 和 `codex_hooks`。环境快照也可携带 `gitlab_username` 和 `operating_system`，后者由 `snapshot_operating_system` 声明支持。`snapshot_version_and_hook_counts` 表示可接收 `editor_framework` 和 `codex_hook_counts`，分别为 Editor 实际载入的 Framework 版本和匹配脚本的已加、应加数量。`point_in_time_snapshots` 表示支持当前采样结果，包括采样起点、Codex 授权、当次工具连接和注册包的兼容版本。`snapshot_hook_script` 表示支持按采样时的绑定脚本保存 `codex_hook_script`。服务声明支持后，本机按原编号、原时间和原内容补发待传快照。
 
 `workflow_monitoring` 表示支持协作回执、批处理与桌面端构建结果，以及新接入的 Editor Play 模块。旧服务运行期间，这些报告在本地等待服务升级。
+
+`snapshot_hook_evidence` 表示可接收现场快照的 `codex_hook_evidence`。服务端只接受约定的检查项和原因码，并校验逐项结果与计数一致。只要诊断结果改变，即使计数相同也可形成新快照。已有快照按原记录展示。更新服务和客户端的顺序见[上线验收](ANOMALY_DIAGNOSIS.md#分步接入和上线验收)。
 
 服务声明 `compact_reports` 后，新报告的包清单携带标识、版本和来源，现场快照可另带最新兼容版本，问题省去旧优先级，工作区实施快照以实际载入版本为准。升级过程仍携带请求目标版本。旧客户端原有格式继续可用，失败重试沿用已入队的原编号和正文。服务确认编号后，本地删掉正文并保留短回执供去重。
 

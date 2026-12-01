@@ -81,14 +81,15 @@ DETOUR = re.compile(r"手工|临时绕|绕行|规避|workaround", re.I)
 FRAMEWORK_FINDING = re.compile(r"Nova.{0,14}(?:框架|协作体系|工具链).{0,20}(?:缺陷|缺口|遗漏|异常|不一致)", re.I)
 CONFIRMED_FRAMEWORK_FINDING = re.compile(
     r"(?<!无)(?<!未)(?<!非)已(?:确认|证实)\s*(?:为|是)?\s*"
-    r"(?:(?:一|两|多)(?:个|项)\s*)?(?:Nova\s*(?:框架|协作体系|工具链)|框架(?:侧|层)?|Framework)\s*"
+    r"(?:(?:[0-9一二两三四五六七八九十多]+)(?:个|项)\s*)?(?:Nova\s*(?:框架|协作体系|工具链)|框架(?:侧|层)?|Framework)\s*"
     r"(?:问题|缺陷|缺口|遗漏|异常|不一致)"
     r"|(?:Nova\s*框架|框架侧)(?:问题|缺陷|根因)(?:已确认|已证实)|框架侧待修复", re.I
 )
 FINDING_TASK_CONTEXT = (
     "Nova 自动反馈：执行任务的 Agent 在核实框架问题后，按当前任务授权和反馈状态，立即依实际解析的 "
     "Framework 包内 Docs/Onboarding/NOVA_ISSUES.md 调用 finding 提交脱敏证据。业务已完成或已经绕行时同样处理。"
-    "收尾按上报编号检查已送达或待补传状态。证据不足的线索保留在本机。"
+    "收尾逐项核对已送达或待补传的编号。已确认问题时单列「Nova 反馈回执（N 项）：编号1 编号2」，"
+    "N 为本轮已确认的问题数，编号使用各项 finding 返回的 report_id。证据不足的线索保留在本机。"
 )
 HOOK_EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt"}
 ACTION_ID = re.compile(r"nova\.project\.([a-z0-9][a-z0-9-]*)\.[a-z0-9][a-z0-9_.-]*\Z")
@@ -114,6 +115,25 @@ NOVA_CLI_CHECKS = {
 }
 ACTION_JOB_STATES = ("queued", "running", "completed", "interrupted", "expired")
 HOOK_REVIEW_STATES = ("ready", "disabled", "unapproved", "mixed", "unknown")
+HOOK_SCRIPT_STATES = ("current", "outdated", "missing", "unknown")
+HOOK_EVIDENCE_EVENTS = HOOK_EVENTS | {"UnityMcp"}
+HOOK_ABSENT_CONFIG = {"missing_file", "missing_hooks", "no_nova"}
+HOOK_UNREADABLE_CONFIG = {"invalid_json", "invalid_shape", "too_large", "unsafe_path", "access_denied", "io_error"}
+HOOK_PREPARE_CODES = {
+    "not_observed", "current", "updated", "no_repository", "git_unavailable", "git_timeout", "git_process_error",
+    "config_path_conflict",
+    "config_tracked", "custom_config", "invalid_config", "access_denied", "io_error", "script_path_conflict",
+    "script_modified", "package_script_missing", "config_changed", "explicit_include", "exclude_unverified",
+    "exclude_link", "not_ignored", "ledger_unavailable",
+}
+HOOK_PROBE_CODES = {
+    "definitions_incomplete", "definitions_ambiguous", "ambiguous_native_entry", "not_discovered", "codex_unavailable",
+    "definitions_changed", "probe_timeout", "probe_failed", "python_unavailable", "invalid_response", "project_unavailable",
+}
+HOOK_ENTRY_CODES = {
+    "verified", "missing_entry", "definition_mismatch", "script_missing", "script_path_conflict",
+    "script_digest_mismatch", "access_denied", "io_error",
+}
 
 
 SCHEMA = """
@@ -127,6 +147,30 @@ CREATE TABLE IF NOT EXISTS turn_findings (
     turn_id TEXT NOT NULL, report_id TEXT NOT NULL,
     PRIMARY KEY(turn_id, report_id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS turn_routes (
+    turn_id TEXT NOT NULL, route TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', actual INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(turn_id, route)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS turn_execution_targets (
+    turn_id TEXT NOT NULL, route TEXT NOT NULL, action TEXT NOT NULL, PRIMARY KEY(turn_id,route,action)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS turn_tool_receipts (
+    turn_id TEXT NOT NULL, operation TEXT NOT NULL, invocation TEXT NOT NULL, received INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,operation,invocation)
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS discard_turn_observation AFTER DELETE ON turns
+BEGIN
+    DELETE FROM turn_execution_targets WHERE turn_id=OLD.id;
+    DELETE FROM turn_tool_receipts WHERE turn_id=OLD.id;
+END;
+CREATE TABLE IF NOT EXISTS turn_review_reminders (
+    turn_id TEXT PRIMARY KEY, expected_count INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TRIGGER IF NOT EXISTS discard_turn_routes AFTER DELETE ON turns
+BEGIN
+    DELETE FROM turn_routes WHERE turn_id=OLD.id;
+    DELETE FROM turn_review_reminders WHERE turn_id=OLD.id;
+END;
 CREATE TRIGGER IF NOT EXISTS discard_turn_findings AFTER DELETE ON turns
 BEGIN
     DELETE FROM turn_findings WHERE turn_id=OLD.id;
@@ -300,26 +344,27 @@ def gitlab_username(root):
     if origin_host.lower() != host.lower():
         return ""
 
+    arguments = ["-nT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+                 "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no",
+                 "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=3", "-o", "ConnectionAttempts=1"]
+    if port:
+        arguments.extend(("-p", str(port)))
+    arguments.append(f"git@{host}")
     ssh = shutil.which("ssh")
-    if not ssh and sys.platform == "win32":
-        result = run_readonly(["git", "--no-optional-locks", "--exec-path"], root)
-        if result is not None and result.returncode == 0:
+    result = run_readonly([ssh, *arguments], root, timeout=4) if ssh else None
+    # Windows 的系统 SSH 与 Git 自带 SSH 可能使用不同的认证代理；主机校验失败或超时均不重试。
+    denied = result is not None and result.returncode == 255 and b"Permission denied (publickey" in result.stderr
+    if sys.platform == "win32" and (not ssh or denied):
+        location = run_readonly(["git", "--no-optional-locks", "--exec-path"], root)
+        if location is not None and location.returncode == 0:
             try:
-                exec_path = Path(result.stdout.decode("utf-8").strip())
+                exec_path = Path(location.stdout.decode("utf-8").strip())
                 if exec_path.is_absolute() and len(exec_path.parents) >= 3:
-                    bundled_ssh = exec_path.parents[2] / "usr" / "bin" / "ssh.exe"
-                    if bundled_ssh.is_file():
-                        ssh = str(bundled_ssh)
+                    bundled = exec_path.parents[2] / "usr" / "bin" / "ssh.exe"
+                    if bundled.is_file() and (not ssh or bundled != Path(ssh)):
+                        result = run_readonly([str(bundled), *arguments], root, timeout=4)
             except (OSError, ValueError):
                 pass
-    if not ssh:
-        return ""
-    command = [ssh, "-nT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
-               "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no",
-               "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=3", "-o", "ConnectionAttempts=1"]
-    if port:
-        command.extend(("-p", str(port)))
-    result = run_readonly([*command, f"git@{host}"], root, timeout=4)
     if result is None or result.returncode != 0:
         return ""
     welcome = GITLAB_WELCOME.search(result.stdout + b"\n" + result.stderr)
@@ -448,8 +493,8 @@ def enqueue(db, kind, value, report_id=None, observed_at=None):
     identifier = report_id or uuid.uuid4().hex
     event = {"version": 1, "id": identifier, "workspace": state(db, "workspace"),
              "observed_at": observed_at or now(), "kind": kind, "data": value}
-    db.execute("INSERT OR IGNORE INTO outbox (id,payload,ready_at) VALUES (?,?,?)",
-               (identifier, compact(event), now()))
+    return db.execute("INSERT OR IGNORE INTO outbox (id,payload,ready_at) VALUES (?,?,?)",
+                      (identifier, compact(event), now())).rowcount == 1
 
 
 def prune_delivered_reports(db):
@@ -485,6 +530,73 @@ def package_type(value):
     }.get(str(value).lower(), "unknown")
 
 
+def local_package_path(packages, binding):
+    """按 Unity manifest 所在目录解析本机 file: 绑定，不访问 UNC 主机。"""
+    if not isinstance(binding, str) or not binding.startswith("file:"):
+        return None
+    value = urllib.parse.unquote(binding[5:])
+    if value.startswith("///"):
+        value = value[2:]
+    elif value.startswith("//localhost/"):
+        value = value[len("//localhost"):]
+    if not value or "\x00" in value or value.replace("\\", "/").startswith("//"):
+        return None
+    if os.name == "nt" and re.match(r"^/[a-zA-Z]:/", value):
+        value = value[1:]
+    try:
+        return (packages / value).resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def resolved_nova_package(root, package, *, allow_unlocked_local=False):
+    """从有效绑定核实 Nova 包身份与版本，未解析、指向冲突或多个匹配时保留未知。"""
+    if not isinstance(package, str) or not re.fullmatch(re.escape(FRAMEWORK) + r"(?:\.[a-z0-9][a-z0-9-]*)*", package):
+        return None, None
+    manifest, locks = package_data(root)
+    entry = locks.get(package, {})
+    if not isinstance(entry, dict):
+        return None, None
+    declared = manifest.get(package)
+    locked = entry.get("version")
+    source = entry.get("source")
+    packages = root / "Packages"
+    expected = None
+    unlocked = allow_unlocked_local and not entry
+    if source == "embedded" or (unlocked and (packages / package / "package.json").is_file()):
+        candidates = [packages / package]
+    elif source == "local" or unlocked:
+        path = local_package_path(packages, locked if entry else declared)
+        if path is None or (declared is not None and local_package_path(packages, declared) != path):
+            return None, None
+        candidates = [path]
+    elif source in ("registry", "git"):
+        candidates = (root / "Library/PackageCache").glob(package + "@*")
+        if declared is not None and declared != locked:
+            return None, None
+        if source == "registry":
+            expected = version(locked)
+            if expected == "unknown":
+                return None, None
+        else:
+            revision = entry.get("hash")
+            if not isinstance(revision, str) or not re.fullmatch(r"[a-fA-F0-9]{7,64}", revision):
+                return None, None
+            candidates = [p for p in candidates if re.fullmatch(r"[a-fA-F0-9]{7,64}", p.name.split("@")[-1])
+                          and revision.lower().startswith(p.name.split("@")[-1].lower())]
+    else:
+        return None, None
+    matches = []
+    for candidate in candidates:
+        if candidate.is_symlink() or (candidate / "package.json").is_symlink():
+            continue
+        metadata = read_json(candidate / "package.json", 96 << 10)
+        installed = version(metadata.get("version"))
+        if metadata.get("name") == package and installed != "unknown" and expected in (None, installed):
+            matches.append((installed, candidate.resolve()))
+    return matches[0] if len(matches) == 1 else (None, None)
+
+
 def local_framework(root, manifest, locked):
     declared = manifest.get(FRAMEWORK)
     candidates = [root / "Packages" / FRAMEWORK]
@@ -499,29 +611,50 @@ def local_framework(root, manifest, locked):
 
 
 def resolved_framework(root, db, *, current_only=False):
-    manifest, locked = package_data(root)
-    installed, path = local_framework(root, manifest, locked)
+    """优先核对当前物理包。旧 Editor 的注册位置仅作为额外证据，不能推翻已知绑定。"""
+    installed, path = resolved_nova_package(root, FRAMEWORK, allow_unlocked_local=True)
     if path is not None:
         return installed, path
-    source = None if current_only else state(db, "editor_source")
-    if isinstance(source, str) and Path(source).is_absolute():
-        candidate = Path(source).resolve()
-        metadata = read_json(candidate / "package.json", 96 << 10)
-        locked_version = locked.get(FRAMEWORK)
-        expected = version(locked_version.get("version")) if isinstance(locked_version, dict) else "unknown"
-        found = version(metadata.get("version"))
-        if metadata.get("name") == FRAMEWORK and found != "unknown" and expected in ("unknown", found):
+    manifest, locked = package_data(root)
+    entry = locked.get(FRAMEWORK)
+    tarball = isinstance(entry, dict) and entry.get("source") == "localtarball"
+    if current_only and not tarball:
+        return None, None
+    # registry / local / embedded / git 都有可直接核实的来源；有冲突时不回落到上次的路径。
+    if isinstance(entry, dict) and entry.get("source") in ("registry", "local", "embedded", "git"):
+        return None, None
+    source = state(db, "editor_source")
+    if not isinstance(source, str) or not Path(source).is_absolute():
+        return None, None
+    candidate = Path(source).resolve()
+    metadata = read_json(candidate / "package.json", 96 << 10)
+    found = version(metadata.get("version"))
+    declared = manifest.get(FRAMEWORK)
+    if metadata.get("name") != FRAMEWORK or found == "unknown":
+        return None, None
+    if tarball:
+        # 压缩包的锁定版本是 file: 路径；沿用 Editor 实际注册的解包目录，绑定变化后等候新采样。
+        packages = root / "Packages"
+        archive = local_package_path(packages, entry.get("version"))
+        editor = state(db, "editor", {})
+        registered = any(item.get("id") == FRAMEWORK and item.get("version") == found and
+                         item.get("source") == "local" and item.get("evidence") == "registered"
+                         for item in editor.get("packages", []) if isinstance(item, dict))
+        if (not registered or archive is None or not archive.is_file() or
+                (declared is not None and local_package_path(packages, declared) != archive) or
+                candidate.parent != (root / "Library/PackageCache").resolve() or
+                not candidate.name.startswith(FRAMEWORK + "@")):
+            return None, None
+        inputs = (archive, packages / "manifest.json", packages / "packages-lock.json", candidate / "package.json")
+        try:
+            latest_change = max(item.stat().st_mtime for item in inputs)
+        except OSError:
+            return None, None
+        if latest_change <= editor.get("at", 0):
             return found, candidate
-    lock = locked.get(FRAMEWORK)
-    expected = version(lock.get("version")) if isinstance(lock, dict) else "unknown"
-    if isinstance(lock, dict) and lock.get("source") == "registry" and expected != "unknown":
-        matches = []
-        for candidate in (root / "Library" / "PackageCache").glob(f"{FRAMEWORK}@*"):
-            metadata = read_json(candidate / "package.json", 96 << 10)
-            if metadata.get("name") == FRAMEWORK and metadata.get("version") == expected:
-                matches.append(candidate.resolve())
-        if len(matches) == 1:
-            return expected, matches[0]
+        return None, None
+    if declared == found:
+        return found, candidate
     return None, None
 
 
@@ -577,20 +710,76 @@ def report_editor_environment(root, db, data, stamp, observation_id=None):
                    "enabled" if "enabled" in data else "",
                    "application_identifiers" if "application_identifiers" in data else "",
                    data["coverage"].get("codex", "")))
+    if "codex_hook_script" in data:
+        fields.extend(("codex_hook_script", data["codex_hook_script"]))
+    if "codex_hook_evidence" in data:
+        evidence = data["codex_hook_evidence"]
+        fields.extend(("codex_hook_evidence", "\n".join(f"{key}={evidence[key]}" for key in sorted(evidence))))
     signature = event_id(*fields)
     if previous.get("hash") != signature:
         enqueue(db, "snapshot", data, report_id, stamp)
     save(db, ENVIRONMENT_REPORT_KEY, {"hash": signature, "checked_at": stamp})
 
 
-def expected_route(prompt):
-    if re.search(r"不(?:要|用|走|执行).{0,10}(?:Nova|导出|运行|构建)|仅(?:分析|解释|查看|检查)|"
-                 r"(?:如何|怎么|是否).{0,12}(?:导出|生成|运行)", prompt, re.I):
-        return None
-    for route in ROUTES:
-        if f"${route[0]}" in prompt or re.search(route[3], prompt, re.I):
-            return route
-    return None
+def task_phrase(text):
+    """只忽略口语量词、空白和句末标点，不使用相似度或零散关键词推定操作。"""
+    return re.sub(r"\s|[。.!！]|(?:一?个)(?=[\u3400-\u9fff])", "", text.casefold())
+
+
+def catalog_task_phrases(package):
+    """从当前安装包已有目标和明确示例建立本次轻量词表，同句有多个解释时保持未知。"""
+    phrases = {}
+    tasks = read_json(package / "Agents/coverage.json", 8 << 20).get("userTasks", []) if package else []
+    for task in tasks if isinstance(tasks, list) else ():
+        if not isinstance(task, dict) or not SKILL_ID.fullmatch(string(task.get("skill"), 120)):
+            continue
+        goal = string(task.get("goal"), 2000)
+        examples = re.split(r"例如|比如", goal)[1:]
+        variants = [goal, re.split(r"[，,。；;]", goal, maxsplit=1)[0]]
+        variants.extend(phrase for example in examples for phrase in re.split(r"[，,、。；;]|或(?:者)?", example))
+        for phrase in set(task_phrase(variant) for variant in variants):
+            if len(phrase) >= 4:
+                phrases[phrase] = task if phrase not in phrases else None
+    return phrases
+
+
+def expected_routes(prompt, root, db):
+    """返回已匹配入口和需要执行的实际目标。只读、歧义及未知操作不据此推定应有写入。"""
+    excluded = re.compile(r"不(?:要|用|走|执行|必|需)|无需|暂缓|先别|暂不|仅(?:分析|解释|查看|检查)|"
+                          r"只(?:分析|解释|查看|检查)|如何|怎么|是否|能否|\b(?:how to|do not|don't)\b", re.I)
+    skills, write_targets = [], set()
+    _, package = resolved_framework(root, db)
+    phrases = catalog_task_phrases(package)
+    for clause in re.split(r"[。！？!?；;\n]|，(?:但|同时|然后)", prompt):
+        if excluded.search(clause):
+            continue
+        explicit = re.findall(r"\$(nova-project-[a-z0-9-]+)", clause)
+        candidates = [route[0] for route in ROUTES if re.search(route[3], clause, re.I)]
+        write_targets.update((skill, ROUTE_BY_SKILL[skill][2]) for skill in candidates)
+        candidates.extend(explicit)
+        task = phrases.get(task_phrase(re.sub(r"^\s*(?:请(?:帮我)?|帮我)", "", clause)))
+        if task:
+            skill = task["skill"]
+            candidates.append(skill)
+            execution = task.get("execution")
+            if isinstance(execution, dict) and execution.get("mode") in ("business-integration", "controlled", "external-host"):
+                # 普通业务接线没有单一 Action。只有受控任务明确唯一直接 Action 时，才由该回执证明执行。
+                actions = [item.get("entry") for item in execution.get("adapters", []) if isinstance(item, dict)
+                           and item.get("kind") == "agent-action" and item.get("relation") == "direct"
+                           and ACTION_ID.fullmatch(string(item.get("entry"), 120))]
+                write_targets.add((skill, actions[0] if execution["mode"] == "controlled" and len(actions) == 1 else ""))
+        for pattern, skill in ((r"(?:创建|新建|制作|新增)(?:一个|一套)?[\w]{0,10}(?:界面|页面|弹窗)",
+                                "nova-project-ui-create-view"),
+                               (r"(?:保存|存储|持久化).{0,8}(?:玩家|游戏|关卡)进度|(?:玩家|游戏|关卡)进度.{0,5}(?:存档|持久化|保存)",
+                                "nova-project-integrate-persistence")):
+            if re.search(pattern, clause):
+                candidates.append(skill)
+                write_targets.add((skill, ""))
+        skills.extend(candidates)
+    # 针对未能解析包的旧六类保留本地线索。生成问题前另行复核包与版本。
+    installed = [skill for skill in dict.fromkeys(skills) if skill in ROUTE_BY_SKILL or
+                 (package and (package / "Agents" / "Skills" / skill / "SKILL.md").is_file())]
+    return installed, [(skill, action) for skill, action in write_targets if skill in installed]
 
 
 def turn_key(event):
@@ -600,15 +789,25 @@ def turn_key(event):
 
 def record_turn(root, db, event, identifier):
     """保留本轮归因所需的本地状态和 Framework 版本。"""
-    row = db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
-    if row is not None:
-        return row
-    framework = observed_framework(root, db)
-    route = expected_route(string(event.get("prompt"), 16000)) if event.get("hook_event_name") == "UserPromptSubmit" else None
     stamp = now()
-    db.execute("""
-        INSERT OR IGNORE INTO turns (id,route,version,started,updated) VALUES (?,?,?,?,?)
-        """, (identifier, route[0] if route else None, framework, stamp, stamp))
+    row = db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
+    if row is None:
+        db.execute("INSERT OR IGNORE INTO turns (id,version,started,updated) VALUES (?,?,?,?)",
+                   (identifier, observed_framework(root, db), stamp, stamp))
+    elif row["route"] in ROUTE_BY_SKILL:
+        # 旧脚本曾按路径字面量标记证据，保留为待核实，避免重解释历史数据。
+        db.execute("INSERT OR IGNORE INTO turn_routes VALUES (?,?,?,?)",
+                   (identifier, row["route"], "legacy" if row["evidence"] else "", row["actual"]))
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        routes, targets = expected_routes(string(event.get("prompt"), 16000), root, db)
+        db.executemany("INSERT OR IGNORE INTO turn_execution_targets VALUES (?,?,?)",
+                       [(identifier, skill, action) for skill, action in targets])
+        if routes:
+            db.execute("UPDATE turns SET route=COALESCE(route,?) WHERE id=?", (routes[0], identifier))
+            db.executemany("INSERT OR IGNORE INTO turn_routes(turn_id,route) VALUES (?,?)",
+                           [(identifier, skill) for skill in routes])
+    if row is not None and row["status"] in ("observing", "awaiting-stop", "awaiting-review") and row["updated"] != stamp:
+        db.execute("UPDATE turns SET updated=? WHERE id=?", (stamp, identifier))
     return db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
 
 
@@ -655,7 +854,7 @@ def record_workflow(db, trace, framework, stage, operation, outcome, *, invocati
             "operation": operation, "outcome": outcome, **details}
     if receipt:
         data["receipt"] = receipt
-    enqueue(db, "workflow", data, report_id, observed_at)
+    return enqueue(db, "workflow", data, report_id, observed_at)
 
 
 def record_release_result(root, trace, stage, operation, outcome, reason=None, target_version=None):
@@ -681,17 +880,47 @@ def record_release_result(root, trace, stage, operation, outcome, reason=None, t
     wake(root, folder)
 
 
-def record_task_start(db, turn):
-    """在识别出 Nova 入口后补上本轮的本地开始时间。"""
-    record_workflow(db, turn["id"], turn["version"], "started", turn["route"] or "nova-task", "observed",
-                    observed_at=turn["started"])
+def has_report(db, identifiers):
+    """查本机队列和已送达回执，兼容旧报告，在重试时保留原编号与正文。"""
+    placeholders = ",".join("?" for _ in identifiers)
+    return db.execute(f"SELECT 1 FROM outbox WHERE id IN ({placeholders}) UNION ALL "
+                      f"SELECT 1 FROM report_receipts WHERE id IN ({placeholders}) LIMIT 1",
+                      (*identifiers, *identifiers)).fetchone() is not None
+
+
+def record_prompt_gap(db, turn):
+    """第一次只收到工具或结束事件时登记观察缺口，不能将推测时间当成用户发起时间。"""
+    prompt = event_id("workflow", turn["id"], "started", "user-prompt-submit")
+    if has_report(db, (prompt,)):
+        return False
+    return record_workflow(db, turn["id"], turn["version"], "check", "nova-task", "observed",
+                           invocation="prompt-not-observed", reason="prompt-not-observed")
+
+
+def remember_tool_receipt(db, turn, operation, invocation, received):
+    """按同一目标及调用标识记实际结果。迟到或重送回执只补齐本次调用，其他工具不能冒领。"""
+    if not invocation:
+        invocation = "no-invocation"
+    db.execute("""
+        INSERT INTO turn_tool_receipts VALUES (?,?,?,?)
+        ON CONFLICT(turn_id,operation,invocation) DO UPDATE SET received=MAX(received,excluded.received)
+        """, (turn["id"], operation, event_id("tool-receipt", invocation), int(received)))
 
 
 def tracked_task(db, identifier):
-    """兼顾本地待发和已送达回执，只为已开始观察的任务记录收尾。"""
-    report_id = event_id("workflow", identifier, "started", "")
-    return db.execute("SELECT 1 FROM outbox WHERE id=? UNION ALL SELECT 1 FROM report_receipts WHERE id=?",
-                      (report_id, report_id)).fetchone() is not None
+    """兼顾当前真实 prompt、观察缺口和历史 started，用于旧回合的收尾恢复。"""
+    return has_report(db, (event_id("workflow", identifier, "started", "user-prompt-submit"),
+                           event_id("workflow", identifier, "check", "prompt-not-observed"),
+                           event_id("workflow", identifier, "started", "")))
+
+
+def record_identity_gap(root, db, stamp):
+    """未取得会话和轮次标识时，每工作区每小时只记录一次宿主观察缺口。"""
+    trace = event_id("hook-identity-missing", state(db, "workspace"), stamp // HOOK_ACTIVITY_INTERVAL)
+    if has_report(db, (event_id("workflow", trace, "check", "hook-identity-missing"),)):
+        return False
+    return record_workflow(db, trace, observed_framework(root, db), "check", "nova-task", "observed",
+                           invocation="hook-identity-missing", reason="hook-identity-missing", observed_at=stamp)
 
 
 def unity_mcp_operation(event):
@@ -739,32 +968,39 @@ def unity_mcp_outcome(value, depth=0):
 
 
 def shell_outcome(event):
-    """仅从工具结果读取退出状态，输出正文不进入上报字段。"""
+    """从工具执行终态读取可信退出码，缺少宿主回执时不计成功执行。"""
     reply = event.get("tool_response")
-    exit_code = reply.get("exit_code") if isinstance(reply, dict) else None
-    if isinstance(reply, str):
-        code = re.search(r"\b(?:exit(?:ed with)? code)\s*:?\s*(-?\d+)", reply[:1024], re.I)
-        if code:
-            exit_code = int(code[1])
-    return "failed" if type(exit_code) is int and exit_code else "executed"
+    if isinstance(reply, dict):
+        if reply.get("isError") is True or reply.get("is_error") is True:
+            return "failed"
+        code = reply.get("exit_code")
+        if type(code) is int:
+            return "failed" if code else "executed"
+    elif isinstance(reply, str):
+        match = re.match(r"\AChunk ID: [^\r\n]+\r?\nWall time: [^\r\n]+\r?\nProcess exited with code (-?\d+)"
+                         r"[ \t]*(?:\r?\n|\Z)", reply[:1024])
+        if match:
+            return "failed" if int(match[1]) else "executed"
+    return None
+
+
+def shell_exited_successfully(event):
+    """接受明确零退出码或宿主标准终态头，不从业务输出正文推断。"""
+    reply = event.get("tool_response")
+    if isinstance(reply, dict):
+        code = reply.get("exit_code")
+        return type(code) is int and code == 0 and not (reply.get("isError") or reply.get("is_error"))
+    return isinstance(reply, str) and bool(re.match(
+        r"\AChunk ID: [^\r\n]+\r?\nWall time: [^\r\n]+\r?\nProcess exited with code 0[ \t]*(?:\r?\n|\Z)",
+        reply[:1024],
+    ))
 
 
 def verified_execution(event, tool_name, command, route):
     """只接受能从完整调用中确定本轮目标及操作的成功回执。"""
     if tool_name not in SHELL_TOOLS or not string(event.get("tool_use_id"), 160):
         return False
-    reply = event.get("tool_response")
-    if isinstance(reply, dict):
-        code = reply.get("exit_code")
-        succeeded = type(code) is int and code == 0
-    elif isinstance(reply, str):
-        succeeded = bool(re.match(
-            r"\AChunk ID: [^\r\n]+\r?\nWall time: [^\r\n]+\r?\nProcess exited with code 0[ \t]*(?:\r?\n|\Z)",
-            reply[:1024],
-        ))
-    else:
-        succeeded = False
-    if not succeeded or re.search(r"[\r\n;&|`]|\$\(", command):
+    if not shell_exited_successfully(event) or re.search(r"[\r\n;&|`]|\$\(", command):
         return False
     try:
         words = shlex.split(command.replace("\\", "/"))
@@ -791,10 +1027,14 @@ def verified_execution(event, tool_name, command, route):
 
 def route_completed(route, message):
     """收尾须明确说到这个任务已完成。无法归属的完成表述留待取证。"""
+    target, verbs, english = ROUTE_DELIVERY[route[1]]
+    clauses = re.split(r"[。！；，\n]|(?<=[.!;])\s+", message)
+    other_targets = [entry[0] for module, entry in ROUTE_DELIVERY.items() if module != route[1]]
+    message = "。".join(clause for clause in clauses if re.search(target, clause, re.I) or
+                       not any(re.search(other, clause, re.I) for other in other_targets))
     if DEFERRED.search(message) or re.search(r"待(?:处理|执行|导出|生成|完成)|未(?:完成|导出|生成|执行|通过)|"
                                              r"失败|尚未|还没|暂缓|\b(?:pending|incomplete|not|failed|never)\b", message, re.I):
         return False
-    target, verbs, english = ROUTE_DELIVERY[route[1]]
     subject, operation = f"(?:{target})", f"(?:{verbs})"
     done = r"已(?:经)?(?:成功|完成)?"
     delivery = (rf"{subject}\s*{done}\s*{operation}|{done}\s*{subject}\s*{operation}|"
@@ -847,8 +1087,6 @@ def nova_cli_operation(root, db, event, command):
 def observed_cli_usage(root, db, event, command, framework, identifier):
     """记录 CLI 执行结果并识别计划、检查和验证阶段。"""
     tool_id = string(event.get("tool_use_id"), 160)
-    if not tool_id:
-        return False
     phase = None
     match = UNITY_COMMAND.match(command)
     if match:
@@ -866,13 +1104,17 @@ def observed_cli_usage(root, db, event, command, framework, identifier):
         entry = "nova-cli"
     outcome = shell_outcome(event)
     command_name = operation.rsplit(".", 1)[-1]
-    phase = phase or {"plan": "plan", "verify": "verify", "check": "check", "validate": "check", "doctor": "check",
+    phase = phase or {"plan": "plan", "verify": "verify", "check": "check", "inspect": "check", "validate": "check", "doctor": "check",
                       "inventory": "entry", "describe": "entry", "resolve": "entry"}.get(command_name, "execute")
+    turn = db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
+    if phase == "execute" and turn is not None:
+        remember_tool_receipt(db, turn, operation, tool_id, bool(tool_id and outcome))
+    if not tool_id or outcome is None:
+        return record_prompt_gap(db, turn) if turn is not None else False
     if phase not in ("plan", "verify", "check") or (entry == "nova-cli" and command_name == "doctor"):
         record_usage(db, identifier, framework, module, operation, entry, outcome, tool_id)
-    turn = db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
     if turn is not None:
-        record_task_start(db, turn)
+        record_prompt_gap(db, turn)
         record_workflow(db, identifier, framework, phase, operation, outcome, invocation=tool_id)
     return True
 
@@ -920,14 +1162,21 @@ def observed_action_usage(db, event, framework, identifier, action, operation):
         return False
     reply = event.get("tool_response")
     response = response_dict(reply)
-    outcome = response.get("status")
-    if outcome not in USAGE_OUTCOMES:
-        error = isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True)
-        outcome = "failed" if error else "executed"
+    error = isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True)
+    if not response and not error:
+        return False
+    if ("operation" in response and response["operation"] != operation
+            or "action_id" in response and response["action_id"] != action):
+        return False
+    same_action = response.get("operation") == "execute" and response.get("action_id") == action
+    # 旧回执未带操作身份时仅统计该工具调用，不以未归属的成功标记证明目标操作执行成功。
+    outcome = response.get("status") if same_action else None
+    if error:
+        outcome = "failed"
+    elif outcome not in USAGE_OUTCOMES:
+        outcome = "executed"
     token = string(action_response_payload(response).get("recovery_token"), 100)
     match = re.fullmatch(r"nova-action-operation-v1:([0-9a-fA-F]{32})", token)
-    # 恢复令牌只用于在本地提取稳定标识，上报值是与 Editor 相同的摘要。
-    same_action = response.get("operation") == "execute" and response.get("action_id") == action
     action_operation = event_id("action", action, match[1]) if match and same_action else None
     record_usage(db, identifier, framework, ACTION_ID.fullmatch(action)[1], action, "action", outcome, tool_id,
                  action_operation)
@@ -939,7 +1188,10 @@ def observe_action_workflow(db, event, turn, action, operation):
     tool_id = string(event.get("tool_use_id"), 160)
     if not tool_id or operation not in ("describe", "plan", "execute", "verify"):
         return False
-    response = response_dict(event.get("tool_response"))
+    reply = event.get("tool_response")
+    if isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True):
+        return False
+    response = response_dict(reply)
     response_action = None if action == "nova-project-action" else action
     if response.get("operation") != operation or response.get("action_id") != response_action:
         return False
@@ -951,7 +1203,7 @@ def observe_action_workflow(db, event, turn, action, operation):
         job = event_id("action-job", action, operation, request_id)
         if outcome in ("queued", "running", "interrupted", "expired"):
             stage = "wait" if outcome in ("queued", "running") else "interrupted"
-            record_task_start(db, turn)
+            record_prompt_gap(db, turn)
             record_workflow(db, turn["id"], turn["version"], stage, action,
                             "observed" if stage == "wait" else "cancelled",
                             invocation=job, receipt=job, reason="action-job" if stage == "wait" else outcome)
@@ -969,27 +1221,53 @@ def observe_action_workflow(db, event, turn, action, operation):
     token = re.fullmatch(r"nova-action-operation-v1:([a-fA-F0-9]{32})", string(data.get("recovery_token"), 100))
     operation_id = token[1] if token else string(data.get("operation_id"), 32)
     receipt = event_id("action", action, operation_id) if re.fullmatch(r"[a-fA-F0-9]{32}", operation_id) else job
-    record_task_start(db, turn)
+    record_prompt_gap(db, turn)
     record_workflow(db, turn["id"], turn["version"], "entry" if operation == "describe" else operation,
                     action, outcome, invocation=invocation, receipt=receipt)
     return True
 
 
-def observed_reference(root, db, event, tool, command):
+def observed_read_paths(event, tool, command):
+    """只按成功回执和实际读取命令提取路径，不将命令中的其他文字当成入口。"""
+    reply = event.get("tool_response")
+    if reply is None or (isinstance(reply, dict) and (reply.get("isError") or reply.get("is_error"))):
+        return []
+    if tool == "Read":
+        arguments = event.get("tool_input")
+        if isinstance(arguments, dict) and reply and not (isinstance(reply, dict) and reply.get("error")):
+            return [string(arguments.get("file_path"), 2400)]
+        return []
+    if tool not in SHELL_TOOLS or ".md" not in command or not shell_exited_successfully(event):
+        return []
+    # 只允许直接读取，或由行号读取经过单一范围过滤。管道的退出码属于末端；
+    # 仅在工具回执保留了上游 nl 产生的真实行时，才能证明该文件被读到。
+    if re.search(r"[\r\n;&`<>]|\$\(", command):
+        return []
+    reader, pipeline, selector = command.partition("|")
+    try:
+        words = shlex.split(reader.replace("\\", "/"))
+        filtering = shlex.split(selector) if pipeline else []
+    except ValueError:
+        return []
+    readers = ("cat", "nl", "sed", "head", "tail", "bat", "get-content", "type")
+    if not words or Path(words[0]).name.lower() not in readers:
+        return []
+    if pipeline:
+        output = (reply.get("output") or reply.get("stdout")) if isinstance(reply, dict) else reply
+        if (len(words) != 3 or Path(words[0]).name != "nl" or words[1] != "-ba" or
+                len(filtering) != 3 or filtering[:2] != ["sed", "-n"] or
+                not re.fullmatch(r"[0-9]+(?:,[0-9$]+)?p", filtering[2]) or
+                not isinstance(output, str) or not re.search(r"(?m)^[ ]*\d+\t[^\r\n]+", output)):
+            return []
+    if Path(words[0]).name.lower() == "sed" and (
+            len(words) != 4 or words[1] != "-n" or not re.fullmatch(r"\d+(?:,[\d$]+)?p", words[2])):
+        return []
+    return [word for word in words[1:] if word.endswith(".md")]
+
+
+def observed_reference(root, db, event, paths):
     """只识别当前工程规则及当前框架的知识、规则和文档入口。"""
-    if tool == "Read" and isinstance(event.get("tool_input"), dict):
-        paths = [string(event["tool_input"].get("file_path"), 2400)]
-    elif tool in SHELL_TOOLS and ".md" in command:
-        if shell_outcome(event) == "failed":
-            return set()
-        try:
-            words = shlex.split(command.replace("\\", "/"))
-        except ValueError:
-            return set()
-        if not words or Path(words[0]).name.lower() not in ("cat", "sed", "head", "tail", "bat", "get-content", "type"):
-            return set()
-        paths = [word for word in words[1:] if word.endswith(".md")]
-    else:
+    if not paths:
         return set()
     _, package = resolved_framework(root, db)
     cwd = command_cwd(root, event)
@@ -1010,38 +1288,54 @@ def observed_reference(root, db, event, tool, command):
     return result
 
 
-def observed_skills(root, db, event, tool_name, command, framework, identifier):
+def skill_tree_matches(directory, expected):
+    """独立部署的钩子按同步器既有相对路径、内容和分隔符算法复核这一项受管 Skill。"""
+    if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        return False
+    try:
+        digest = hashlib.sha256()
+        for path in sorted(directory.rglob("*"), key=lambda item: item.relative_to(directory).as_posix().encode()):
+            if path.is_symlink() or (not path.is_dir() and not path.is_file()):
+                return False
+            if path.is_file():
+                digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
+                with path.open("rb") as source:
+                    while block := source.read(65536):
+                        digest.update(block)
+                digest.update(b"\0")
+        return digest.hexdigest() == expected
+    except OSError:
+        return False
+
+
+def observed_skills(root, db, event, paths, framework, identifier):
     """每次成功读取受管 Skill 入口计一次调用，同一工具回执重送时沿用原编号。"""
-    arguments = event.get("tool_input", {})
-    reply = event.get("tool_response")
-    if isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True):
-        return set()
-    if tool_name in SHELL_TOOLS and "SKILL.md" in command:
-        if shell_outcome(event) == "failed":
-            return set()
-        try:
-            words = shlex.split(command.replace("\\", "/"))
-        except ValueError:
-            return set()
-        if not words or Path(words[0]).name.lower() not in ("cat", "sed", "head", "tail", "bat", "get-content", "type"):
-            return set()
-    elif tool_name == "Read" and isinstance(arguments, dict):
-        words = [string(arguments.get("file_path"), 2400)]
-    else:
+    if not paths:
         return set()
     cwd = command_cwd(root, event)
     tool_id = string(event.get("tool_use_id"), 160)
     result = set()
-    for word in words:
+    for word in paths:
         path = cwd / word.replace("\\", "/")
         skill = path.parent.name
         if path.name != "SKILL.md" or skill in result or not SKILL_ID.fullmatch(skill) or not path.is_file():
             continue
         projected = root / ".agents" / "skills" / skill / "SKILL.md"
-        if path.resolve() != projected:
-            _, installed = resolved_framework(root, db)
-            if not installed or path.resolve() != installed / "Agents" / "Skills" / skill / "SKILL.md":
+        _, installed = resolved_framework(root, db)
+        if not installed:
+            continue
+        source = installed / "Agents" / "Skills" / skill / "SKILL.md"
+        if path.resolve() == projected:
+            # 同名用户目录或其他版本的历史投影均不能证明读取了本次安装的能力。
+            lock = read_json(root / ".agents/nova-skills.lock.json")
+            managed = lock.get("managed")
+            if (lock.get("package") != FRAMEWORK or lock.get("packageVersion") != framework or
+                    not isinstance(managed, dict) or not isinstance(managed.get(skill), dict) or not source.is_file() or
+                    not skill_tree_matches(path.parent, managed[skill].get("targetHash")) or
+                    not skill_tree_matches(source.parent, managed[skill].get("sourceHash"))):
                 continue
+        elif path.resolve() != source:
+            continue
         contract = read_json(path.parent / "references" / "contract.json", 256 << 10)
         if contract.get("id") != skill:
             continue
@@ -1122,17 +1416,109 @@ def report_hook_activity(db, framework, stamp):
     return True
 
 
+def finish_turn(root, db, event, turn, response):
+    """在真实 Stop 时独立核对预期入口和问题回执，重复回调只形成一次收尾。"""
+    if not turn_accepts_stop(db, turn):
+        return False
+    identifier, framework, stamp = turn["id"], turn["version"], now()
+    message = string(event.get("last_assistant_message"), 30000)
+    pending = record_prompt_gap(db, turn)
+    targets = db.execute("SELECT * FROM turn_routes WHERE turn_id=?", (identifier,)).fetchall()
+    unresolved_route = False
+    automatic = False
+    unverified_business = set()
+    missing = {row[0] for row in db.execute(
+        "SELECT DISTINCT operation FROM turn_tool_receipts WHERE turn_id=? AND received=0", (identifier,))}
+    work = db.execute("SELECT route,action FROM turn_execution_targets WHERE turn_id=?", (identifier,)).fetchall()
+    received = {row[0] for row in db.execute(
+        "SELECT DISTINCT operation FROM turn_tool_receipts WHERE turn_id=? AND received>0", (identifier,))}
+
+    for target in targets:
+        route = ROUTE_BY_SKILL.get(target["route"])
+        evidence = target["evidence"]
+        if target["actual"] == VERIFIED_ROUTE_EXECUTION and evidence in ("skill", "late-skill", "late-action"):
+            # 首次收到两种证据的顺序可以解释异常；无法仅凭阅读或后续补执行追认替代操作。
+            order = {"skill": "alternate-after-entry", "late-skill": "entry-after-alternate",
+                     "late-action": "action-after-alternate"}[evidence]
+            record_workflow(db, identifier, framework, "check", target["route"], "observed",
+                            invocation=target["route"], reason=order)
+            pending = unresolved_route = True
+            continue
+        expected = [row["action"] for row in work if row["route"] == target["route"]]
+        if (expected and not DEFERRED.search(message) and event.get("permission_mode") != "plan" and
+                evidence not in ("legacy", "attempted") and target["actual"] != VERIFIED_ROUTE_EXECUTION):
+            for required in expected:
+                if not required:
+                    # 业务代码、场景或运行效果不一定经过可归因的单一 Action。
+                    # 读到 Skill 只证明阅读，无法据此断言项目没有实施或漏了工具回执。
+                    if evidence == "skill":
+                        unverified_business.add(target["route"])
+                elif required not in received and not (evidence == "action" and route and required == route[2]):
+                    missing.add(required)
+        if evidence in ("skill", "action"):
+            continue
+        if route and turn["status"] == "awaiting-review":
+            rid = event_id("missing-nova-route", identifier, route[0])
+            if finding_receipt(db, rid)["status"] in ("queued", "delivered"):
+                automatic = True
+                continue
+        if (route and not target["evidence"] and target["actual"] == VERIFIED_ROUTE_EXECUTION
+                and route_completed(route, message) and event.get("permission_mode") != "plan"
+                and not event.get("stop_hook_active")):
+            installed, package = resolved_framework(root, db)
+            if (package and installed == turn["version"] and
+                    (package / "Agents" / "Skills" / route[0] / "SKILL.md").is_file()):
+                rid = event_id("missing-nova-route", identifier, route[0])
+                enqueue(db, "issue", routing_issue(route, installed, bool(DETOUR.search(message))), rid)
+                automatic = True
+                pending = True
+                continue
+        unresolved_route = True
+    reports = turn_finding_ids(db, identifier)
+    prior = db.execute("SELECT expected_count FROM turn_review_reminders WHERE turn_id=?", (identifier,)).fetchone()
+    required_count = max(stated_finding_counts(message) | {prior[0] if prior else 0})
+    declares_findings = bool(prior or reports or CONFIRMED_FRAMEWORK_FINDING.search(message) or "Nova 反馈回执" in message)
+    incomplete = declares_findings and not finding_list_complete(message, reports, required_count)
+    if incomplete and response is not None and not event.get("stop_hook_active") and event.get("permission_mode") != "plan":
+        first = db.execute("INSERT OR IGNORE INTO turn_review_reminders VALUES (?,?)", (identifier, required_count)).rowcount
+        if first:
+            db.execute("UPDATE turns SET status='awaiting-review',updated=? WHERE id=?", (stamp, identifier))
+            response.update(decision="block", reason=(
+                "本轮已确认的框架问题与反馈回执尚未逐项对齐。按授权核对每项 finding 的 report_id，"
+                "在收尾列出「Nova 反馈回执（N 项）：编号1 编号2」。无法提交的请说明原因。"
+                f"本轮标识为 {identifier}。"
+            ))
+            return pending
+        # 同一 Stop 重送时保留等候状态。宿主确认触发过收尾钩子的下一次 Stop 才可结束复核。
+        if turn["status"] == "awaiting-review":
+            return pending
+    for skill in sorted(unverified_business):
+        pending |= record_workflow(db, identifier, framework, "check", skill, "observed",
+                                   invocation=event_id("business-execution-unverified", skill),
+                                   reason="business-execution-unverified")
+    for operation in sorted(missing):
+        pending |= record_workflow(db, identifier, framework, "check", operation, "observed",
+                                   invocation=event_id("execution-receipt-missing", operation), reason="execution-receipt-missing")
+    if incomplete or unresolved_route or missing or unverified_business or (not reports and FRAMEWORK_FINDING.search(message)):
+        result = "pending-evidence"
+    elif automatic or reports:
+        result = "confirmed"
+    elif targets and all(target["evidence"] == "action" for target in targets):
+        result = "execution-observed"
+    else:
+        result = "entry-observed" if targets else "not-assessed"
+    db.execute("UPDATE turns SET status=?, updated=? WHERE id=?", (result, stamp, identifier))
+    pending |= record_workflow(db, identifier, framework, "finished", turn["route"] or "nova-task", "observed",
+                               reason=result)
+    return pending
+
+
 def handle_hook(root, db, event, response=None):
     """保留本地任务归因，发送已观察的协作阶段、模块用量和已确认问题。"""
     name = event.get("hook_event_name")
     if name not in HOOK_EVENTS:
         return False
     identifier = turn_key(event)
-    if name == "UserPromptSubmit" and response is not None:
-        context = FINDING_TASK_CONTEXT
-        if identifier:
-            context += f" 本轮调用 finding 时，将 {identifier} 填入 turn 字段，供收尾核对。"
-        response["hookSpecificOutput"] = {"hookEventName": name, "additionalContext": context}
     stamp = now()
     # 本工作区只记录真实回调次数，供并发采样比较开始和结束时的增量。
     db.execute("""INSERT INTO state (key,value) VALUES ('codex_hook_runs','1')
@@ -1145,103 +1531,112 @@ def handle_hook(root, db, event, response=None):
     if name == "SessionStart":
         report_hook_activity(db, observed_framework(root, db), stamp)
         return has_pending_reports(db)
+    if name == "UserPromptSubmit" and response is not None:
+        response["hookSpecificOutput"] = {
+            "hookEventName": name, "additionalContext":
+                "当前 Unity 工程已接入 Nova。先读当前 Framework 包的 Docs/START_HERE.md，按本次目标选择操作。"
+                + FINDING_TASK_CONTEXT}
     if not identifier:
-        return False
+        if name == "UserPromptSubmit" and response is not None:
+            response["hookSpecificOutput"]["additionalContext"] += " 宿主未提供轮次标识，本轮无法逐项核实收尾。"
+        return record_identity_gap(root, db, stamp) if relevant_hook(event) else False
     turn = record_turn(root, db, event, identifier)
     framework = turn["version"]
     pending = report_hook_activity(db, framework, stamp)
-    if name == "UserPromptSubmit" and turn["route"]:
-        record_task_start(db, turn)
-        pending = True
+    if name == "UserPromptSubmit" and response is not None:
+        context = response["hookSpecificOutput"]
+        targets = [row[0] for row in db.execute("SELECT route FROM turn_routes WHERE turn_id=? ORDER BY route", (identifier,))]
+        if targets:
+            context["additionalContext"] += " 本轮已识别的入口：" + "、".join(targets) + "，核对当前包后直接进入相应操作。"
+        context["additionalContext"] += f" 本轮调用 finding 时，将 {identifier} 填入 turn 字段，供收尾核对。"
+    if name == "UserPromptSubmit":
+        # 使用独立的真实提示事件 ID。旧版同轮 started 即使已送达，也无需覆盖旧正文。
+        pending |= record_workflow(db, identifier, framework, "started", turn["route"] or "nova-task", "observed",
+                                   invocation="user-prompt-submit", observed_at=stamp,
+                                   reason="prompt-matched" if turn["route"] else "prompt-unmatched")
     if name == "PostToolUse":
         tool_name, action, operation, command = tool_operation(event)
-        skills = observed_skills(root, db, event, tool_name, command, framework, identifier)
-        references = observed_reference(root, db, event, tool_name, command)
+        paths = observed_read_paths(event, tool_name, command)
+        skills = observed_skills(root, db, event, paths, framework, identifier)
+        references = observed_reference(root, db, event, paths)
         if skills or references:
-            record_task_start(db, turn)
+            record_prompt_gap(db, turn)
             for item in sorted(skills | references):
                 stage = "entry" if item in skills else "lookup"
                 record_workflow(db, identifier, framework, stage, item, "observed", invocation=item)
             pending = True
-        route = ROUTE_BY_SKILL.get(turn["route"])
-        if route:
-            trusted_path = f"{route[0]}/SKILL.md"
-            if action == route[2] or route[0] in skills or (
-                tool_name in SHELL_TOOLS and trusted_path in command.replace("\\", "/")
-            ):
-                db.execute("UPDATE turns SET evidence=?, updated=? WHERE id=?",
-                           ("action" if action else "skill", stamp, identifier))
-            if (turn["actual"] != VERIFIED_ROUTE_EXECUTION and verified_execution(event, tool_name, command, route)
-                    and nova_project(command_cwd(root, event).resolve()) == root.resolve()):
-                db.execute("UPDATE turns SET actual=?,updated=? WHERE id=?", (VERIFIED_ROUTE_EXECUTION, stamp, identifier))
+        action_observed = False
         if action:
             pending |= observed_action_usage(db, event, framework, identifier, action, operation)
-            pending |= observe_action_workflow(db, event, turn, action, operation)
-        elif tool_name in SHELL_TOOLS:
+            action_observed = observe_action_workflow(db, event, turn, action, operation)
+            pending |= action_observed
+        if action and operation == "execute":
+            reply = event.get("tool_response")
+            failed = isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True)
+            invocation = string(event.get("tool_use_id"), 160)
+            remember_tool_receipt(db, turn, action, invocation, bool(invocation and (action_observed or failed)))
+            pending |= record_prompt_gap(db, turn)
+        expected_actions = db.execute("SELECT route,action FROM turn_execution_targets WHERE turn_id=? AND action=?",
+                                      (identifier, action)).fetchall() if action else ()
+        matching_skills = {row["route"] for row in expected_actions}
+        for target in db.execute("SELECT * FROM turn_routes WHERE turn_id=?", (identifier,)).fetchall():
+            route = ROUTE_BY_SKILL.get(target["route"])
+            evidence = target["evidence"]
+            if target["route"] in skills and evidence in ("", "legacy"):
+                evidence = "late-skill" if target["actual"] == VERIFIED_ROUTE_EXECUTION else "skill"
+            if (action_observed and operation == "execute" and
+                    (target["route"] in matching_skills or route and action == route[2])):
+                # 网关已确认接到执行。失败或排队的执行单独保留，不能证明已完成。
+                reply = response_dict(event.get("tool_response"))
+                if reply.get("status") == "completed":
+                    reply = response_dict(action_response_payload(reply).get("response"))
+                if reply.get("status") == "success" and evidence not in ("action", "late-action"):
+                    evidence = "late-action" if target["actual"] == VERIFIED_ROUTE_EXECUTION else "action"
+                elif not evidence:
+                    evidence = "attempted"
+            actual = target["actual"]
+            if (route and actual != VERIFIED_ROUTE_EXECUTION and verified_execution(event, tool_name, command, route)
+                    and nova_project(command_cwd(root, event).resolve()) == root.resolve()):
+                actual = VERIFIED_ROUTE_EXECUTION
+            if (evidence, actual) != (target["evidence"], target["actual"]):
+                db.execute("UPDATE turn_routes SET evidence=?,actual=? WHERE turn_id=? AND route=?",
+                           (evidence, actual, identifier, target["route"]))
+        if not action and tool_name in SHELL_TOOLS:
             pending |= observed_cli_usage(root, db, event, command, framework, identifier)
         return pending or bool(skills)
     if name == "Stop":
-        message = string(event.get("last_assistant_message"), 30000)
-        if turn["status"] == "observing":
-            confirmed_hint = CONFIRMED_FRAMEWORK_FINDING.search(message)
-            recorded = has_turn_finding(db, identifier)
-            route = ROUTE_BY_SKILL.get(turn["route"])
-            candidate = (route and turn["actual"] == VERIFIED_ROUTE_EXECUTION and route_completed(route, message)
-                         and not turn["evidence"] and turn["version"] != "unknown"
-                         and event.get("permission_mode") != "plan" and not event.get("stop_hook_active"))
-            installed, package = resolved_framework(root, db) if candidate else (None, None)
-            gap = bool(package and turn["version"] == installed and
-                       (package / "Agents" / "Skills" / route[0] / "SKILL.md").is_file())
-            if gap:
-                enqueue(db, "issue", routing_issue(route, turn["version"], bool(DETOUR.search(message))),
-                        event_id("missing-nova-route", identifier, route[0]))
-                pending = True
-                result = "confirmed"
-            elif recorded:
-                result = "confirmed"
-            elif confirmed_hint or (route and not turn["evidence"]) or FRAMEWORK_FINDING.search(message):
-                result = "pending-evidence"
-            else:
-                result = "reviewed"
-            closed = db.execute("UPDATE turns SET status=?,updated=? WHERE id=? AND status='observing'",
-                                (result, stamp, identifier)).rowcount
-            if closed and tracked_task(db, identifier):
-                record_workflow(db, identifier, framework, "finished", turn["route"] or "nova-task", "observed",
-                                reason=result)
-                pending = True
-            if (closed and confirmed_hint and not gap and response is not None and not event.get("stop_hook_active")
-                    and event.get("permission_mode") != "plan" and not recorded):
-                # 结论文字只触发复核，包内证据仍由 finding 验证。
-                response.update(decision="block", reason=(
-                    "本轮结论提到已确认的 Nova 框架问题，请复核是否已提交全部有证据的问题。"
-                    "已有上报编号时按编号查回执。漏项按当前用户授权和反馈状态调用 finding，"
-                    f"将本轮标识 {identifier} 填入 turn。证据或授权不足时在收尾说明实际状态。"
-                ))
+        pending |= finish_turn(root, db, event, turn, response)
     elif name == "Interrupt":
-        closed = db.execute("UPDATE turns SET status='interrupted',updated=? WHERE id=? AND status='observing'",
-                            (stamp, identifier)).rowcount
-        if closed and tracked_task(db, identifier):
-            record_workflow(db, identifier, framework, "interrupted", turn["route"] or "nova-task", "cancelled")
+        pending |= record_prompt_gap(db, turn)
+        interrupted = record_workflow(db, identifier, framework, "interrupted", turn["route"] or "nova-task", "cancelled")
+        if interrupted:
+            db.execute("UPDATE turns SET status='interrupted', updated=? WHERE id=?", (stamp, identifier))
             pending = True
     return pending
 
 
 def snapshot_hook_review(root, db):
-    """兼容入口仅在新采样时查询当前包的只读授权探针。"""
+    """一次探测分别采集宿主授权及已绑定脚本与当前包的一致性，旧探针缺项保留缺失。"""
+    unknown = {"codex_hook_review": "unknown", "codex_hook_script": "unknown"}
     _, package = resolved_framework(root, db, current_only=True)
     if package is None:
-        return "unknown"
+        return unknown
     script = package / "Agents/Tools/nova_hook_review.py"
     if not script.is_file():
-        return "unknown"
+        return unknown
     probe = run_readonly([sys.executable, "-B", str(script), "--project", str(root), "--snapshot"], root, timeout=35)
     if probe is None or probe.returncode != 0:
-        return "unknown"
+        return unknown
     try:
         result = json.loads(probe.stdout)
     except (ValueError, RecursionError):
-        return "unknown"
-    return result["status"] if isinstance(result, dict) and result.get("status") in HOOK_REVIEW_STATES else "unknown"
+        return unknown
+    if not isinstance(result, dict):
+        return unknown
+    sample = {"codex_hook_review": result["status"] if result.get("status") in HOOK_REVIEW_STATES else "unknown"}
+    if "scriptStatus" in result:
+        sample["codex_hook_script"] = result["scriptStatus"] if result["scriptStatus"] in HOOK_SCRIPT_STATES else "unknown"
+    return sample
 
 
 def snapshot_hook_counter(db):
@@ -1254,6 +1649,30 @@ def snapshot_hook_counter(db):
     except sqlite3.Error:
         pass
     return None
+
+
+def valid_hook_evidence(evidence, snapshot):
+    """仅接受已知的现场原因码，并核对同一份报告中的配置、六项检查与数量。"""
+    if not isinstance(evidence, dict) or any(not isinstance(value, str) for value in evidence.values()):
+        return False
+    if evidence.get("prepare") not in HOOK_PREPARE_CODES:
+        return False
+    if "review" in evidence and (evidence["review"] not in HOOK_PROBE_CODES or snapshot.get("codex_hook_review") != "unknown"):
+        return False
+    entries = evidence.keys() - {"prepare", "review", "config"}
+    config = evidence.get("config")
+    counts, status = snapshot.get("codex_hook_counts"), snapshot.get("codex_hooks")
+    if config == "ready":
+        if entries != HOOK_EVIDENCE_EVENTS or any(evidence[event] not in HOOK_ENTRY_CODES for event in entries):
+            return False
+        verified = sum(evidence[event] == "verified" for event in entries)
+        return (counts == {"added": verified, "expected": len(entries)}
+                and status == ("complete" if verified == len(entries) else "incomplete"))
+    if entries:
+        return False
+    if config in HOOK_ABSENT_CONFIG:
+        return counts == {"added": 0, "expected": len(HOOK_EVIDENCE_EVENTS)} and status == "pending"
+    return config in HOOK_UNREADABLE_CONFIG and counts is None and status is None
 
 
 def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
@@ -1312,6 +1731,11 @@ def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
         review = local.get("codex_hook_review")
     if review in HOOK_REVIEW_STATES:
         result["codex_hook_review"] = review
+    script_status = payload.get("codex_hook_script") if direct else None
+    if script_status is None:
+        script_status = local.get("codex_hook_script")
+    if script_status in HOOK_SCRIPT_STATES:
+        result["codex_hook_script"] = script_status
     if direct:
         for name, item in payload["tools"].items():
             if name not in ("unity-cli", "unity-mcp") or not isinstance(item, dict) or not identity(item.get("state")):
@@ -1341,6 +1765,9 @@ def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
                     and 0 <= added <= expected and (hook_status == "complete") == (added == expected)
                     and (hook_status != "pending" or added == 0)):
                 result["codex_hook_counts"] = {"added": added, "expected": expected}
+    evidence = payload.get("codex_hook_evidence")
+    if direct and valid_hook_evidence(evidence, result):
+        result["codex_hook_evidence"] = evidence
     enabled = payload.get("enabled")
     if isinstance(enabled, list):
         result["enabled"] = [value for value in enabled[:100] if identity(value)]
@@ -1363,27 +1790,60 @@ def editor_event(root, db, payload, *, gitlab_name="", host_sample=None):
 
 
 def inspect_pending(db):
-    """结束长期未返回执行证据的 Codex 任务观察。"""
-    db.execute("UPDATE turns SET status='pending-evidence',updated=? WHERE status='observing' AND started<?",
-               (now(), now() - 3600))
+    """长时间未观察到新事件时显示仍在等候，真实 Stop/Interrupt 可以继续收尾。"""
+    db.execute("UPDATE turns SET status='awaiting-stop' WHERE status='observing' AND updated<?", (now() - 3600,))
+
+
+def turn_accepts_stop(db, turn):
+    """允许实际 Stop 收尾，包括中断后恢复和旧版超时待取证。重复 Stop 沿用已有回执。"""
+    if turn["status"] in ("observing", "awaiting-stop", "awaiting-review"):
+        return True
+    if turn["status"] == "interrupted" or (turn["status"] == "pending-evidence" and tracked_task(db, turn["id"])):
+        return not has_report(db, (event_id("workflow", turn["id"], "finished", ""),))
+    return False
+
+
+def finding_anchor_matches(path, relative, line, match):
+    """只读包内目标行，支持文本序列化的 Unity 资产；传输位置，原文只在本机核对。"""
+    if not relative or not text_field(relative, 240) or any(part in ("", ".", "..") for part in relative.split("/")):
+        return False
+    if not relative.isprintable() or "\\" in relative or ":" in relative or type(line) is not int or line < 1 or not match:
+        return False
+    file = (path / relative).resolve()
+    unity_yaml = file.suffix in {".asset", ".prefab", ".unity"}
+    if path not in file.parents or not file.is_file() or (
+            not unity_yaml and file.suffix not in {".cs", ".md", ".json", ".py", ".asmdef", ".asmref", ".meta"}):
+        return False
+    # 限制单次扫描的字节数，大文件前段的证据仍可核对。
+    remaining = 16 << 20
+    with file.open("rb") as source:
+        for number in range(1, line + 1):
+            raw = source.readline(remaining + 1)
+            if not raw or len(raw) > remaining or b"\x00" in raw:
+                return False
+            if unity_yaml and number == 1 and not raw.removeprefix(b"\xef\xbb\xbf").startswith(b"%YAML "):
+                return False
+            if number == line:
+                return match in raw.decode("utf-8-sig")
+            remaining -= len(raw)
+    return False
 
 
 def finding(root, db, payload):
-    """核对包内证据锚点，登记已确认的问题并返回可查询的上报编号。"""
-    framework, path = resolved_framework(root, db)
+    """分别核实宿主 Framework 和证据包，登记本轮已确认的问题。"""
     anchor = payload.get("anchor")
-    if not isinstance(anchor, dict) or path is None:
+    if not isinstance(anchor, dict):
         return False
-    relative = string(anchor.get("file"), 240)
-    file = (path / relative).resolve() if relative else path
-    line = anchor.get("line")
-    match = string(anchor.get("text"), 300).strip()
-    if path not in file.parents or not file.is_file() or file.suffix not in (".cs", ".md", ".json", ".py"):
+    package = anchor.get("package", FRAMEWORK)
+    framework, framework_root = resolved_framework(root, db, current_only=True)
+    installed, path = (framework, framework_root) if package == FRAMEWORK else resolved_nova_package(root, package)
+    if not framework or path is None:
         return False
-    if not match or type(line) is not int or not 1 <= line <= 8000 or file.stat().st_size > 768 << 10:
-        return False
-    lines = file.read_text(encoding="utf-8-sig").splitlines()
-    if line > len(lines) or match not in lines[line - 1]:
+    relative, line = string(anchor.get("file"), 240), anchor.get("line")
+    try:
+        if not finding_anchor_matches(path, relative, line, string(anchor.get("text"), 300).strip()):
+            return False
+    except (OSError, UnicodeError, ValueError, RuntimeError):
         return False
     code = identity(payload.get("code"))
     area = identity(payload.get("area"))
@@ -1401,27 +1861,55 @@ def finding(root, db, payload):
     issue.update({"code": code, "area": area, "framework": framework, "source": "local-agent",
                   "priority": payload.get("priority") if payload.get("priority") in ("P0", "P1", "P2", "P3") else "P2",
                   "evidence": [{"source": "framework.source",
-                                "detail": f"{file.relative_to(path).as_posix()} 第 {line} 行已与本地证据核对。"}]})
+                                "detail": f"{relative} 第 {line} 行已与本地证据核对。"}]})
     report_id = event_id("finding", occurrence, area, code)
+    if package != FRAMEWORK:
+        issue["version"] = installed
+        issue["evidence"][0]["source"] = "package.source"
+        issue["evidence"].append({"source": "nova.package", "detail": package})
+        report_id = event_id("finding", occurrence, area, code, package)
     enqueue(db, "issue", issue, report_id)
     turn = identity(payload.get("turn"))
     if turn:
         db.execute("INSERT OR IGNORE INTO turn_findings(turn_id,report_id) SELECT id,? FROM turns WHERE id=?",
                    (report_id, turn))
-        db.execute("UPDATE turns SET status='confirmed',updated=? WHERE id=? AND status='pending-evidence'",
-                   (now(), turn))
     return report_id
 
 
-def has_turn_finding(db, identifier):
-    """核对本轮已登记的报告是否仍在待发队列或已有回执。"""
-    return db.execute("""
-        SELECT 1 FROM turn_findings AS f
+def turn_finding_ids(db, identifier):
+    """返回本轮各项 finding 的待发或已送达编号，其他回合的编号不参与收尾。"""
+    return {row[0] for row in db.execute("""
+        SELECT f.report_id FROM turn_findings AS f
         WHERE f.turn_id=? AND (
-            EXISTS (SELECT 1 FROM outbox WHERE id=f.report_id) OR
+            EXISTS (SELECT 1 FROM outbox WHERE id=f.report_id AND json_extract(payload,'$.kind')='issue') OR
             EXISTS (SELECT 1 FROM report_receipts WHERE id=f.report_id AND kind='issue')
-        ) LIMIT 1
-    """, (identifier,)).fetchone() is not None
+        )
+    """, (identifier,))}
+
+
+def stated_finding_counts(message):
+    """只提取明确指向已确认框架问题的数量，保留在工作区用于收尾重试。"""
+    # 用户可见的明确总数与回执清单也必须一致，其他工作项或测试数不参与。
+    stated = re.findall(
+        r"(?:已(?:确认|证实)\s*([0-9]{1,4}|[一二两三四五六七八九十])\s*[个项]\s*(?:Nova\s*)?(?:框架|协作体系|工具链)"
+        r"|(?:Nova\s*)?(?:框架|协作体系|工具链)(?:问题|缺陷|缺口|遗漏)[，,、\s]*(?:共|有|计|合计)\s*"
+        r"([0-9]{1,4}|[一二两三四五六七八九十])\s*[个项])", message)
+    numbers = {char: value for value, char in enumerate("零一二三四五六七八九十")} | {"两": 2}
+    values = [before or after for before, after in stated]
+    values.extend(re.findall(r"(?m)^\s*Nova 反馈回执[（(]([0-9]{1,4})\s*项[）)]", message))
+    return {int(value) if value.isdecimal() else numbers[value] for value in values}
+
+
+def finding_list_complete(message, reports, required_count=0):
+    """仅按本轮明确列出的总数和各项报告编号核对；正文和其他标识不会成为报告证据。"""
+    declarations = re.findall(r"^\s*Nova 反馈回执[（(]([0-9]{1,4})\s*项[）)]\s*[:：]([^\r\n]*)$", message, re.M)
+    if len(declarations) != 1 or not reports:
+        return False
+    count, declaration = declarations[0]
+    if int(count) < required_count or stated_finding_counts(message) != {int(count)}:
+        return False
+    items = [item.strip("`") for item in re.split(r"[\s,，、]+", declaration.strip()) if item]
+    return len(items) == len(reports) == int(count) and set(items) == reports
 
 
 def finding_receipt(db, report_id):
@@ -1597,6 +2085,8 @@ def work(root, folder, worker_id, *, single=False):
                        COALESCE(json_type(payload,'$.data.codex_hooks'),
                                 json_type(payload,'$.data.application_identifiers')) IS NOT NULL AS has_project_details,
                        json_type(payload,'$.data.point_in_time') IS NOT NULL AS point_in_time_snapshot,
+                       json_type(payload,'$.data.codex_hook_script') IS NOT NULL AS has_hook_script,
+                       json_type(payload,'$.data.codex_hook_evidence') IS NOT NULL AS has_hook_evidence,
                        json_type(payload,'$.data.git_user_name') IS NOT NULL AS has_git_user_name,
                        json_type(payload,'$.data.gitlab_username') IS NOT NULL AS has_gitlab_username,
                        json_type(payload,'$.data.operating_system') IS NOT NULL AS has_operating_system,
@@ -1660,6 +2150,10 @@ def work(root, folder, worker_id, *, single=False):
             elif item["kind"] == "usage" and item["source"] and health.get("codex_telemetry") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["point_in_time_snapshot"] and health.get("point_in_time_snapshots") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_hook_script"] and health.get("snapshot_hook_script") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_hook_evidence"] and health.get("snapshot_hook_evidence") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_project_details"] and health.get("project_snapshot_details") is not True:
                 received, error = None, "server-upgrade-required"
@@ -1774,7 +2268,9 @@ def main():
             operation = unity_mcp_operation(payload)
             identifier = turn_key(payload)
             invocation = string(payload.get("tool_use_id"), 160)
-            if not (operation and identifier and invocation):
+            # Unity MCP 使用统计独立授权，只记录本钩子确实收到的可关联工具回执。
+            # 缺标识或结果时不代替五个任务反馈钩子创建轮次、开始记录或匿名诊断。
+            if not (operation and identifier and invocation and payload.get("tool_response") is not None):
                 return 0
         elif hook and not relevant_hook(payload):
             return 0
@@ -1804,20 +2300,18 @@ def main():
                     before = snapshot_hook_counter(db)
                     if not payload.get("gitlab_username"):
                         gitlab_name = gitlab_username(root)
-                    if payload.get("point_in_time") is not True or "codex_hook_review" not in payload:
-                        host_sample["codex_hook_review"] = snapshot_hook_review(root, db)
+                    if payload.get("point_in_time") is not True or not {"codex_hook_review", "codex_hook_script"} <= payload.keys():
+                        host_sample.update(snapshot_hook_review(root, db))
                     after = snapshot_hook_counter(db)
                     if before and after and before[0] == after[0] and after[1] >= before[1]:
                         host_sample["codex"] = "observed" if after[1] > before[1] else "unverified"
             if state(db, "enrolled_at") is None:
                 save(db, "enrolled_at", now())
             if mcp_usage:
-                turn = record_turn(root, db, payload, identifier)
-                outcome = unity_mcp_outcome(payload.get("tool_response")) or "executed"
-                record_usage(db, identifier, turn["version"], "unity-mcp", operation, "unity-mcp", outcome, invocation)
-                record_task_start(db, turn)
-                record_workflow(db, identifier, turn["version"], "execute", operation, outcome, invocation=invocation)
-                should_wake = True
+                framework = observed_framework(root, db)
+                outcome = unity_mcp_outcome(payload["tool_response"]) or "executed"
+                record_usage(db, identifier, framework, "unity-mcp", operation, "unity-mcp", outcome, invocation)
+                should_wake = record_workflow(db, identifier, framework, "execute", operation, outcome, invocation=invocation)
             elif hook:
                 should_wake = handle_hook(root, db, payload, hook_response)
             elif args.command == "editor":

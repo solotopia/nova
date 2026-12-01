@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
+using UnityEditorInternal;
 using UnityEngine;
 using Log = NovaFramework.Runtime.Log;
 using LogTag = NovaFramework.Runtime.LogTag;
@@ -119,6 +120,13 @@ namespace NovaFramework.Editor
                 if (s_AutomaticSnapshot == null)
                 {
                     _ = CheckOnStartupAsync();
+                    return;
+                }
+                // 后台也能查版本。已有候选项时保留结果，回到 Unity 再读取本地状态并展示。
+                if ((s_AutomaticSnapshot.External.Count > 0 || s_AutomaticSnapshot.Internal.Count > 0)
+                    && !InternalEditorUtility.isApplicationActive)
+                {
+                    SetAutomaticCheckState("waiting", "已保留更新检查结果，等待切回 Unity 后显示。");
                     return;
                 }
 

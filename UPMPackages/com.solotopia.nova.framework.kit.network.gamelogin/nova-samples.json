@@ -2,7 +2,7 @@
   "samples": [
     {
       "displayName": "GameLoginDemo",
-      "description": "com.solotopia.nova.framework.kit.network.gamelogin 演示示例：DemoLoginView 展示 Nova.Network.Kit<Login>().Async(uid, openId, forceNewAccount) 登录与 Clear() 清空登录态 API，由 ProcedurePlaying 直接打开",
+      "description": "运行 GameLoginDemo 场景后，DemoGameLoginView 提供账号登录、清除本地登录态和删除账号的示例。",
       "sampleName": "GameLoginDemo",
       "sourceDir": "Assets/Samples/GameLoginDemo",
       "expectedNamespace": "NovaFramework.Kit.Network.GameLogin.Samples.Runtime",

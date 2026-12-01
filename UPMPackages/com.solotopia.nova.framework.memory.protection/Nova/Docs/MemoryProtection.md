@@ -78,7 +78,7 @@ public bool TryCaptureGold(out long savedGold) => m_Gold.TryRead(out savedGold);
 
 ## 独立示例
 
-从本包 Package Manager 导入 `MemoryProtectionDemo` Sample，再打开实际导入目录中的同名场景；源码开发态来源见 [示例清单](../../nova-samples.json)。示例在 `ProcedurePreload` 完成后由 `ProcedurePlaying` 直接打开 `DemoMemoryProtectionView`，展示普通存档 DTO、金币/钻石保护字段、增减、校验后保存及关闭释放。MainDemo 已移除原 Core 1.10 入口。
+在 Package Manager 中选择本包，从 Samples 页签导入 `MemoryProtectionDemo`，再打开导入目录下的同名场景。示例的包内路径见已安装包 [package.json](../../package.json) 的 `samples`。示例在 `ProcedurePreload` 完成后由 `ProcedurePlaying` 直接打开 `DemoMemoryProtectionView`，展示普通存档 DTO、金币/钻石保护字段、增减、校验后保存及关闭释放。MainDemo 已移除原 Core 1.10 入口。
 
 示例存档分类为 `MemoryProtectionDemo`、条目为 `wallet`，字段逻辑 ID 为 `memory_protection_demo.wallet.gold` 和 `memory_protection_demo.wallet.diamonds`；缺档初始值为 1000 金币、100 钻石。无插件时仍可普通读写。Editor 专属桥仅对示例字段模拟一次后端读取失败，验证隔离与结算/保存拦截；这不是 ACTk 算法密文破坏测试。另可轮换示例字段并复核数值，不改变自动调度或伪造批次埋点。桥实现不进入 Player，也不是业务公开诊断 API。
 

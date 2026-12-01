@@ -15153,7 +15153,7 @@
     },
     {
       "id": "project.build.preflight",
-      "goal": "检查当前项目是否具备目标平台构建条件",
+      "goal": "检查当前项目能不能打包、是否具备目标平台构建条件",
       "skill": "nova-project-preflight-build",
       "reference": "Assets/Framework/Agents/Skills/nova-project-preflight-build/SKILL.md",
       "functions": [
@@ -16642,7 +16642,7 @@
     },
     {
       "id": "procedure.integrate",
-      "goal": "增加或调整业务流程并核对注册、切换和退出清理",
+      "goal": "增加或调整开始游戏、结算、重开或回大厅的业务流程，核对注册、切换和退出清理",
       "skill": "nova-project-integrate-procedure",
       "reference": "Assets/Framework/Agents/Skills/nova-project-integrate-procedure/SKILL.md",
       "functions": [
@@ -17999,7 +17999,28 @@
       },
       "verification": {
         "additionalRequired": []
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.kit.network.gamebind",
+        "com.solotopia.nova.framework.kit.network.gamelogin",
+        "com.solotopia.nova.framework.kit.network.gamesave",
+        "com.solotopia.nova.framework.sdk.ad",
+        "com.solotopia.nova.framework.sdk.admob",
+        "com.solotopia.nova.framework.sdk.aihelp",
+        "com.solotopia.nova.framework.sdk.applesignin",
+        "com.solotopia.nova.framework.sdk.appsflyer",
+        "com.solotopia.nova.framework.sdk.datamaster.abtest",
+        "com.solotopia.nova.framework.sdk.facebook",
+        "com.solotopia.nova.framework.sdk.firebase",
+        "com.solotopia.nova.framework.sdk.googlesignin",
+        "com.solotopia.nova.framework.sdk.iap",
+        "com.solotopia.nova.framework.sdk.iap.mobile",
+        "com.solotopia.nova.framework.sdk.iap.thirdpay",
+        "com.solotopia.nova.framework.sdk.iap.voucher",
+        "com.solotopia.nova.framework.sdk.max",
+        "com.solotopia.nova.framework.sdk.tga",
+        "com.solotopia.nova.framework.sdk.wechat.minigame"
+      ]
     },
     {
       "id": "sdk-kit.account.login",
@@ -18059,7 +18080,13 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.applesignin",
+        "com.solotopia.nova.framework.sdk.facebook",
+        "com.solotopia.nova.framework.sdk.googlesignin",
+        "com.solotopia.nova.framework.sdk.wechat.minigame"
+      ]
     },
     {
       "id": "sdk-kit.game.login",
@@ -18099,7 +18126,11 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.kit.network.gamebind",
+        "com.solotopia.nova.framework.kit.network.gamelogin"
+      ]
     },
     {
       "id": "sdk-kit.game.save",
@@ -18141,7 +18172,10 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.kit.network.gamesave"
+      ]
     },
     {
       "id": "sdk-kit.ad.business",
@@ -18207,7 +18241,11 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.ad",
+        "com.solotopia.nova.framework.sdk.max"
+      ]
     },
     {
       "id": "sdk-kit.iap.business",
@@ -18265,7 +18303,14 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.iap",
+        "com.solotopia.nova.framework.sdk.iap.mobile",
+        "com.solotopia.nova.framework.sdk.iap.thirdpay",
+        "com.solotopia.nova.framework.sdk.iap.voucher",
+        "com.solotopia.nova.framework.sdk.wechat.minigame"
+      ]
     },
     {
       "id": "sdk-kit.analytics.business",
@@ -18314,7 +18359,13 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.appsflyer",
+        "com.solotopia.nova.framework.sdk.facebook",
+        "com.solotopia.nova.framework.sdk.firebase",
+        "com.solotopia.nova.framework.sdk.tga"
+      ]
     },
     {
       "id": "sdk-kit.support.business",
@@ -18355,7 +18406,10 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.aihelp"
+      ]
     },
     {
       "id": "sdk-kit.push.business",
@@ -18394,7 +18448,47 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.firebase"
+      ]
+    },
+    {
+      "id": "sdk-kit.abtest.business",
+      "goal": "接入实验刷新、用户属性和曝光记录",
+      "skill": "nova-project-onboard-sdk-kit",
+      "reference": "Assets/Framework/Agents/Skills/nova-project-onboard-sdk-kit/SKILL.md",
+      "functions": [],
+      "execution": {
+        "mode": "business-integration",
+        "adapters": [
+          {
+            "entry": "confirmed project-owned business source and existing SDK/Kit entry, lifecycle, identity and idempotency integration",
+            "kind": "workspace-edit",
+            "relation": "direct"
+          },
+          {
+            "entry": "Play Mode state inspection and target package INDEX-documented local initialization probe",
+            "kind": "unity-editor-automation",
+            "relation": "verify"
+          }
+        ],
+        "conditions": [
+          "从实际消费项目冻结目标、归属和现存配置；当前宿主通过 live describe 核对入口",
+          "仅实现冻结的项目自有入口、匹配版本公开API、会话/订阅/取消、业务身份与幂等；按需复用Network/UI/Event/Procedure/Persistence，实际写集和验收独立，Ready/Mock不证明厂商结果，真实外部调用须精确授权",
+          "仅匹配已解析目标SDK/Kit版本与实际项目自有业务入口；Ready/Editor mock或初始化不证明真实广告奖励/收益、验单/发货、账号绑定、云写或推送。设备/平台、外部host/后台、测试账号、商品/订单/操作身份与幂等按该业务分支冻结并独立验收；未安装包或缺外部条件报告具体依赖，不以空gaps假已执行。"
+        ],
+        "gaps": []
+      },
+      "verification": {
+        "additionalRequired": [
+          "device",
+          "external"
+        ]
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.datamaster.abtest"
+      ]
     },
     {
       "id": "sdk-kit.admob.business",
@@ -18473,7 +18567,10 @@
           "device",
           "external"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.admob"
+      ]
     },
     {
       "id": "sdk-kit.inline-excel.import",
@@ -18519,7 +18616,11 @@
         "additionalRequired": [
           "compile"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.iap",
+        "com.solotopia.nova.framework.sdk.wechat.minigame"
+      ]
     },
     {
       "id": "native.business",
@@ -19335,7 +19436,10 @@
           "compile",
           "play"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.memory.protection"
+      ]
     },
     {
       "id": "psd2ugui.inspect",
@@ -20156,7 +20260,11 @@
         "additionalRequired": [
           "device"
         ]
-      }
+      },
+      "packageCandidates": [
+        "com.solotopia.nova.framework.sdk.ad",
+        "com.solotopia.nova.framework.sdk.max"
+      ]
     }
   ],
   "index": {

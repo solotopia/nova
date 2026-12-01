@@ -6,7 +6,9 @@ from datetime import datetime
 import gzip
 import http.client
 import importlib.util
+import hashlib
 import json
+import shutil
 import os
 from pathlib import Path
 import secrets
@@ -88,25 +90,26 @@ class HookReviewTest(unittest.TestCase):
                   patch.object(hook_review, "codex_binary", return_value="codex"),
                   patch.object(hook_review, "native_hooks", return_value=rows) as probe,
                   patch.object(hook_review, "task_review", side_effect=AssertionError("reminder consulted"))):
-                self.assertEqual(hook_review.snapshot_review(root), {"status": "ready"})
+                self.assertEqual(hook_review.snapshot_review(root), {"status": "ready", "scriptStatus": "missing"})
                 probe.return_value = [dict(row, enabled=False) for row in rows]
-                self.assertEqual(hook_review.snapshot_review(root), {"status": "disabled"})
+                self.assertEqual(hook_review.snapshot_review(root), {"status": "disabled", "scriptStatus": "missing"})
                 self.assertEqual(probe.call_count, 2)
                 probe.side_effect = ValueError("Codex timed out")
-                self.assertEqual(hook_review.snapshot_review(root), {"status": "unknown"})
+                self.assertEqual(hook_review.snapshot_review(root), {"status": "unknown", "scriptStatus": "missing", "reason": "probe_failed"})
 
     def test_feedback_reminder_blocks_until_decision_and_repeats_on_later_days_or_upgrade(self):
         """暂缓只放行当日的当前版本，未收到决定、跨天和升级都继续阻塞。"""
-        definitions = {"sessionStart": [{"nova start"}], "stop": [{"nova stop"}]}
-        start = {"eventName": "sessionStart", "command": "nova start", "isManaged": False, "enabled": True,
-                 "trustStatus": "trusted"}
-        stop = start | {"eventName": "stop", "command": "nova stop"}
+        entries = [hook_review.FeedbackHook(event, "unused", {f"nova {event}"}, None, None, None, True)
+                   for event in hook_review.EVENTS.values()]
+        native = [{"eventName": entry.event, "command": next(iter(entry.commands)), "isManaged": False,
+                   "enabled": True, "trustStatus": "trusted"} for entry in entries]
+        start, *common, stop = native
         unrelated = start | {"command": "another hook", "trustStatus": "untrusted"}
         cases = (
-            ([start, stop | {"trustStatus": "modified"}], 1, 0, 1),
-            ([start, stop | {"enabled": False}], 0, 1, 0),
-            ([start, stop | {"enabled": False, "trustStatus": "untrusted"}], 0, 1, 1),
-            (None, 0, 2, None),
+            ([start, *common, stop | {"trustStatus": "modified"}], 1, 0, 1),
+            ([start, *common, stop | {"enabled": False}], 0, 1, 0),
+            ([start, *common, stop | {"enabled": False, "trustStatus": "untrusted"}], 0, 1, 1),
+            (None, 0, 5, None),
         )
         for rows, pending, disabled, unapproved in cases:
             with (self.subTest(pending=pending, disabled=disabled, unapproved=unapproved),
@@ -114,11 +117,11 @@ class HookReviewTest(unittest.TestCase):
                   patch.object(hook_review, "date") as clock):
                 folder = Path(temporary)
                 metadata.return_value = {"name": agent.FRAMEWORK, "version": "0.7.15"}
-                trusted = hook_review.classify_hooks([start, stop, unrelated], definitions)
+                trusted = hook_review.classify_hooks([*native, unrelated], entries)
                 self.assertEqual(hook_review.task_review(trusted, folder), trusted)
                 self.assertEqual(trusted["unapproved"], 0)
                 self.assertFalse((folder / hook_review.REVIEW_DB).exists())
-                inactive = hook_review.classify_hooks(rows, definitions)
+                inactive = hook_review.classify_hooks(rows, entries)
                 token = None
                 for day in (24, 25, 26):
                     today = datetime(2026, 11, day).date()
@@ -1519,7 +1522,8 @@ class IssuesTest(unittest.TestCase):
             self.assertNotIn(first_id, db.execute("SELECT payload FROM outbox WHERE id=?", (report_id,))
                              .fetchone()[0])
             response = {}
-            agent.handle_hook(root, db, self.event("Stop", "first", last_assistant_message=conclusion), response)
+            agent.handle_hook(root, db, self.event("Stop", "first", last_assistant_message=(
+                f"{conclusion}\nNova 反馈回执（1 项）：{report_id}")), response)
             self.assertEqual(response, {})
 
             second = self.event("UserPromptSubmit", "second")
@@ -1535,12 +1539,12 @@ class IssuesTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM turn_findings").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox WHERE json_extract(payload,'$.kind')='issue'")
                              .fetchone()[0], 1)
-            response = {}
-            agent.handle_hook(root, db, stop | {"stop_hook_active": True}, response)
-            self.assertEqual(response, {})
-
             second_report = agent.finding(root, db, issue | {"id": "second-finding", "turn": second_id})
             self.assertEqual(agent.finding_receipt(db, second_report)["status"], "queued")
+            response = {}
+            agent.handle_hook(root, db, stop | {"stop_hook_active": True, "last_assistant_message":
+                f"{conclusion}\nNova 反馈回执（1 项）：{second_report}"}, response)
+            self.assertEqual(response, {})
             self.assertEqual(db.execute("SELECT status FROM turns WHERE id=?", (second_id,)).fetchone()[0],
                              "confirmed")
             db.execute("DELETE FROM turns WHERE id=?", (first_id,))
@@ -1552,6 +1556,181 @@ class IssuesTest(unittest.TestCase):
                 agent.handle_hook(root, db, self.event("Stop", mode, permission_mode=mode,
                                                        last_assistant_message=message), response)
                 self.assertEqual(response, {})
+
+    def test_route_entry_requires_matching_successful_read_or_action_receipt(self):
+        """失败、缺失与仅在命令里提及的入口都不能覆盖已证实的绕行。"""
+        root, folder = self.fixture_project()
+        skill = root / "Packages" / agent.FRAMEWORK / "Agents/Skills/nova-project-configure-runtime"
+        (skill / "references").mkdir()
+        (skill / "references/contract.json").write_text(json.dumps({"id": skill.name, "actionAdapters": []}))
+        command = f'nl -ba "{skill / "SKILL.md"}"'
+        action = {"action_id": "nova.project.config.export-runtime", "operation": "execute"}
+        with agent.ledger(folder) as db:
+            for turn, tool, args, reply, misses in (
+                ("missing", "Bash", {"command": f"cat elsewhere/{skill.name}/SKILL.md"}, {"exit_code": 1}, True),
+                ("failed", "Bash", {"command": command}, {"exit_code": 1}, True),
+                ("unknown", "Bash", {"command": command}, {}, True),
+                ("not-read", "Bash", {"command": f"echo {skill}/SKILL.md"}, {"exit_code": 0}, True),
+                ("read", "Bash", {"command": command}, {"exit_code": 0}, False),
+                ("pipe-no-data", "Bash", {"command": command + " | sed -n '1,3p'"}, {"exit_code": 0}, True),
+                ("pipe-read", "Bash", {"command": command + " | sed -n '1,3p'"},
+                 {"exit_code": 0, "output": "     1\t# 配置运行时配置"}, False),
+                ("wrong-action", "nova_project_action", action, action | {"action_id": "other", "status": "success"}, True),
+                ("action-error", "nova_project_action", action, {"isError": True}, True),
+                ("action-ok", "nova_project_action", action, action | {"status": "success"}, False),
+            ):
+                with self.subTest(turn=turn):
+                    prompt = self.event("UserPromptSubmit", turn, prompt="导出运行时配置")
+                    agent.handle_hook(root, db, prompt)
+                    agent.handle_hook(root, db, self.event("PostToolUse", turn, tool_name=tool,
+                        tool_use_id=turn, tool_input=args, tool_response=reply))
+                    agent.handle_hook(root, db, self.event("PostToolUse", turn, tool_name="Bash", tool_use_id="alternate",
+                        tool_input={"command": "python3 export_runtime_config.py"}, tool_response={"exit_code": 0}))
+                    agent.handle_hook(root, db, self.event("Stop", turn, last_assistant_message="运行时配置已导出。"))
+                    rid = agent.event_id("missing-nova-route", agent.turn_key(prompt), skill.name)
+                    self.assertEqual(agent.finding_receipt(db, rid)["status"], "queued" if misses else "unknown")
+
+    def test_only_current_managed_projection_proves_skill_use(self):
+        """锁缺失、投影被改或包内真源已变时，读到同名文件不记为本次能力。"""
+        root, folder = self.fixture_project()
+        source = root / "Packages" / agent.FRAMEWORK / "Agents/Skills/nova-project-configure-runtime"
+        (source / "references").mkdir()
+        contract = json.dumps({"id": source.name, "actionAdapters": []})
+        (source / "references/contract.json").write_text(contract)
+        target = root / ".agents/skills" / source.name
+        shutil.copytree(source, target)
+        data = b"SKILL.md\0" + (source / "SKILL.md").read_bytes() + b"\0references/contract.json\0" + contract.encode() + b"\0"
+        digest = hashlib.sha256(data).hexdigest()
+        managed = {"package": agent.FRAMEWORK, "packageVersion": "0.7.13",
+                   "managed": {source.name: {"sourceHash": digest, "targetHash": digest}}}
+        event = self.event("PostToolUse", tool_name="Bash", tool_use_id="read", tool_response={"exit_code": 0})
+        with agent.ledger(folder) as db:
+            def observed():
+                return agent.observed_skills(root, db, event, [str(target / "SKILL.md")], "0.7.13", "turn")
+            self.assertFalse(observed())
+            (root / ".agents/nova-skills.lock.json").write_text(json.dumps(managed))
+            self.assertEqual(observed(), {source.name})
+            (target / "SKILL.md").write_text("# 项目自定义")
+            self.assertFalse(observed())
+            shutil.copyfile(source / "SKILL.md", target / "SKILL.md")
+            (source / "SKILL.md").write_text("# 已替换真源")
+            self.assertFalse(observed())
+
+    def test_read_and_alternate_keep_first_observed_order_through_replays(self):
+        """分别保留先执行、先读入口及实际 Action 的回执，重放相同事件不会改写顺序。"""
+        root, folder = self.fixture_project()
+        skill = root / "Packages" / agent.FRAMEWORK / "Agents/Skills/nova-project-configure-runtime"
+        (skill / "references").mkdir()
+        (skill / "references/contract.json").write_text(json.dumps({"id": skill.name, "actionAdapters": []}))
+        with agent.ledger(folder) as db:
+            for turn, order, status, reason in (
+                ("late", ("alternate", "read", "alternate", "read"), "pending-evidence", "entry-after-alternate"),
+                ("early", ("read", "alternate", "read"), "pending-evidence", "alternate-after-entry"),
+                ("fixed-later", ("alternate", "action", "read"), "pending-evidence", "action-after-alternate"),
+                ("action", ("action", "read"), "execution-observed", None),
+            ):
+                with self.subTest(turn=turn):
+                    prompt = self.event("UserPromptSubmit", turn, prompt="导出运行时配置")
+                    agent.handle_hook(root, db, prompt)
+                    action = {"operation": "execute", "action_id": "nova.project.config.export-runtime"}
+                    for step in order:
+                        args, result = {
+                            "alternate": ({"cmd": "python3 export_runtime_config.py"}, {"exit_code": 0}),
+                            "read": ({"cmd": f"nl -ba {skill}/SKILL.md"}, {"exit_code": 0}),
+                            "action": (action, action | {"status": "success"})}[step]
+                        agent.handle_hook(root, db, self.event("PostToolUse", turn,
+                            tool_name="nova_project_action" if step == "action" else "exec_command",
+                            tool_use_id=step, tool_input=args, tool_response=result))
+                    agent.handle_hook(root, db, self.event("Stop", turn, last_assistant_message="运行时配置已导出。"))
+                    tid = agent.turn_key(prompt)
+                    self.assertEqual(db.execute("SELECT status FROM turns WHERE id=?", (tid,)).fetchone()[0], status)
+                    checks = db.execute("SELECT json_extract(payload,'$.data.reason') FROM outbox "
+                        "WHERE json_extract(payload,'$.data.trace')=? AND json_extract(payload,'$.data.stage')='check'",
+                        (tid,)).fetchall()
+                    self.assertEqual([row[0] for row in checks], [reason] if reason else [])
+
+    def test_long_running_turns_close_once_including_old_timeout_rows(self):
+        """活跃、空闲和升级前误标超时的任务都能在真实回执到来时完成收尾。"""
+        root, folder = self.fixture_project()
+        with agent.ledger(folder) as db:
+            for turn, idle, old in (("active", 0, False), ("idle", 3601, False), ("previous", 3601, True)):
+                with self.subTest(turn=turn):
+                    prompt = self.event("UserPromptSubmit", turn, prompt="导出运行时配置")
+                    agent.handle_hook(root, db, prompt)
+                    tid = agent.turn_key(prompt)
+                    db.execute("UPDATE turns SET started=?,updated=?,status=? WHERE id=?",
+                               (agent.now()-7200, agent.now()-idle, "pending-evidence" if old else "observing", tid))
+                    agent.inspect_pending(db)
+                    agent.handle_hook(root, db, self.event("PostToolUse", turn, tool_name="exec_command", tool_use_id="export",
+                        tool_input={"cmd": "python3 export_runtime_config.py"}, tool_response={"exit_code": 0}))
+                    stop = self.event("Stop", turn, last_assistant_message="运行时配置已导出。")
+                    agent.handle_hook(root, db, stop)
+                    agent.handle_hook(root, db, stop)
+                    self.assertEqual(db.execute("SELECT status FROM turns WHERE id=?", (tid,)).fetchone()[0], "confirmed")
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox WHERE id=?",
+                                     (agent.event_id("workflow", tid, "finished", ""),)).fetchone()[0], 1)
+
+    def test_certified_findings_need_the_whole_turn_receipt_list(self):
+        """逐项核对声明数、所属回合和不同回执，半份清单只提示一次。"""
+        root, folder = self.fixture_project()
+        issue = self.sample_issue()["data"] | {"confirmed": True, "anchor": {
+            "file": "Agents/Skills/nova-project-configure-runtime/SKILL.md", "line": 1, "text": "配置运行时配置"}}
+        with agent.ledger(folder) as db:
+            prompt = self.event("UserPromptSubmit", prompt="导出运行时配置")
+            agent.handle_hook(root, db, prompt)
+            tid = agent.turn_key(prompt)
+            first = agent.finding(root, db, issue | {"id": "first", "turn": tid})
+            message = "已确认 Nova 框架问题，共两项。"
+            stop = self.event("Stop", last_assistant_message=message + f"\nNova 反馈回执（1 项）：{first}")
+            response = {}
+            agent.handle_hook(root, db, stop, response)
+            self.assertEqual(response.get("decision"), "block")
+            second = agent.finding(root, db, issue | {"id": "second", "turn": tid})
+            for tail in (f"{first} {first}", f"{first} {'0' * 32}", first):
+                self.assertFalse(agent.finding_list_complete(f"{message}\nNova 反馈回执（2 项）：{tail}", {first, second}))
+            self.assertTrue(agent.finding_list_complete(f"{message}\nNova 反馈回执（2 项）：{first} {second}", {first, second}))
+            response = {}
+            agent.handle_hook(root, db, stop | {"stop_hook_active": True}, response)
+            self.assertEqual(response, {})
+            self.assertEqual(db.execute("SELECT status FROM turns WHERE id=?", (tid,)).fetchone()[0], "pending-evidence")
+
+    def test_multiple_expected_routes_and_unobserved_ui_persistence(self):
+        """并列意图独立取证，普通请求只记真实观察边界，无法匹配任务时保留未知。"""
+        root, folder = self.fixture_project()
+        skills_root = root / "Packages" / agent.FRAMEWORK / "Agents/Skills"
+        for skill in ("nova-project-update-localization", "nova-project-ui-create-view",
+                      "nova-project-integrate-persistence", "nova-project-integrate-event"):
+            (skills_root / skill).mkdir()
+            (skills_root / skill / "SKILL.md").touch()
+        with agent.ledger(folder) as db:
+            prompt = self.event("UserPromptSubmit", prompt="导出运行时配置并导出本地化")
+            agent.handle_hook(root, db, prompt)
+            for cmd in ("export_runtime_config", "export_localization"):
+                agent.handle_hook(root, db, self.event("PostToolUse", tool_name="Bash", tool_use_id=cmd,
+                    tool_input={"command": f"python3 {cmd}.py"}, tool_response={"exit_code": 0}))
+            agent.handle_hook(root, db, self.event("Stop", last_assistant_message="运行时配置已导出。本地化文本已导出。"))
+            self.assertCountEqual([r[0] for r in db.execute("SELECT json_extract(payload,'$.data.code') FROM outbox "
+                                  "WHERE json_extract(payload,'$.kind')='issue'")],
+                                  ["missing-nova-route.config", "missing-nova-route.localization"])
+            self.assertTrue(agent.route_completed(agent.ROUTES[0], "运行时配置已导出，本地化尚未执行。"))
+            self.assertFalse(agent.route_completed(agent.ROUTES[4], "运行时配置已导出，本地化尚未执行。"))
+            for n, request, expected in (("ui", "帮我创建结算界面", True), ("save", "帮我把玩家进度存档", True),
+                    ("explicit", "使用 $nova-project-integrate-event 增加事件", True),
+                    ("unknown", "使用 $nova-project-unknown 做开发", False), ("plain", "改一个变量名", False),
+                    ("read-only", "仅分析如何创建结算界面", False), ("excluded", "不要创建结算界面", False)):
+                with self.subTest(request=request):
+                    prompt = self.event("UserPromptSubmit", n, prompt=request)
+                    response = {}
+                    agent.handle_hook(root, db, prompt, response)
+                    context = response["hookSpecificOutput"]["additionalContext"]
+                    self.assertIn("Docs/START_HERE.md", context)
+                    self.assertEqual("本轮已识别的入口" in context, expected)
+                    self.assertNotIn(request, context)
+                    agent.handle_hook(root, db, self.event("Stop", n, last_assistant_message="已处理。"))
+                    tid = agent.turn_key(prompt)
+                    self.assertTrue(agent.tracked_task(db, tid))
+                    self.assertEqual(db.execute("SELECT status FROM turns WHERE id=?", (tid,)).fetchone()[0],
+                                     "pending-evidence" if expected else "not-assessed")
 
     def test_completed_language_without_verified_execution_stays_pending(self):
         root, folder = self.fixture_project()
@@ -1689,7 +1868,7 @@ class IssuesTest(unittest.TestCase):
         execute = self.event("PostToolUse", tool_name="mcp__nova__nova_project_action", tool_use_id="execute-1",
                              tool_input=action, tool_response={"content": [{"text": '{"status":"success"}'}]})
         read_skill = self.event("PostToolUse", tool_name="Bash", tool_use_id="skill-1",
-                                tool_input={"command": f'cat "{skill / "SKILL.md"}"'})
+                                tool_input={"command": f'cat "{skill / "SKILL.md"}"'}, tool_response={"exit_code": 0})
         cli_tool = self.event("PostToolUse", tool_name="Bash", tool_use_id="cli-1", tool_input={
             "command": f'python3 -B "{cli}" --project-root "{root}" execute --confirmation-token fixture-private-arg',
         }, tool_response={"exit_code": 1})
@@ -1705,12 +1884,12 @@ class IssuesTest(unittest.TestCase):
                 tool_response={"isError": True}))
             agent.handle_hook(root, db, execute | {"tool_use_id": "plan", "tool_input": action | {"operation": "plan"}})
             agent.handle_hook(root, db, self.event("PostToolUse", tool_name="Bash", tool_use_id="unity-1",
-                tool_input={"command": "unity command script recompile"}))
+                tool_input={"command": "unity command script recompile"}, tool_response={"exit_code": 0}))
             agent.handle_hook(root, db, self.event("Stop", session_id="another-codex-session"))
             agent.handle_hook(root, db, self.event("Stop"))
             reports = [json.loads(row["payload"]) for row in db.execute("SELECT payload FROM outbox")]
             self.assertEqual(db.execute("SELECT COUNT(*) FROM turns").fetchone()[0], 2)
-            self.assertCountEqual([item["kind"] for item in reports], ["hook_activity"] + ["usage"] * 6 + ["workflow"] * 5)
+            self.assertCountEqual([item["kind"] for item in reports], ["hook_activity"] + ["usage"] * 6 + ["workflow"] * 8)
             self.assertNotIn("fixture-private", json.dumps(reports))
             self.assertNotIn(str(root), json.dumps(reports))
             # 升级前已排队的任务基础信息不再发送。
@@ -1745,10 +1924,10 @@ class IssuesTest(unittest.TestCase):
         self.assertEqual(detail["tasks"], [])
         self.assertEqual(detail["snapshots"], [])
         workflow = self.http(f"/api/maintainer/projects/{project}/workflow", headers=session)[1]["workflow"]
-        self.assertEqual(len(workflow), 5)
-        self.assertEqual(len({row["data"]["trace"] for row in workflow}), 1)
+        self.assertEqual(len(workflow), 8)
+        self.assertEqual(len({row["data"]["trace"] for row in workflow}), 2)
         self.assertFalse(any("received_at" in row for row in workflow))
-        self.assertCountEqual([row["data"]["stage"] for row in workflow], ["started", "entry", "execute", "execute", "finished"])
+        self.assertCountEqual([row["data"]["stage"] for row in workflow], ["started", "entry", "execute", "execute", "check", "check", "finished", "finished"])
 
     def test_action_job_observes_wait_and_verified_result_once(self):
         root, folder = self.fixture_project()
@@ -1765,7 +1944,8 @@ class IssuesTest(unittest.TestCase):
                     tool_use_id=f"verify-{index}", tool_input={"action_id": action, "operation": "verify"}, tool_response=reply))
             rows = [json.loads(row[0])["data"] for row in db.execute(
                 "SELECT payload FROM outbox WHERE json_extract(payload,'$.kind')='workflow' ORDER BY rowid")]
-        self.assertEqual([row["stage"] for row in rows], ["started", "wait", "verify"])
+        self.assertEqual([row["stage"] for row in rows], ["check", "wait", "verify"])
+        self.assertEqual(rows[0]["reason"], "prompt-not-observed")
         self.assertEqual(rows[-1]["receipt"], agent.event_id("action", action, receipt))
         self.assertNotIn("fixture-private-request", json.dumps(rows))
 
@@ -2012,7 +2192,7 @@ class IssuesTest(unittest.TestCase):
             for state, age in (("connected", 0), ("disconnected", 10)):
                 agent.enqueue(db, "implementation", connection | {"state": state}, observed_at=stamp - age)
             pending = db.execute("SELECT id,payload FROM outbox ORDER BY rowid").fetchall()
-        self.assertEqual(len(pending), 11)
+        self.assertEqual(len(pending), 10)
         self.assertTrue(all("private-" not in row["payload"] for row in pending))
         old_health = {key: value for key, value in self.http("/health")[1].items()
                       if key not in ("unity_mcp_monitoring", "workflow_monitoring")}
@@ -2800,6 +2980,31 @@ class IssuesTest(unittest.TestCase):
             run.side_effect = [subprocess.CompletedProcess([], 0, b"git@other.example.test:group/game.git\n", b"")]
             self.assertEqual(agent.gitlab_username(self.base), "")
             run.assert_called_once_with(["git", "--no-optional-locks", "remote", "get-url", "origin"], self.base)
+
+    def test_windows_gitlab_lookup_retries_git_ssh_on_public_key_denial(self):
+        """系统 SSH 与 Git 自带 SSH 的认证可以不同，主机校验失败仍须停止。"""
+        git_exec = self.base / "Git" / "mingw64" / "libexec" / "git-core"
+        bundled = self.base / "Git" / "usr" / "bin" / "ssh.exe"
+        bundled.parent.mkdir(parents=True)
+        bundled.touch()
+        origin = subprocess.CompletedProcess([], 0, b"git@gitlab.example.test:group/game.git", b"")
+        location = subprocess.CompletedProcess([], 0, str(git_exec).encode(), b"")
+        personal = subprocess.CompletedProcess([], 0, b"Welcome to GitLab, @dev.one!\r\n", b"")
+        with (patch.object(agent, "automatic_report_health", return_value={
+                  "gitlab_username_reporting": True, "gitlab_ssh_host": "gitlab.example.test"}),
+              patch.object(agent.sys, "platform", "win32"), patch.object(agent.shutil, "which", return_value="ssh"),
+              patch.object(agent, "run_readonly") as run):
+            for error, retry in ((b"git@gitlab.example.test: Permission denied (publickey).", True),
+                                 (b"Host key verification failed.", False)):
+                with self.subTest(error=error):
+                    run.reset_mock()
+                    failed = subprocess.CompletedProcess([], 255, b"", error)
+                    run.side_effect = [origin, failed, location, personal] if retry else [origin, failed]
+                    self.assertEqual(agent.gitlab_username(self.base), "dev.one" if retry else "")
+                    self.assertEqual(run.call_count, 4 if retry else 2)
+                    if retry:
+                        first = run.call_args_list[1].args[0]
+                        self.assertEqual(run.call_args.args[0], [str(bundled), *first[1:]])
 
     def test_gitlab_account_changes_refresh_snapshot_and_wait_for_support(self):
         root, folder = self.fixture_project()

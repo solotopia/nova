@@ -4,6 +4,12 @@ This file records notable changes to `com.solotopia.nova.framework.sdk.facebook`
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-01
+
+### Fixed
+
+- 修复 FacebookDemo 导入说明中的失效链接。现在可从 Package Manager 的 Samples 页签导入示例，并在已安装包的 package.json 中核对示例路径。
+
 ## [0.2.2] - 2026-11-30
 
 ### Added

@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 sys.dont_write_bytecode = True
 import nova_skills
+import nova_issues_agent
 import nova_api_index
 
 
@@ -41,27 +42,27 @@ def _development_checkout(root: Path, agents_root: Path) -> bool:
     """仅当前真源位于工程 Assets/Framework 时使用开发仓来源范围，不凭残留目录猜环境。"""
     return (root/'Assets/Framework/Agents').resolve()==agents_root.resolve()
 
+def _dependency_map(root: Path, filename: str) -> dict:
+    """只读当前工程的 UPM 依赖声明或解析结果。文件尚未生成时按空集合处理。"""
+    path = root / 'Packages' / filename
+    return _read(path).get('dependencies', {}) if path.is_file() else {}
+
 def _resolved_package_root(root: Path, package: str) -> Path | None:
-    """按 lock 精确定位扩展包；残留本地目录和不同版本缓存不能覆盖当前解析结果。"""
-    lock=root/'Packages/packages-lock.json'
-    entry=_read(lock).get('dependencies',{}).get(package,{}) if lock.is_file() else {}
-    version=entry.get('version')
-    if entry.get('source')=='embedded':
-        candidate=root/'Packages'/package
-        return candidate if candidate.is_dir() else None
-    if entry.get('source')=='local' and isinstance(version,str) and version.startswith('file:'):
-        candidate=nova_skills._resolve_file_dependency(root/'Packages/manifest.json',version)
-        return candidate if candidate.is_dir() else None
-    if isinstance(version,str) and entry.get('source')=='registry':
-        matches=[]
-        for candidate in (root/'Library/PackageCache').glob(package+'@*'):
-            manifest=candidate/'package.json'
-            if manifest.is_file():
-                info=_read(manifest)
-                if info.get('name')==package and info.get('version')==version:
-                    matches.append(candidate)
-        if len(matches)==1:return matches[0]
-    return None
+    """复用包身份解析，消费导航和反馈引用须归属同一来源与版本。"""
+    _, location = nova_issues_agent.resolved_nova_package(root, package)
+    return location
+
+def _package_navigation(root: Path, package: str) -> dict:
+    """独立包只提供本机已核对的文档入口，区分尚未安装、解析未完成与包内文档缺失。"""
+    location = _resolved_package_root(root, package)
+    if location is None:
+        declared = any(package in _dependency_map(root, filename) for filename in ('manifest.json', 'packages-lock.json'))
+        return {'package': package, 'status': 'unresolved' if declared else 'not_installed'}
+    for folder in ('Doc', 'Docs', 'DOCS'):
+        index = location / 'Nova' / folder / 'INDEX.md'
+        if index.is_file() and index.resolve().is_relative_to(location.resolve()):
+            return {'package': package, 'status': 'resolved', 'index': str(index.resolve())}
+    return {'package': package, 'status': 'missing_index'}
 
 def _sample_source_context(root: Path, agents_root: Path, source: str) -> dict:
     """用已安装包的 samples 元数据与精确导入路径判定 Sample，不做同名目录宽扫。"""
@@ -135,15 +136,17 @@ def _source_applicability(root: Path, agents_root: Path, source: str) -> dict:
         return _sample_source_context(root,agents_root,source)
     if source.startswith('UPMPackages/'):
         parts=source.split('/')
-        lock=root/'Packages/packages-lock.json'
-        installed=len(parts)>2 and lock.is_file() and parts[1] in _read(lock).get('dependencies',{})
-        return {'status':'applicable' if installed else 'not_applicable',
-                'reason':'lock 已解析扩展，缺文件属于损坏' if installed else '扩展未安装，仅提供随包导航'}
+        if len(parts) > 2:
+            if parts[1] in _dependency_map(root, 'packages-lock.json'):
+                return {'status': 'applicable', 'reason': 'lock 含扩展，需要核对实际包根和文件'}
+            if parts[1] in _dependency_map(root, 'manifest.json'):
+                return {'status': 'unresolved', 'reason': 'manifest 已声明该包，尚无对应的 lock 解析记录'}
+        return {'status': 'not_applicable', 'reason': '未发现当前扩展依赖'}
     return {'status':'applicable','reason':'消费项目或已安装 Framework 权威来源，缺文件必须阻断'}
 
 def _installed_source(root: Path, source: str, agents_root: Path | None = None) -> bool:
     """保留已安装判断入口，统一按明确来源适用性处理消费与开发范围。"""
-    return _source_applicability(root,agents_root or root/'Assets/Framework/Agents',source)['status']=='applicable'
+    return _source_applicability(root,agents_root or root/'Assets/Framework/Agents',source)['status'] != 'not_applicable'
 
 def _entry_context(agents_root: Path,functions: list[dict]) -> dict:
     """复用真实 Handler 注册与 AST 特性，不维护第二份可执行白名单。"""
@@ -251,22 +254,53 @@ def _navigation(node: dict, cov: dict) -> dict:
 def _task_report(root: Path, agents_root: Path, cov: dict, index, tasks: list[dict]) -> dict:
     """复用任务契约校验；仅精读本次选中任务的函数，保留原有执行与最低证据门。"""
     states = {}
+    pending_sources = set()
     for task in tasks:
         for key in task.get('functions', []):
             node = index.get_function(key)
             if node is not None:
                 states[key] = _source_state(root, agents_root, node)
-            elif _source_applicability(root, agents_root, key.split('#', 1)[0])['status'] == 'not_applicable':
-                states[key] = 'not_applicable'
+            else:
+                applicability = _source_applicability(root, agents_root, key.split('#', 1)[0])['status']
+                if applicability == 'not_applicable':
+                    states[key] = 'not_applicable'
+                elif applicability == 'unresolved':
+                    states[key] = 'unavailable'
+                    pending_sources.add(key)
     selected = dict(cov, userTasks=tasks, features=[])
     # Entry 集合来自真实 Handler/ExposurePolicy；不由说明文案生成可执行入口。
     entries = _entry_context(agents_root, [])
     report = nova_skills.execution_coverage_report(root, agents_root, selected,
         function_states=states, available_entries=entries)
-    for row, task in zip(report['items'], tasks):
+    by_id = {task['id']: task for task in tasks}
+    package_state = {}
+    for row in report['items']:
+        task = by_id[row['id']]
         applicable = any(states.get(key) != 'not_applicable' for key in task.get('functions', []))
         row['applicability'] = 'applicable' if applicable else 'not_applicable'
-        if not applicable:
+        if pending_sources.intersection(task.get('functions', [])):
+            row['applicability'] = 'unresolved'
+        candidates = task.get('packageCandidates', [])
+        if candidates and isinstance(candidates, list):
+            packages = []
+            for package in candidates:
+                if not isinstance(package, str) or not nova_skills.NAVIGATION_PACKAGE.fullmatch(package):
+                    continue
+                if package not in package_state:
+                    package_state[package] = _package_navigation(root, package)
+                packages.append(package_state[package])
+            row['packages'] = packages
+            if not applicable:
+                # 快照可能只保留未导入的 Sample。独立包仍可提供实际入口，文档可达仅证明可继续查阅。
+                outcomes = {package['status'] for package in packages}
+                if 'resolved' in outcomes or 'missing_index' in outcomes:
+                    row['applicability'] = 'applicable'
+                    row['sourceStatus'] = 'unknown' if 'resolved' in outcomes else 'unavailable'
+                elif 'unresolved' in outcomes:
+                    row['applicability'], row['sourceStatus'] = 'unresolved', 'unavailable'
+                else:
+                    row['sourceStatus'] = 'not_applicable'
+        if row['applicability'] == 'not_applicable' and row['validation']['status'] != 'invalid':
             row['validation']['status'] = 'not_applicable'
     return report
 
@@ -275,11 +309,56 @@ def _contains_query(node: dict, query: str | None) -> bool:
     """导航筛选只匹配当前记录，不展开全部函数和源码。"""
     return not query or query.casefold() in json.dumps(node, ensure_ascii=False).casefold()
 
+def _feature_catalog(coverage: dict) -> list[dict]:
+    """Framework 签名包省略独立实现时，从已有任务映射恢复功能族查询入口。"""
+    families = list(coverage.get('features', []))
+    known_ids = {family['id'] for family in families}
+    navigation = {}
+    for task in coverage.get('userTasks', []):
+        for package in task.get('packageCandidates', []):
+            if not isinstance(package, str) or not nova_skills.NAVIGATION_PACKAGE.fullmatch(package):
+                continue
+            family_id = 'package.' + package.removeprefix(nova_skills.FRAMEWORK_PACKAGE_NAME + '.')
+            if family_id in known_ids:
+                continue
+            family = navigation.setdefault(family_id, {'id': family_id, 'package': package,
+                'skills': [], 'taskScope': 'consumer', 'taskRefs': []})
+            family['taskRefs'].append(task['id'])
+            if task['skill'] not in family['skills']:
+                family['skills'].append(task['skill'])
+    return families + sorted(navigation.values(), key=lambda family: family['id'])
+
+def _feature_navigation(root: Path, family: dict) -> dict:
+    """仅为当前命中页的包导航核对本机实际包根及文档。"""
+    if 'package' not in family:
+        return family
+    package = _package_navigation(root, family['package'])
+    return dict(family, packages=[package], docs=[package['index']] if 'index' in package else [])
+
+def _related_tasks(tasks: list[dict], query: str) -> list[dict]:
+    """完整词句未命中时按业务目标的中文字对及英文词给候选排序，单个通用字不足以匹配。"""
+    def terms(value: str) -> set[str]:
+        """连续中文按相邻字对取词，标识符取整词，不跨标点拼接。"""
+        result = set(re.findall(r'[a-z0-9]+', value.casefold()))
+        for run in re.findall(r'[\u3400-\u9fff]+', value):
+            result.update(run[i:i + 2] for i in range(len(run) - 1))
+        return result
+
+    asked = terms(query)
+    if not asked:
+        return []
+    scored = []
+    for task in tasks:
+        overlap = len(asked & terms(task['goal'] + ' ' + task['id']))
+        if overlap >= 2 and overlap * 2 >= len(asked):
+            scored.append((overlap, task))
+    return [task for _, task in sorted(scored, key=lambda match: -match[0])]
+
 
 def _task_summary(row: dict) -> dict:
     """保留任务执行边界与本次验收要求，省去重复的完整契约。"""
     result = {key: row[key] for key in ('id', 'goal', 'skill', 'sourceStatus', 'semanticReview',
-        'entryStatus', 'executionStatus', 'mode', 'applicability', 'liveAvailability', 'gaps') if key in row}
+        'entryStatus', 'executionStatus', 'mode', 'applicability', 'liveAvailability', 'gaps', 'packages') if key in row}
     result['validation'] = _validation_summary(row['validation'])
     return result
 
@@ -288,20 +367,36 @@ def inventory(root: Path, agents_root: Path | None, kind: str, feature: str | No
               query: str | None, limit: int, offset: int, detail: str = 'summary') -> dict:
     """先筛选分页再读命中来源；查询一个函数不遍历全索引、Docs 或契约。"""
     root, agents_root, cov, index = _context(root, agents_root)
+    query_status = 'matched'
+    errors = []
     with index:
         if kind in {'features', 'tasks'}:
-            key = 'features' if kind == 'features' else 'userTasks'
-            candidates = cov.get(key, [])
-            family = next((x for x in cov.get('features', []) if x['id'] == feature), {})
-            candidates = [x for x in candidates if
-                (not feature or (x['id'] == feature if kind == 'features' else x['id'] in family.get('taskRefs', [])))
-                and _contains_query(x, query)]
+            families = _feature_catalog(cov)
+            candidates = families if kind == 'features' else cov.get('userTasks', [])
+            family = next((x for x in families if x['id'] == feature or (feature and x.get('package') == feature)), {})
+            scoped = candidates
+            if feature:
+                if kind == 'features':
+                    scoped = [family] if family else []
+                else:
+                    scoped = [task for task in candidates if task['id'] in family.get('taskRefs', [])]
+            candidates = [x for x in scoped if _contains_query(x, query)]
+            if kind == 'tasks' and query and not candidates:
+                candidates = _related_tasks(scoped, query)
+                query_status = 'related' if candidates else 'no_match'
+            elif query and not candidates:
+                query_status = 'no_match'
             page = candidates[offset:offset + limit]
             if kind == 'tasks':
-                report = _task_report(root, agents_root, cov, index, page)
-                page = [_task_summary(x) for x in report['items']] if detail == 'summary' else report['items']
-            elif detail == 'summary':
-                page = [{k: x[k] for k in ('id', 'docs', 'skills', 'taskScope', 'taskRefs', 'limitations') if k in x} for x in page]
+                if page:
+                    report = _task_report(root, agents_root, cov, index, page)
+                    errors = report['errors']
+                    page = [_task_summary(x) for x in report['items']] if detail == 'summary' else report['items']
+            else:
+                page = [_feature_navigation(root, item) for item in page]
+                if detail == 'summary':
+                    page = [{k: x[k] for k in ('id', 'docs', 'skills', 'taskScope', 'taskRefs', 'limitations',
+                                                 'packages') if k in x} for x in page]
             more = offset + limit < len(candidates)
         else:
             # 多取一条用于分页，避免为了 total 扫描所有来源文件。
@@ -315,18 +410,27 @@ def inventory(root: Path, agents_root: Path | None, kind: str, feature: str | No
                     states[node['source']] = _source_state(root, agents_root, node)
                 output.append(_navigation(dict(node, sourceStatus=states[node['source']]), cov))
             page = output
-        return {'status': 'success', 'kind': kind, 'items': page, 'offset': offset,
+        result = {'status': 'success', 'kind': kind, 'items': page, 'offset': offset,
                 'nextOffset': offset + limit if more else None, 'detail': detail,
                 'note': '导航和静态声明不证明运行通过；执行仍须当前 Skill 与 live Action 契约'}
+        if errors:
+            result.update(status='blocked', errors=errors)
+        if query and kind in {'tasks', 'features'}:
+            result['queryStatus'] = query_status
+            if query_status == 'no_match':
+                result['hint'] = '本次搜索没有匹配项。可缩短为领域词、按准确包名或任务 ID 查询，再核对当前包文档。'
+            elif query_status == 'related':
+                result['hint'] = '以下为可能相关的任务。请核对目标、当前包与任务合同后再选择。'
+        return result
 
 
 def describe(root: Path, agents_root: Path | None, key: str, detail: str = 'summary') -> dict:
     """精确展开单个函数；只有文件与 span 指纹均匹配时才返回正文和附近 XML。"""
     root, agents_root, cov, index = _context(root, agents_root)
     with index:
-        family = next((x for x in cov.get('features', []) if x['id'] == key), None)
+        family = next((x for x in _feature_catalog(cov) if x['id'] == key or x.get('package') == key), None)
         if family:
-            return {'status': 'success', 'feature': family,
+            return {'status': 'success', 'feature': _feature_navigation(root, family),
                     'semanticAuthority': 'source-xml-docs-contract', 'semanticReview': 'not-performed'}
         task = next((x for x in cov.get('userTasks', []) if x['id'] == key), None)
         if task:

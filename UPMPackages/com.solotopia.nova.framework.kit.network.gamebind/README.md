@@ -1,7 +1,7 @@
 # Nova Framework - Kit - Network - GameBind
 
 > 包名：`com.solotopia.nova.framework.kit.network.gamebind`
-> 当前版本：`0.2.0`
+> 当前版本：`0.2.1`
 
 账号绑定业务网络模块，封装绑定状态查询、绑定、冲突查询与裁决协议及类型。
 
@@ -17,13 +17,13 @@
 
 ```json
 "dependencies": {
-  "com.solotopia.nova.framework.kit.network.gamebind": "0.2.0"
+  "com.solotopia.nova.framework.kit.network.gamebind": "0.2.1"
 }
 ```
 
 ## 示例工程
 
-在 Package Manager 中导入 `GameBindDemo`，再从实际导入目录打开同名场景；命名空间为 `NovaFramework.Kit.Network.GameBind.Samples`。源码开发态的来源由本包 [示例清单](nova-samples.json) 的 `sourceDir` 标明，不作为消费项目的固定导入位置。
+在 Package Manager 中选择本包，打开 Samples 页签，导入 `GameBindDemo` 后从导入目录打开同名场景。运行时示例代码的命名空间为 `NovaFramework.Kit.Network.GameBind.Samples.Runtime`。已安装包的 [package.json](package.json) 在 `samples` 中列出该示例。
 
 > **示例前置依赖**：`GameBindDemo` 演示「先登录取得当前账号 → 再绑定三方号」的完整流程，登录步骤使用 `com.solotopia.nova.framework.kit.network.gamelogin` 的 `Login` 服务。导入本示例前请确保工程已安装 `gamelogin` 包，否则示例脚本会因引用 `Login` 类型而编译失败。
 >

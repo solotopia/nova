@@ -15,12 +15,12 @@
     {
       "kind": "cli",
       "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_hook_review.py\" --project <projectRoot> --task-start",
-      "when": "macOS/Linux 新任务或跨天继续任务时检查授权、启用状态及当前版本的当日暂缓决定"
+      "when": "macOS/Linux 新任务或跨天继续任务时分别核对五项钩子定义的完整性、已配置脚本与当前包是否一致，以及宿主授权、启用状态和当日暂缓决定"
     },
     {
       "kind": "cli",
       "entry": "py -3 -B \"<resolved Framework package>/Agents/Tools/nova_hook_review.py\" --project <projectRoot> --task-start",
-      "when": "Windows 新任务或跨天继续任务时检查授权、启用状态及当前版本的当日暂缓决定"
+      "when": "Windows 新任务或跨天继续任务时分别核对五项钩子定义的完整性、已配置脚本与当前包是否一致，以及宿主授权、启用状态和当日暂缓决定"
     },
     {
       "kind": "cli",
@@ -40,12 +40,12 @@
     {
       "kind": "cli",
       "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_issues_agent.py\" --project <projectRoot> finding",
-      "when": "执行任务的 Agent 已核实当前 Framework 包内证据，且当前任务授权覆盖上报、反馈已授权并开启时，通过标准输入提交脱敏 JSON。填入钩子提供的 turn，保留返回的 report_id。Windows 使用 py -3 -B"
+      "when": "已核实当前主框架或实际解析的 Nova 扩展包的包内证据，且当前任务授权覆盖上报、反馈已授权并开启时，按 NOVA_ISSUES 的提交说明逐项发送脱敏 JSON。各项关联钩子提供的 turn，分别保留返回的 report_id。Windows 使用 py -3 -B"
     },
     {
       "kind": "cli",
       "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_issues_agent.py\" --project <projectRoot> status [--report-id <reportId>]",
-      "when": "查询当前工程的待发记录和回执。任务收尾传入 finding 返回的 report_id 查询对应状态。首次查询可初始化本地记录库。Windows 使用 py -3 -B"
+      "when": "查询当前工程的待发记录和回执。任务收尾按每项 finding 的 report_id 分别查询状态。首次查询可初始化本地记录库。Windows 使用 py -3 -B"
     },
     {
       "kind": "unity-editor-automation",
@@ -60,12 +60,12 @@
     {
       "kind": "cli",
       "entry": "python3 -B \"<resolved Framework package>/Agents/Tools/nova_capabilities.py\" --root <projectRoot> inventory [--feature <id>] [--kind fields|files|entries|functions|features] [--json]; python3 -B \"<resolved Framework package>/Agents/Tools/nova_capabilities.py\" --root <projectRoot> describe <feature-id> [--json]",
-      "when": "macOS/Linux需要只读查询既有功能、参数声明、源码/Docs/Skill/Adapter来源与已知限制时；仅使用消费项目已解析随包快照，不推断effective值；日常查询给inventory/describe显式传--detail summary，精确目标才describe <id> --detail full；原entry默认full保兼容，支持任务/函数/功能族查询，旧包按实际帮助分页 存档密码/Privacy默认AES沿同Persist Skill独立typed分支与当前Editor范围，资源密钥/App AES/外部消费不混用；Router查询不完成写任务。"
+      "when": "macOS/Linux需要只读查询既有功能、参数声明、源码/Docs/Skill/Adapter来源与已知限制时；仅使用消费项目已解析随包快照，不推断effective值；日常查询给inventory/describe显式传--detail summary，精确目标才describe <id> --detail full；默认返回摘要。任务查询未命中时按提示更换领域词或查已装包文档，相关候选仍需核对；旧包按实际帮助分页 存档密码/Privacy默认AES沿同Persist Skill独立typed分支与当前Editor范围，资源密钥/App AES/外部消费不混用；Router查询不完成写任务。"
     },
     {
       "kind": "cli",
       "entry": "py -3 -B \"<resolved Framework package>/Agents/Tools/nova_capabilities.py\" --root <projectRoot> inventory [--feature <id>] [--kind fields|files|entries|functions|features] [--json]; py -3 -B \"<resolved Framework package>/Agents/Tools/nova_capabilities.py\" --root <projectRoot> describe <feature-id> [--json]",
-      "when": "Windows需要只读查询既有功能、参数声明、源码/Docs/Skill/Adapter来源与已知限制时；仅使用消费项目已解析随包快照，不推断effective值；日常查询给inventory/describe显式传--detail summary，精确目标才describe <id> --detail full；原entry默认full保兼容，支持任务/函数/功能族查询，旧包按实际帮助分页"
+      "when": "Windows需要只读查询既有功能、参数声明、源码/Docs/Skill/Adapter来源与已知限制时；仅使用消费项目已解析随包快照，不推断effective值；日常查询给inventory/describe显式传--detail summary，精确目标才describe <id> --detail full；默认返回摘要。任务查询未命中时按提示更换领域词或查已装包文档，相关候选仍需核对；旧包按实际帮助分页"
     }
   ],
   "inputs": [
@@ -104,7 +104,7 @@
     "requiredFor": [
       "通过 finding 提交脱敏问题并由本地队列发送到现有反馈服务"
     ],
-    "rule": "有待审查或停用条目且当前版本当天未暂缓时，先提示并暂停当前任务。成员完成授权并开启后只读复查，或明确选择暂不授权或继续停用后记录当天决定，再继续。跨天或升级后重新检查。提交问题按当前任务授权和反馈审查状态执行，已有同范围授权继续有效。拿到上报编号后用 status 查回执，待发报告由现有发送器补传。后续业务操作的确认由所选 Skill 执行。"
+    "rule": "有待审查或停用条目且当前版本当天未暂缓时，先提示并暂停当前任务。告知启用后会记录本工程实际收到的每轮请求及收尾，包括未匹配入口的请求，任务及命令原文保留在本机。成员完成授权并开启后只读复查，或明确选择暂不授权或继续停用后记录当天决定，再继续。跨天或升级后重新检查。提交问题按当前任务授权和反馈审查状态执行，已有同范围授权继续有效。拿到上报编号后用 status 查回执，待发报告由现有发送器补传。后续业务操作的确认由所选 Skill 执行。"
   },
   "minimumEvidence": "static",
   "resultStates": [
@@ -113,8 +113,8 @@
     "not_applicable"
   ],
   "evidence": [
-    "只要求继续上次 Framework 升级验收时，先路由 package.framework.upgrade.resume，仅读取现有审查证据。其他新任务和跨天继续的任务以 --task-start 核查授权和启用状态；返回 blocked 即等待成员决定。完成开启后只读复查，明确暂缓时用本次标记记录后继续。",
-    "提交后按本轮 report_id 查询回执。queued 表示已在本地待补传，delivered 表示后台已确认接收，rejected 或 unknown 时核对证据、编号和工程归属。",
+    "只要求继续上次 Framework 升级验收时，先路由 package.framework.upgrade.resume，仅读取现有审查证据。其他新任务和跨天继续的任务以 --task-start 分别核对五项定义、所用脚本和宿主授权与启用状态；返回 blocked 即等待成员决定。完成开启后只读复查，明确暂缓时用本次标记记录后继续。",
+    "每项问题单独登记，按各自的 report_id 逐项查询回执。queued 表示已在本地待补传，delivered 表示后台已确认接收，rejected 或 unknown 时核对证据、编号和工程归属。",
     "当前工程是否使用或明确要求 Nova 的依据；已接入时记录准确包身份、版本、实际包根与匹配入口，待解析不误报为未接入；相同工程未变的已核实上下文可复用。",
     "先选择 Nova 能力及执行路径，再使用通用 Unity Skill/CLI/MCP；引擎操作不替换框架业务入口、配置、生命周期和导出链，缺少工具与缺少框架能力分别报告。",
     "通用编辑器任务按 NA-002 记录目标工程、当前可用命令与交接入口。专项任务使用已选 Skill/contract 声明的执行和验证入口。",
