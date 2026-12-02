@@ -23,6 +23,7 @@ iOS 隐私构建处理器从当前已导出的 `ConfigRuntimeSO.PrivacyConfigs` 
 | [EditorUtil.Build.Visitors.cs](../../../../Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.Visitors.cs) | `EditorUtil.Build` | 常量：c_LogPrefix |
 | [EditorUtil.Build.Methods.cs](../../../../Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.Methods.cs) | `EditorUtil.Build` | 私有方法：ResolveScenes |
 | [EditorUtil.Build.BuildReadiness.cs](../../../../Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.BuildReadiness.cs) | `EditorUtil.Build` | 内部只读构建前置探针，供 `nova.project.build.inspect-readiness` 使用 |
+| [EditorUtil.Build.AndroidProfile.cs](../../../../Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.AndroidProfile.cs) | `EditorUtil.Build` | 为 MainDemo 准备项目自有 Android Build Profile，并为预检查找匹配资产 |
 | [EditorUtil.Build.Definitions.cs](../../../../Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.Definitions.cs) | `EditorUtil.Build` | 嵌套类型：BuildMode 枚举 |
 | [../../BuildProcessor/Core/YooAssetRuntimeSettingsStaging.cs](../../../../Scripts/Editor/BuildProcessor/Core/YooAssetRuntimeSettingsStaging.cs) | `YooAssetRuntimeSettingsStaging` | YooAssetSettings 临时副本的解析、所有权记录、恢复与清理 |
 | [../../BuildProcessor/Core/YooAssetRuntimeSettingsBuildCallbacks.cs](../../../../Scripts/Editor/BuildProcessor/Core/YooAssetRuntimeSettingsBuildCallbacks.cs) | 构建回调 | 正式 Player 构建前 staging、构建后清理；跳过 HybridCLR 裁剪 AOT 临时构建 |
@@ -196,6 +197,8 @@ catch (InvalidOperationException ex)
 保留的 `NOVA-BUILD-001` 至 `NOVA-BUILD-012` 检查覆盖活动目标、Build Support、启用场景、持久化 ConfigMaster 绑定与有效坐标、Runtime 坐标和场景渠道快照、YooAsset 配置与 Package、HybridCLR 安装和 link.xml。探针不初始化缺失配置、不保存、不生成、不构建；报告的 `ready` 只代表当前前置条件。
 
 启用 HybridCLR 时，`NOVA-BUILD-009` 要求本地安装目录存在，且安装器读出的本地工具链版本与当前包版本完全一致。版本缺失或不一致会阻断预检，规则证据列出两个版本。升级后出现此项错误，请用当前包的 Installer 完成本地安装，再重新预检。`hybridClrInstalled` 字段只记录安装器是否找到本地目录。
+
+`NOVA-BUILD-013` 只读枚举项目 Assets 中标准 Android 平台的 Build Profile，排除导入的 Samples。匹配时报出所有路径，缺项报 Warning，其他构建目标返回 NotApplicable。Android 新工程交接还须满足[首装工程文件](../../../Onboarding/PROJECT_STRUCTURE.md#首装收尾的工程文件)。导入准备调用 `EditorUtil.Build.EnsureAndroidBuildProfile()`，返回沿用或新建的资产路径。重复准备保留原有配置，目标路径冲突会报告具体位置。
 
 已删除的 Project Guard 场景结构与 Resources 规则不属于该探针，不再执行 canonical Prefab/根数量/Resources 策略扫描或自动 Play 拦截。场景使用约束与真实运行由当前任务按 [验证与构建](../../../Onboarding/VALIDATION.md) 落实。
 

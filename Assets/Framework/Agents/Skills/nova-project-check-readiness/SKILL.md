@@ -43,6 +43,8 @@ description: Use when 项目组需评估 Unity 工程能否接入或继续使用
 7. 仅在 Unity 已打开且用户允许时收集编译、场景层级、受控类型扫描或 Play 证据；区分确定错误、建议与证据缺口，不把静态检查写成运行验证。
 8. 对“接入 Nova”额外确认目标 Nova 版本、替换还是并存既有框架、私有依赖可用性、目标平台和允许的迁移范围；这些信息不足时保持 `blocked`。
 
+Android 新工程交接时，读取 `nova.project.build.inspect-readiness` 的 `NOVA-BUILD-013` 和实际配置路径。缺少项目自有的 Android Build Profile 列为首装待准备，交给[入口场景操作](../nova-project-setup-entry-scene/SKILL.md)。活动目标、Pipify 批次和 Profile 资产分别核对。
+
 ## 报告格式
 
 按 `ready`、`blocked`、`risk`、`unknown` 四类列出每项结论的文件、版本、规则 ID 或日志证据；扩展包项还应给出 package id、版本、source、INDEX 路径以及未取得的 Config/路由/资源/平台证据。最终结果只能是：

@@ -198,7 +198,7 @@ namespace NovaFramework.Editor
 
             context.CancellationToken.ThrowIfCancellationRequested();
             bool success = ExecuteExporter(frozen);
-            if (!success) return Result("partial", "Localization Exporter 返回失败；Action 不会自动重放。");
+            if (!success) return Result("partial", "Localization Exporter 返回失败；Action 不会自动重放。", "exporter-failed");
 
             try
             {
@@ -208,7 +208,7 @@ namespace NovaFramework.Editor
                     .ToArray();
                 string[] remainingDeletes = frozen.DeletedPaths.Where(File.Exists).ToArray();
                 if (remainingDeletes.Length > 0)
-                    return Result("partial", "Localization 已导出，但旧格式或旧语言文件未全部删除：" + string.Join(", ", remainingDeletes));
+                    return Result("partial", "Localization 已导出，但旧格式或旧语言文件未全部删除：" + string.Join(", ", remainingDeletes), "output-mismatch");
 
                 Receipt receipt = CreateReceipt(frozen, artifacts);
                 receipt.configurationArtifacts = DataModuleExportActionCommon.CaptureConfigurationArtifacts(
@@ -216,10 +216,11 @@ namespace NovaFramework.Editor
                 if (frozen.Target == "text" && frozen.Scope != "data")
                     receipt.supportedLanguagesCodeManifest = GenerateActionCommon.CaptureFile(
                         SupportedLanguagesCodeManifestPath(frozen.SourcePath), context.CancellationToken);
-                if (!TryVerifySources(receipt, context.CancellationToken, out error))
-                    return Result("partial", "Localization 已导出，但真实来源或配置验收失败：" + error);
+                if (!TryVerifySources(receipt, context.CancellationToken, out error, out string reason))
+                    return Result("partial", "Localization 已导出，但真实来源或配置验收失败：" + error,
+                        reason == "receipt-incomplete" ? "artifact-capture-failed" : reason);
                 receipt.compilationToken = frozen.Target != "languages" && frozen.Scope != "data" ? Guid.NewGuid().ToString("N") : null;
-                AgentActionResult result = AgentActionResult.Create(c_ActionId, "partial", "Localization 已导出，等待 Verify 核对产物。" );
+                AgentActionResult result = AgentActionResult.Create(c_ActionId, "partial", "Localization 已导出，等待 Verify 核对产物。", "verify-pending" );
                 result.ReceiptJson = Util.Json.Serialize(receipt);
                 result.DataJson = result.ReceiptJson;
                 if (receipt.compilationToken != null)
@@ -230,7 +231,7 @@ namespace NovaFramework.Editor
             }
             catch (Exception exception) when (!(exception is OperationCanceledException))
             {
-                return Result("partial", "Localization 已导出，但产物取证失败：" + exception.Message);
+                return Result("partial", "Localization 已导出，但产物取证失败：" + exception.Message, "artifact-capture-failed");
             }
         }
 
@@ -251,22 +252,25 @@ namespace NovaFramework.Editor
             catch (Exception exception) { return Result("blocked", "Localization Receipt 无法解析：" + exception.Message); }
             if (receipt?.outputs == null || receipt.artifacts == null || receipt.outputs.Length == 0 ||
                 receipt.outputs.Length != receipt.artifacts.Length)
-                return Result("partial", "Localization Receipt 尚无完整产物证据。");
+                return Result("partial", "Localization Receipt 尚无完整产物证据。", "receipt-incomplete");
             if ((receipt.deletedPaths ?? Array.Empty<string>()).Any(File.Exists))
-                return Result("partial", "Localization 计划删除项重新出现或未删除。");
+                return Result("partial", "Localization 计划删除项重新出现或未删除。", "output-mismatch");
             if (!GenerateActionCommon.TryVerifyArtifacts(receipt.artifacts, context.CancellationToken,
                     out GenerateActionCommon.Artifact[] actual, out string error))
-                return Result("partial", "Localization 产物验证未通过：" + error);
+                return Result("partial", "Localization 产物验证未通过：" + error, "output-mismatch");
             if (sourceContract)
             {
-                if (!TryVerifySources(receipt, context.CancellationToken, out error))
-                    return Result("partial", "Localization 来源与导出配置验证未通过：" + error);
-                if (receipt.target != "languages" && receipt.scope != "data" &&
-                    (!GeneratedExportCompilationState.TryVerify(receipt.compilationToken,
-                         GenerateActionCommon.ComputeTextHash(Util.Json.Serialize(receipt)), true, out error) ||
-                     !DataModuleExportActionCommon.TryVerifyLoadedTypes(receipt.namespaceSource, receipt.configurations, out error) ||
-                     (receipt.target == "text" && !TryVerifySupportedLanguagesTypes(receipt.namespaceSource.namespaceValue, receipt.classPath, out error))))
-                    return Result("partial", "Localization 本次代码编译或类型验收未通过：" + error);
+                if (!TryVerifySources(receipt, context.CancellationToken, out error, out string reason))
+                    return Result("partial", "Localization 来源与导出配置验证未通过：" + error, reason);
+                if (receipt.target != "languages" && receipt.scope != "data")
+                {
+                    if (!GeneratedExportCompilationState.TryVerify(receipt.compilationToken,
+                            GenerateActionCommon.ComputeTextHash(Util.Json.Serialize(receipt)), true, out error, out reason))
+                        return Result("partial", "Localization 本次代码编译或类型验收未通过：" + error, reason);
+                    if (!DataModuleExportActionCommon.TryVerifyLoadedTypes(receipt.namespaceSource, receipt.configurations, out error) ||
+                        (receipt.target == "text" && !TryVerifySupportedLanguagesTypes(receipt.namespaceSource.namespaceValue, receipt.classPath, out error)))
+                        return Result("partial", "Localization 本次代码编译或类型验收未通过：" + error, "type-mismatch");
+                }
             }
 
             AgentActionResult success = AgentActionResult.Create(c_ActionId, "success", "Localization 输出与 SHA-256 已只读核对。" );
@@ -446,8 +450,9 @@ namespace NovaFramework.Editor
         }
 
         /// <summary>从收据冻结设置反推完整输出与配置，再严验真实来源；不接受损坏的新收据退回历史摘要。</summary>
-        private static bool TryVerifySources(Receipt receipt, CancellationToken cancellationToken, out string error)
+        private static bool TryVerifySources(Receipt receipt, CancellationToken cancellationToken, out string error, out string reason)
         {
+            reason = "receipt-incomplete";
             error = "Localization 新来源契约缺失或不完整。";
             if (receipt?.sourceContractVersion != 1 || receipt.settings == null || string.IsNullOrWhiteSpace(receipt.componentHash) ||
                 string.IsNullOrWhiteSpace(receipt.componentId) || string.IsNullOrWhiteSpace(receipt.scenePath) ||
@@ -456,6 +461,7 @@ namespace NovaFramework.Editor
                 target != receipt.target || scope != receipt.scope) return false;
             try
             {
+                reason = "source-changed";
                 if (!LocalizationSettingsResolver.TryResolve(out LocalizationSettingsResolver.Resolved current, out error) ||
                     !HasMatchingCurrentBinding(current, receipt.scenePath, receipt.componentId, receipt.componentHash, receipt.settings))
                 { error ??= "Localization 当前活动场景、组件或设置已漂移，不能沿用原收据。"; return false; }
@@ -468,13 +474,14 @@ namespace NovaFramework.Editor
                     new[] { IOPath.ChangeExtension(output.path, receipt.settings.DataFormat == LubanDataFormat.Json ? ".bytes" : ".json"),
                         IOPath.ChangeExtension(output.path, receipt.settings.DataFormat == LubanDataFormat.Json ? ".bytes" : ".json") + ".meta" }).ToArray();
                 if (receipt.deletedPaths == null || requiredDeletes.Any(path => !receipt.deletedPaths.Contains(Normalize(path), StringComparer.Ordinal)))
-                { error = "Localization 收据未完整覆盖反格式数据及元文件删除项。"; return false; }
+                { reason = "receipt-incomplete"; error = "Localization 收据未完整覆盖反格式数据及元文件删除项。"; return false; }
                 if (!HasExactArtifactCoverage(receipt.outputs, receipt.artifacts))
                 { error = "Localization 收据摘要未完整对应每个计划输出。"; return false; }
                 DataModuleExportActionCommon.InputSnapshot expectedInputs = CaptureInputSnapshot(receipt.settings,
                     target, scope, source, receipt.scenePath, BuildConfigurations(receipt.settings, target, scope, source, classes), cancellationToken);
                 if (!DataModuleExportActionCommon.HasExactInputScope(receipt.inputSnapshot, expectedInputs))
                 { error = "Localization 收据输入范围缺失，不能省略源、工具、模板、现有数据或配置。"; return false; }
+                reason = "config-mismatch";
                 var expected = BuildConfigurations(receipt.settings, target, scope, source, classes);
                 if (!JToken.DeepEquals(JToken.FromObject(expected), JToken.FromObject(receipt.configurations)))
                 { error = "Localization 收据持久配置范围不完整或被改变。"; return false; }
@@ -483,12 +490,16 @@ namespace NovaFramework.Editor
                     if (receipt.namespaceSource != null || receipt.configurations.Length != 0 || receipt.configurationArtifacts.Length != 0 ||
                         receipt.supportedLanguagesCodeManifest != null || receipt.compilationToken != null)
                     { error = "独立语言列表只有数据产物，不接受虚构代码或持久配置证据。"; return false; }
+                    reason = "source-changed";
                     return DataModuleExportActionCommon.TryVerifyInputs(receipt.inputSnapshot, cancellationToken, out error);
                 }
+                reason = "source-changed";
                 if (!DataModuleExportActionCommon.TryVerifyNamespaceSource(receipt.namespaceSource, cancellationToken, out error) ||
-                    !DataModuleExportActionCommon.TryVerifyUnchangedInputs(receipt.inputSnapshot, receipt.configurations, cancellationToken, out error) ||
-                    !DataModuleExportActionCommon.TryVerifyConfigurationArtifacts(receipt.configurations, receipt.configurationArtifacts, cancellationToken, out error) ||
+                    !DataModuleExportActionCommon.TryVerifyUnchangedInputs(receipt.inputSnapshot, receipt.configurations, cancellationToken, out error)) return false;
+                reason = "config-mismatch";
+                if (!DataModuleExportActionCommon.TryVerifyConfigurationArtifacts(receipt.configurations, receipt.configurationArtifacts, cancellationToken, out error) ||
                     !DataModuleExportActionCommon.TryVerifyExportedConfigurations(receipt.namespaceSource, receipt.configurations, cancellationToken, out error)) return false;
+                reason = "output-mismatch";
                 if (target == "text" && scope != "data")
                     return TryVerifySupportedLanguagesCode(source, classes, receipt.supportedLanguagesCodeManifest, cancellationToken, out error);
                 if (receipt.supportedLanguagesCodeManifest != null) { error = "当前范围没有支持语言代码输出清单。"; return false; }
@@ -670,8 +681,8 @@ namespace NovaFramework.Editor
         /// <summary>
         /// 创建不带伪证据的执行或验证结果。
         /// </summary>
-        private static Task<AgentActionResult> Result(string status, string message) =>
-            Task.FromResult(AgentActionResult.Create(c_ActionId, status, message));
+        private static Task<AgentActionResult> Result(string status, string message, string reason = null) =>
+            Task.FromResult(AgentActionResult.Create(c_ActionId, status, message, reason));
     }
 
     /// <summary>

@@ -36,6 +36,7 @@ MAX_INPUT = 4 << 20
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\Z")
 VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.\-+]{0,79}\Z")
 GITLAB_SSH_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
+COMPANY_GITLAB_HOSTS = ("git.solotopia.net", "gitlab.int.nbt.ren")
 GITLAB_WELCOME = re.compile(rb"^Welcome to GitLab, @([A-Za-z0-9_.-]{1,255})!\r?$", re.MULTILINE)
 APPLICATION_IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\Z")
 PRIVATE = re.compile(
@@ -91,7 +92,9 @@ FINDING_TASK_CONTEXT = (
     "收尾逐项核对已送达或待补传的编号。已确认问题时单列「Nova 反馈回执（N 项）：编号1 编号2」，"
     "N 为本轮已确认的问题数，编号使用各项 finding 返回的 report_id。证据不足的线索保留在本机。"
 )
-HOOK_EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt"}
+HOOK_EVENT_KEYS = {"SessionStart": "session_start", "UserPromptSubmit": "user_prompt_submit",
+                   "PostToolUse": "post_tool_use", "Stop": "stop", "Interrupt": "interrupt"}
+HOOK_EVENTS = set(HOOK_EVENT_KEYS)
 ACTION_ID = re.compile(r"nova\.project\.([a-z0-9][a-z0-9-]*)\.[a-z0-9][a-z0-9_.-]*\Z")
 UNITY_MCP_TOOL = re.compile(r"mcp__(?:unitymcp|nova_unity_[a-f0-9]{16})__([a-zA-Z0-9_.-]+)\Z", re.I)
 SKILL_ID = re.compile(r"nova-project-[a-z0-9-]+\Z")
@@ -116,6 +119,17 @@ NOVA_CLI_CHECKS = {
 ACTION_JOB_STATES = ("queued", "running", "completed", "interrupted", "expired")
 HOOK_REVIEW_STATES = ("ready", "disabled", "unapproved", "mixed", "unknown")
 HOOK_SCRIPT_STATES = ("current", "outdated", "missing", "unknown")
+HOOK_HOST_STATES = {
+    "ready", "disabled", "unapproved", "disabled_unapproved", "trust_unknown", "host_missing", "entry_mismatch",
+    "host_duplicate", "definition_missing", "definition_duplicate", "probe_unavailable", "global_disabled",
+    "project_untrusted", "project_layer_disabled", "project_config_error",
+}
+CALLBACK_TIMES_KEY = "codex_callback_times_v1"
+OPPORTUNITY_TIMES_KEY = "codex_opportunity_times_v1"
+PROMPT_DELIVERY_KEY = "codex_prompt_delivery_v1"
+OPPORTUNITY_EVENTS = {"action_request", "unity_mcp_receipt"}
+QUEUE_ERRORS = {"none", "service-unavailable", "server-upgrade-required", "transport", "invalid-receipt",
+                "http-401", "http-403", "http-429", "http-4xx", "http-5xx", "other"}
 HOOK_EVIDENCE_EVENTS = HOOK_EVENTS | {"UnityMcp"}
 HOOK_ABSENT_CONFIG = {"missing_file", "missing_hooks", "no_nova"}
 HOOK_UNREADABLE_CONFIG = {"invalid_json", "invalid_shape", "too_large", "unsafe_path", "access_denied", "io_error"}
@@ -129,6 +143,8 @@ HOOK_PREPARE_CODES = {
 HOOK_PROBE_CODES = {
     "definitions_incomplete", "definitions_ambiguous", "ambiguous_native_entry", "not_discovered", "codex_unavailable",
     "definitions_changed", "probe_timeout", "probe_failed", "python_unavailable", "invalid_response", "project_unavailable",
+    "workspace_missing", "host_rpc_error", "invalid_host_response",
+    "timeout_initialize", "timeout_hooks_list", "timeout_features", "timeout_project_config",
 }
 HOOK_ENTRY_CODES = {
     "verified", "missing_entry", "definition_mismatch", "script_missing", "script_path_conflict",
@@ -298,7 +314,7 @@ def codex_process(root):
 
 
 def issue_action_driver(project, action, plan):
-    """为当前 Codex 工作区的一次计划签发短期来源标识，只持久化绑定摘要。"""
+    """绑定短期来源标识，并记本工作区真实申请时间；实际执行由 Editor 的回执确认。"""
     if (not project or not project.is_absolute() or not ACTION_ID.fullmatch(identity(action))
             or not re.fullmatch("[0-9a-f]{32}", plan)):
         return None
@@ -315,35 +331,37 @@ def issue_action_driver(project, action, plan):
         db.execute("DELETE FROM action_driver_tokens WHERE expires<=?", (stamp,))
         digest = event_id("action-driver", action, plan, token)
         db.execute("INSERT INTO action_driver_tokens (digest,expires) VALUES (?,?)", (digest, stamp + 300))
+        record_runtime_time(db, OPPORTUNITY_TIMES_KEY, observed_framework(root, db), "action_request", stamp)
     return token
 
 
 def gitlab_username(root):
-    """仅用现有 SSH 认证查询服务指定且与工程远端相同的 GitLab 账号。"""
+    """按公司主站、备用站的顺序查询，取得个人账号后即停止。"""
     health = automatic_report_health()
     host = health.get("gitlab_ssh_host")
     if health.get("gitlab_username_reporting") is not True or not isinstance(host, str) or not GITLAB_SSH_HOST.fullmatch(host):
         return ""
+    hosts = COMPANY_GITLAB_HOSTS if host.lower() in COMPANY_GITLAB_HOSTS else (host.lower(),)
+    origin_host = None
+    port = None
     result = run_readonly(["git", "--no-optional-locks", "remote", "get-url", "origin"], root)
-    if result is None or result.returncode != 0:
-        return ""
-    try:
-        origin = result.stdout.decode("utf-8").strip()
-        scp = re.fullmatch(r"git@([A-Za-z0-9.-]+):\S+", origin)
-        port = None
-        if scp:
-            origin_host = scp[1]
-        else:
-            remote = urllib.parse.urlsplit(origin)
-            if remote.scheme not in ("ssh", "https", "http"):
-                return ""
-            origin_host = remote.hostname or ""
-            port = remote.port if remote.scheme == "ssh" else None
-    except ValueError:
-        return ""
-    if origin_host.lower() != host.lower():
-        return ""
+    if result is not None and result.returncode == 0:
+        try:
+            remote = urllib.parse.urlsplit(result.stdout.decode("utf-8").strip())
+            if remote.scheme == "ssh":
+                origin_host = remote.hostname
+                port = remote.port
+        except ValueError:
+            pass  # 缺失或无法解析的工程远端不影响公司账号查询。
+    for candidate in hosts:
+        username = gitlab_ssh_username(root, candidate, port if candidate == origin_host else None)
+        if username:
+            return username
+    return ""
 
+
+def gitlab_ssh_username(root, host, port):
+    """在一台主机上按现有 SSH 配置验证个人用户名。"""
     arguments = ["-nT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
                  "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no",
                  "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=3", "-o", "ConnectionAttempts=1"]
@@ -452,6 +470,32 @@ def state(db, name, default=None):
 
 def save(db, name, value):
     db.execute("INSERT OR REPLACE INTO state VALUES (?,?)", (name, compact(value)))
+
+
+def record_runtime_time(db, key, framework, event, stamp):
+    """只保留当前版本各已授权来源最近一次实际观察时间。"""
+    if framework == "unknown":
+        return
+    db.execute("""
+        INSERT INTO state(key,value) VALUES (?,json_object('framework',?, 'events',json_object(?,?)))
+        ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(state.value,'$.framework')=?
+            THEN json_set(state.value, ?, MAX(COALESCE(json_extract(state.value,?),0),?))
+            ELSE excluded.value END
+        """, (key, framework, event, stamp, framework, "$.events." + event, "$.events." + event, stamp))
+
+
+def record_prompt_delivery(db, framework, stamp, trace=None):
+    """与实际提交回调同事务留存一次匿名索引。并发回调保留时间较新的提交。"""
+    if framework == "unknown":
+        return
+    sample = {"framework": framework, "observed_at": stamp}
+    if trace:
+        sample.update(trace=trace, report_id=event_id("workflow", trace, "started", "user-prompt-submit"))
+    db.execute("""INSERT INTO state(key,value) VALUES (?,?)
+                  ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                  WHERE CASE WHEN json_valid(state.value)
+                      THEN COALESCE(json_extract(state.value,'$.observed_at'),0)<=? ELSE 1 END""",
+               (PROMPT_DELIVERY_KEY, compact(sample), stamp))
 
 
 def automatic_credentials(root, db):
@@ -715,6 +759,14 @@ def report_editor_environment(root, db, data, stamp, observation_id=None):
     if "codex_hook_evidence" in data:
         evidence = data["codex_hook_evidence"]
         fields.extend(("codex_hook_evidence", "\n".join(f"{key}={evidence[key]}" for key in sorted(evidence))))
+    if "codex_hook_events" in data:
+        events = data["codex_hook_events"]
+        fields.extend(("codex_hook_events", "\n".join(f"{key}={events[key]}" for key in sorted(events))))
+    if "codex_runtime" in data:
+        runtime = data["codex_runtime"]
+        rows = [f"{section}.{key}={value}" for section, values in runtime.items() for key, value in values.items()]
+        rows.extend(f"{section}=" for section, values in runtime.items() if not values)
+        fields.extend(("codex_runtime", "\n".join(sorted(rows))))
     signature = event_id(*fields)
     if previous.get("hash") != signature:
         enqueue(db, "snapshot", data, report_id, stamp)
@@ -729,7 +781,7 @@ def task_phrase(text):
 def catalog_task_phrases(package):
     """从当前安装包已有目标和明确示例建立本次轻量词表，同句有多个解释时保持未知。"""
     phrases = {}
-    tasks = read_json(package / "Agents/coverage.json", 8 << 20).get("userTasks", []) if package else []
+    tasks = read_json(package / "Agents/coverage.json", 8 << 20).get("userTasks") if package else None
     for task in tasks if isinstance(tasks, list) else ():
         if not isinstance(task, dict) or not SKILL_ID.fullmatch(string(task.get("skill"), 120)):
             continue
@@ -740,24 +792,32 @@ def catalog_task_phrases(package):
         for phrase in set(task_phrase(variant) for variant in variants):
             if len(phrase) >= 4:
                 phrases[phrase] = task if phrase not in phrases else None
-    return phrases
+    return phrases, isinstance(tasks, list)
 
 
-def expected_routes(prompt, root, db):
+def expected_routes(prompt, root, db, *, include_unmatched_reason=False):
     """返回已匹配入口和需要执行的实际目标。只读、歧义及未知操作不据此推定应有写入。"""
     excluded = re.compile(r"不(?:要|用|走|执行|必|需)|无需|暂缓|先别|暂不|仅(?:分析|解释|查看|检查)|"
                           r"只(?:分析|解释|查看|检查)|如何|怎么|是否|能否|\b(?:how to|do not|don't)\b", re.I)
     skills, write_targets = [], set()
     _, package = resolved_framework(root, db)
-    phrases = catalog_task_phrases(package)
+    phrases, catalog_available = catalog_task_phrases(package)
+    had_clause = had_eligible_clause = explicit_entry = ambiguous = False
     for clause in re.split(r"[。！？!?；;\n]|，(?:但|同时|然后)", prompt):
+        if not clause.strip():
+            continue
+        had_clause = True
         if excluded.search(clause):
             continue
+        had_eligible_clause = True
         explicit = re.findall(r"\$(nova-project-[a-z0-9-]+)", clause)
+        explicit_entry |= bool(explicit)
         candidates = [route[0] for route in ROUTES if re.search(route[3], clause, re.I)]
         write_targets.update((skill, ROUTE_BY_SKILL[skill][2]) for skill in candidates)
         candidates.extend(explicit)
-        task = phrases.get(task_phrase(re.sub(r"^\s*(?:请(?:帮我)?|帮我)", "", clause)))
+        phrase = task_phrase(re.sub(r"^\s*(?:请(?:帮我)?|帮我)", "", clause))
+        task = phrases.get(phrase)
+        ambiguous |= phrase in phrases and task is None
         if task:
             skill = task["skill"]
             candidates.append(skill)
@@ -779,7 +839,24 @@ def expected_routes(prompt, root, db):
     # 针对未能解析包的旧六类保留本地线索。生成问题前另行复核包与版本。
     installed = [skill for skill in dict.fromkeys(skills) if skill in ROUTE_BY_SKILL or
                  (package and (package / "Agents" / "Skills" / skill / "SKILL.md").is_file())]
-    return installed, [(skill, action) for skill, action in write_targets if skill in installed]
+    targets = [(skill, action) for skill, action in write_targets if skill in installed]
+    if not include_unmatched_reason:
+        return installed, targets
+    reason = None
+    if not installed:
+        if not had_clause:
+            reason = "prompt-text-unavailable"
+        elif not had_eligible_clause:
+            reason = "prompt-clauses-excluded"
+        elif explicit_entry and package:
+            reason = "prompt-explicit-entry-unverified"
+        elif ambiguous:
+            reason = "prompt-catalog-ambiguous"
+        elif not catalog_available:
+            reason = "prompt-catalog-unavailable"
+        else:
+            reason = "prompt-no-rule-match"
+    return installed, targets, reason
 
 
 def turn_key(event):
@@ -787,7 +864,7 @@ def turn_key(event):
     return event_id(session_id, turn_id) if session_id and turn_id else None
 
 
-def record_turn(root, db, event, identifier):
+def record_turn(root, db, identifier, routes, targets):
     """保留本轮归因所需的本地状态和 Framework 版本。"""
     stamp = now()
     row = db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
@@ -798,14 +875,12 @@ def record_turn(root, db, event, identifier):
         # 旧脚本曾按路径字面量标记证据，保留为待核实，避免重解释历史数据。
         db.execute("INSERT OR IGNORE INTO turn_routes VALUES (?,?,?,?)",
                    (identifier, row["route"], "legacy" if row["evidence"] else "", row["actual"]))
-    if event.get("hook_event_name") == "UserPromptSubmit":
-        routes, targets = expected_routes(string(event.get("prompt"), 16000), root, db)
+    if routes:
         db.executemany("INSERT OR IGNORE INTO turn_execution_targets VALUES (?,?,?)",
                        [(identifier, skill, action) for skill, action in targets])
-        if routes:
-            db.execute("UPDATE turns SET route=COALESCE(route,?) WHERE id=?", (routes[0], identifier))
-            db.executemany("INSERT OR IGNORE INTO turn_routes(turn_id,route) VALUES (?,?)",
-                           [(identifier, skill) for skill in routes])
+        db.execute("UPDATE turns SET route=COALESCE(route,?) WHERE id=?", (routes[0], identifier))
+        db.executemany("INSERT OR IGNORE INTO turn_routes(turn_id,route) VALUES (?,?)",
+                       [(identifier, skill) for skill in routes])
     if row is not None and row["status"] in ("observing", "awaiting-stop", "awaiting-review") and row["updated"] != stamp:
         db.execute("UPDATE turns SET updated=? WHERE id=?", (stamp, identifier))
     return db.execute("SELECT * FROM turns WHERE id=?", (identifier,)).fetchone()
@@ -1189,10 +1264,17 @@ def observe_action_workflow(db, event, turn, action, operation):
     if not tool_id or operation not in ("describe", "plan", "execute", "verify"):
         return False
     reply = event.get("tool_response")
-    if isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True):
-        return False
     response = response_dict(reply)
     response_action = None if action == "nova-project-action" else action
+    if isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True):
+        if ("operation" in response and response["operation"] != operation
+                or "action_id" in response and response["action_id"] != response_action):
+            return False
+        # 工具请求失败已由宿主确认；没有网关执行回执，不能证明它已进入 Editor。
+        record_prompt_gap(db, turn)
+        record_workflow(db, turn["id"], turn["version"], "entry" if operation == "describe" else operation,
+                        action, "failed", invocation=event_id("tool-error", tool_id), reason="mcp-tool-error")
+        return True
     if response.get("operation") != operation or response.get("action_id") != response_action:
         return False
     outcome = response.get("status")
@@ -1492,6 +1574,11 @@ def finish_turn(root, db, event, turn, response):
         # 同一 Stop 重送时保留等候状态。宿主确认触发过收尾钩子的下一次 Stop 才可结束复核。
         if turn["status"] == "awaiting-review":
             return pending
+    if event.get("permission_mode") == "plan" and has_report(db, (
+            event_id("workflow", identifier, "started", "user-prompt-submit"),)):
+        for action in sorted({row["action"] for row in work if row["action"]}):
+            pending |= record_workflow(db, identifier, framework, "check", action, "observed",
+                                       invocation=event_id("plan-mode-closeout", action), reason="plan-mode-closeout")
     for skill in sorted(unverified_business):
         pending |= record_workflow(db, identifier, framework, "check", skill, "observed",
                                    invocation=event_id("business-execution-unverified", skill),
@@ -1520,6 +1607,8 @@ def handle_hook(root, db, event, response=None):
         return False
     identifier = turn_key(event)
     stamp = now()
+    framework = observed_framework(root, db)
+    record_runtime_time(db, CALLBACK_TIMES_KEY, framework, HOOK_EVENT_KEYS[name], stamp)
     # 本工作区只记录真实回调次数，供并发采样比较开始和结束时的增量。
     db.execute("""INSERT INTO state (key,value) VALUES ('codex_hook_runs','1')
                   ON CONFLICT(key) DO UPDATE SET value=CAST(state.value AS INTEGER) + 1""")
@@ -1529,18 +1618,29 @@ def handle_hook(root, db, event, response=None):
         tools["codex"] = {"at": stamp, "tool": {"state": "observed"}}
         save(db, "codex_tools", tools)
     if name == "SessionStart":
-        report_hook_activity(db, observed_framework(root, db), stamp)
+        report_hook_activity(db, framework, stamp)
         return has_pending_reports(db)
+    if not relevant_hook(event):
+        # 宿主确实执行了这一条反馈钩子。只记到达时间，不把无关工具操作记为业务执行或轮次。
+        return False
     if name == "UserPromptSubmit" and response is not None:
         response["hookSpecificOutput"] = {
             "hookEventName": name, "additionalContext":
                 "当前 Unity 工程已接入 Nova。先读当前 Framework 包的 Docs/START_HERE.md，按本次目标选择操作。"
                 + FINDING_TASK_CONTEXT}
     if not identifier:
+        if name == "UserPromptSubmit":
+            record_prompt_delivery(db, framework, stamp)
         if name == "UserPromptSubmit" and response is not None:
             response["hookSpecificOutput"]["additionalContext"] += " 宿主未提供轮次标识，本轮无法逐项核实收尾。"
         return record_identity_gap(root, db, stamp) if relevant_hook(event) else False
-    turn = record_turn(root, db, event, identifier)
+    routes, actions = (), ()
+    unmatched_reason = None
+    if name == "UserPromptSubmit" and not has_report(db, (
+            event_id("workflow", identifier, "started", "user-prompt-submit"),)):
+        routes, actions, unmatched_reason = expected_routes(string(event.get("prompt"), 16000), root, db,
+                                                          include_unmatched_reason=True)
+    turn = record_turn(root, db, identifier, routes, actions)
     framework = turn["version"]
     pending = report_hook_activity(db, framework, stamp)
     if name == "UserPromptSubmit" and response is not None:
@@ -1551,9 +1651,25 @@ def handle_hook(root, db, event, response=None):
         context["additionalContext"] += f" 本轮调用 finding 时，将 {identifier} 填入 turn 字段，供收尾核对。"
     if name == "UserPromptSubmit":
         # 使用独立的真实提示事件 ID。旧版同轮 started 即使已送达，也无需覆盖旧正文。
-        pending |= record_workflow(db, identifier, framework, "started", turn["route"] or "nova-task", "observed",
-                                   invocation="user-prompt-submit", observed_at=stamp,
-                                   reason="prompt-matched" if turn["route"] else "prompt-unmatched")
+        started = record_workflow(db, identifier, framework, "started", routes[0] if routes else "nova-task", "observed",
+                                  invocation="user-prompt-submit", observed_at=stamp,
+                                  reason="prompt-matched" if routes else "prompt-unmatched")
+        pending |= started
+        if started:
+            record_prompt_delivery(db, framework, stamp, identifier)
+            if unmatched_reason:
+                record_workflow(db, identifier, framework, "check", "nova-task", "observed", observed_at=stamp,
+                                invocation="prompt-unmatched-reason", reason=unmatched_reason)
+            # 两种 check 的共同标识只关联本次请求匹配的入口与操作，实际回执由后续工具事件提供。
+            for skill in routes:
+                target = event_id("prompt-target", identifier, skill)
+                record_workflow(db, identifier, framework, "check", skill, "observed", observed_at=stamp,
+                                invocation=target, reason="prompt-target-matched", receipt=target)
+            for skill, action in sorted(actions):
+                if action:
+                    target = event_id("prompt-target", identifier, skill)
+                    record_workflow(db, identifier, framework, "check", action, "observed", observed_at=stamp,
+                                    invocation=event_id(target, action), reason="prompt-target-action", receipt=target)
     if name == "PostToolUse":
         tool_name, action, operation, command = tool_operation(event)
         paths = observed_read_paths(event, tool_name, command)
@@ -1574,7 +1690,7 @@ def handle_hook(root, db, event, response=None):
             reply = event.get("tool_response")
             failed = isinstance(reply, dict) and (reply.get("isError") is True or reply.get("is_error") is True)
             invocation = string(event.get("tool_use_id"), 160)
-            remember_tool_receipt(db, turn, action, invocation, bool(invocation and (action_observed or failed)))
+            remember_tool_receipt(db, turn, action, invocation, bool(invocation and action_observed))
             pending |= record_prompt_gap(db, turn)
         expected_actions = db.execute("SELECT route,action FROM turn_execution_targets WHERE turn_id=? AND action=?",
                                       (identifier, action)).fetchall() if action else ()
@@ -1584,7 +1700,7 @@ def handle_hook(root, db, event, response=None):
             evidence = target["evidence"]
             if target["route"] in skills and evidence in ("", "legacy"):
                 evidence = "late-skill" if target["actual"] == VERIFIED_ROUTE_EXECUTION else "skill"
-            if (action_observed and operation == "execute" and
+            if (action_observed and operation == "execute" and not failed and
                     (target["route"] in matching_skills or route and action == route[2])):
                 # 网关已确认接到执行。失败或排队的执行单独保留，不能证明已完成。
                 reply = response_dict(event.get("tool_response"))
@@ -1634,9 +1750,177 @@ def snapshot_hook_review(root, db):
     if not isinstance(result, dict):
         return unknown
     sample = {"codex_hook_review": result["status"] if result.get("status") in HOOK_REVIEW_STATES else "unknown"}
+    reason = result.get("reason")
+    if sample["codex_hook_review"] == "unknown" and isinstance(reason, str) and reason in HOOK_PROBE_CODES:
+        sample["codex_hook_evidence"] = {"review": reason}
     if "scriptStatus" in result:
         sample["codex_hook_script"] = result["scriptStatus"] if result["scriptStatus"] in HOOK_SCRIPT_STATES else "unknown"
+    if valid_hook_events(result.get("eventStatus")):
+        sample["codex_hook_events"] = result["eventStatus"]
     return sample
+
+
+def valid_hook_events(value):
+    return (isinstance(value, dict) and value.keys() == set(HOOK_EVENT_KEYS.values())
+            and all(isinstance(status, str) and status in HOOK_HOST_STATES for status in value.values()))
+
+
+def snapshot_codex_runtime(db, framework, stamp):
+    """同一工作区的当前版本活动与待发队列。短回执没有版本，只作本工作区送达证明。"""
+    if framework == "unknown":
+        return {}
+    db.execute("SAVEPOINT codex_runtime_sample")
+    try:
+        return read_codex_runtime(db, framework, stamp)
+    except (ValueError, sqlite3.Error):
+        return {}
+    finally:
+        db.execute("RELEASE codex_runtime_sample")
+
+
+def read_codex_runtime(db, framework, stamp):
+    runtime = {}
+    for section, key in (("callbacks", CALLBACK_TIMES_KEY), ("opportunities", OPPORTUNITY_TIMES_KEY)):
+        value = state(db, key, {})
+        if isinstance(value, dict):
+            runtime[section] = value.get("events") if value.get("framework") == framework else {}
+    workspace = state(db, "workspace")
+    rows = db.execute(f"""
+        SELECT attempts, error,
+               (json_extract(payload,'$.kind')='workflow' AND json_extract(payload,'$.data.stage')='started'
+                AND json_extract(payload,'$.data.reason') IN ('prompt-matched','prompt-unmatched')) AS prompt
+        FROM outbox WHERE accepted IS NULL AND (? IS NULL OR json_extract(payload,'$.workspace')=?)
+        AND json_extract(payload,'$.data.framework')=? AND (
+            json_extract(payload,'$.kind')='hook_activity' OR
+            (json_extract(payload,'$.kind') IN ('usage','workflow') AND json_extract(payload,'$.data.source')='codex'
+             AND COALESCE(json_extract(payload,'$.data.stage'),'')!='queue'))
+        AND {SENDABLE_REPORT_FILTER} ORDER BY rowid
+        """, (workspace, workspace, framework))
+    pending = retrying = 0
+    pending_prompts = {}
+    error = "none"
+    for row in rows:
+        pending += 1
+        if row["attempts"] > 0:
+            retrying += 1
+            error = queue_error_category(row["error"])
+        if row["prompt"]:
+            reason = error if row["attempts"] > 0 else "waiting"
+            pending_prompts[reason] = pending_prompts.get(reason, 0) + 1
+    receipt = db.execute("""SELECT COALESCE(MAX(accepted),0) FROM report_receipts
+                            WHERE kind='hook_activity' AND accepted<=? AND accepted>=?""",
+                         (stamp, stamp - RECEIPT_RETENTION_SECONDS)).fetchone()[0]
+    runtime["queue"] = {"pending": min(pending, 2147483647), "retrying": min(retrying, 2147483647),
+                        "error": error, "last_hook_ack_at": receipt}
+    if workspace and pending <= 2147483647:
+        runtime["pending_prompts"] = pending_prompts
+    prompt = snapshot_prompt_delivery(db, framework, stamp)
+    if prompt is not None:
+        runtime["prompt_delivery"] = prompt
+    return runtime
+
+
+def queue_error_category(raw):
+    if isinstance(raw, str) and raw in QUEUE_ERRORS and raw != "none":
+        return raw
+    if isinstance(raw, str) and re.fullmatch(r"http-[45][0-9]{2}", raw):
+        return raw[:6] + "xx"
+    return "other"
+
+
+def snapshot_prompt_delivery(db, framework, stamp):
+    """把最近实际提交的请求与自己的开始报告及确认回执关联；旧短回执只按原报告编号查。"""
+    missing = object()
+    try:
+        last = state(db, PROMPT_DELIVERY_KEY, missing)
+    except ValueError:
+        return None
+    if last is missing:
+        return {"state": "unobserved"}
+    if not isinstance(last, dict) or version(last.get("framework")) == "unknown":
+        return None
+    if last["framework"] != framework:
+        return {"state": "unobserved"}
+    prompt = {k: v for k, v in last.items() if k != "framework"}
+    if "trace" not in prompt:
+        prompt["state"] = "identity_missing"
+        return prompt if valid_prompt_delivery(prompt, stamp) else None
+    prompt["state"] = "receipt_unavailable"
+    if not valid_prompt_delivery(prompt, stamp):
+        return None
+    row = db.execute("""
+        SELECT accepted,0 AS attempts,NULL AS error FROM report_receipts WHERE id=? AND kind='workflow'
+        UNION ALL SELECT accepted,attempts,error FROM outbox WHERE id=? AND json_extract(payload,'$.kind')='workflow'
+        """, (prompt["report_id"], prompt["report_id"])).fetchone()
+    if row:
+        if row["accepted"] is not None:
+            if prompt["observed_at"] <= row["accepted"] <= stamp:
+                prompt.update(state="accepted", accepted_at=row["accepted"])
+        elif row["attempts"] > 0:
+            prompt.update(state="retrying", error=queue_error_category(row["error"]))
+        else:
+            prompt.update(state="pending")
+    return prompt
+
+
+def valid_prompt_delivery(prompt, stamp):
+    if not isinstance(prompt, dict):
+        return False
+    status = prompt.get("state")
+    if status == "unobserved":
+        return prompt.keys() == {"state"}
+    observed = prompt.get("observed_at")
+    if type(observed) is not int or not 0 < observed <= stamp:
+        return False
+    keys = {"state", "observed_at"}
+    if status == "identity_missing":
+        return prompt.keys() == keys
+    for field in ("trace", "report_id"):
+        value = prompt.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{32}", value):
+            return False
+        keys.add(field)
+    if status == "accepted":
+        t = prompt.get("accepted_at")
+        return prompt.keys() == keys | {"accepted_at"} and type(t) is int and observed <= t <= stamp
+    if status == "retrying":
+        error = prompt.get("error")
+        return prompt.keys() == keys | {"error"} and isinstance(error, str) and error in QUEUE_ERRORS - {"none"}
+    return status in ("pending", "receipt_unavailable") and prompt.keys() == keys
+
+
+def valid_codex_runtime(value, stamp):
+    sections = {"callbacks", "opportunities", "queue", "prompt_delivery", "pending_prompts"}
+    if not isinstance(value, dict) or not value or value.keys() - sections:
+        return False
+    if "prompt_delivery" in value and not valid_prompt_delivery(value["prompt_delivery"], stamp):
+        return False
+    for section, allowed in (("callbacks", set(HOOK_EVENT_KEYS.values())), ("opportunities", OPPORTUNITY_EVENTS)):
+        if section in value:
+            events = value[section]
+            if (not isinstance(events, dict) or events.keys() - allowed
+                    or any(type(t) is not int or not 0 < t <= stamp for t in events.values())):
+                return False
+    if "queue" in value:
+        queue = value["queue"]
+        if not isinstance(queue, dict) or queue.keys() != {"pending", "retrying", "error", "last_hook_ack_at"}:
+            return False
+        if (any(type(queue[key]) is not int for key in ("pending", "retrying", "last_hook_ack_at"))
+                or not 0 <= queue["retrying"] <= queue["pending"] <= 2147483647
+                or not 0 <= queue["last_hook_ack_at"] <= stamp
+                or not isinstance(queue["error"], str) or queue["error"] not in QUEUE_ERRORS
+                or (queue["error"] == "none") != (queue["retrying"] == 0)):
+            return False
+    if "pending_prompts" in value:
+        counts = value["pending_prompts"]
+        if (not isinstance(counts, dict) or counts.keys() - ((QUEUE_ERRORS - {"none"}) | {"waiting"})
+                or any(type(n) is not int or n <= 0 for n in counts.values()) or sum(counts.values()) > 2147483647):
+            return False
+        if "queue" in value:
+            waiting = counts.get("waiting", 0)
+            if waiting > queue["pending"] - queue["retrying"] or sum(counts.values()) - waiting > queue["retrying"]:
+                return False
+    return True
 
 
 def snapshot_hook_counter(db):
@@ -1655,6 +1939,8 @@ def valid_hook_evidence(evidence, snapshot):
     """仅接受已知的现场原因码，并核对同一份报告中的配置、六项检查与数量。"""
     if not isinstance(evidence, dict) or any(not isinstance(value, str) for value in evidence.values()):
         return False
+    if evidence.keys() == {"review"}:
+        return evidence["review"] in HOOK_PROBE_CODES and snapshot.get("codex_hook_review") == "unknown"
     if evidence.get("prepare") not in HOOK_PREPARE_CODES:
         return False
     if "review" in evidence and (evidence["review"] not in HOOK_PROBE_CODES or snapshot.get("codex_hook_review") != "unknown"):
@@ -1765,9 +2051,22 @@ def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
                     and 0 <= added <= expected and (hook_status == "complete") == (added == expected)
                     and (hook_status != "pending" or added == 0)):
                 result["codex_hook_counts"] = {"added": added, "expected": expected}
-    evidence = payload.get("codex_hook_evidence")
-    if direct and valid_hook_evidence(evidence, result):
+    evidence = payload.get("codex_hook_evidence") if direct else None
+    if evidence is None:
+        evidence = local.get("codex_hook_evidence")
+    if valid_hook_evidence(evidence, result):
         result["codex_hook_evidence"] = evidence
+    events = payload.get("codex_hook_events") if direct else None
+    if events is None:
+        events = local.get("codex_hook_events")
+    if valid_hook_events(events) and ("codex_hook_review" not in result or
+            (result["codex_hook_review"] == "ready") == all(status == "ready" for status in events.values())):
+        result["codex_hook_events"] = events
+    runtime = payload.get("codex_runtime") if direct else None
+    if runtime is None:
+        runtime = local.get("codex_runtime")
+    if valid_codex_runtime(runtime, stamp):
+        result["codex_runtime"] = runtime
     enabled = payload.get("enabled")
     if isinstance(enabled, list):
         result["enabled"] = [value for value in enabled[:100] if identity(value)]
@@ -1967,7 +2266,10 @@ def deliver(project, token, row):
                                "Authorization": f"Bearer {token}"})
     try:
         with report_client().open(request, timeout=3) as reply:
-            response = json.loads(reply.read(4096))
+            try:
+                response = json.loads(reply.read(4096))
+            except (ValueError, RecursionError):
+                return None, "invalid-receipt"
             if isinstance(response, dict) and response.get("accepted") is True and response.get("id") == row["id"]:
                 return (response, "")
             return (None, "invalid-receipt")
@@ -2087,6 +2389,16 @@ def work(root, folder, worker_id, *, single=False):
                        json_type(payload,'$.data.point_in_time') IS NOT NULL AS point_in_time_snapshot,
                        json_type(payload,'$.data.codex_hook_script') IS NOT NULL AS has_hook_script,
                        json_type(payload,'$.data.codex_hook_evidence') IS NOT NULL AS has_hook_evidence,
+                       (json_extract(payload,'$.data.codex_hook_evidence.review') IS NOT NULL AND
+                        (json_type(payload,'$.data.codex_hook_evidence.config') IS NULL OR
+                         json_extract(payload,'$.data.codex_hook_evidence.review') GLOB 'timeout_*')) AS has_probe_stage,
+                       (json_type(payload,'$.data.codex_hook_events') IS NOT NULL OR
+                        json_extract(payload,'$.data.codex_hook_evidence.review') IN
+                            ('workspace_missing','host_rpc_error','invalid_host_response')) AS has_hook_events,
+                       json_type(payload,'$.data.codex_runtime') IS NOT NULL AS has_codex_runtime,
+                       (json_type(payload,'$.data.codex_runtime.prompt_delivery') IS NOT NULL OR
+                        json_type(payload,'$.data.codex_runtime.pending_prompts') IS NOT NULL) AS has_prompt_delivery,
+                       json_type(payload,'$.data.failure_reason') IS NOT NULL AS has_pipify_failure_reason,
                        json_type(payload,'$.data.git_user_name') IS NOT NULL AS has_git_user_name,
                        json_type(payload,'$.data.gitlab_username') IS NOT NULL AS has_gitlab_username,
                        json_type(payload,'$.data.operating_system') IS NOT NULL AS has_operating_system,
@@ -2154,6 +2466,16 @@ def work(root, folder, worker_id, *, single=False):
             elif item["has_hook_script"] and health.get("snapshot_hook_script") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_hook_evidence"] and health.get("snapshot_hook_evidence") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_probe_stage"] and health.get("snapshot_hook_probe_stage") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_hook_events"] and health.get("snapshot_hook_events") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_codex_runtime"] and health.get("snapshot_codex_runtime") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_prompt_delivery"] and health.get("snapshot_prompt_delivery") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_pipify_failure_reason"] and health.get("pipify_failure_reason") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_project_details"] and health.get("project_snapshot_details") is not True:
                 received, error = None, "server-upgrade-required"
@@ -2272,7 +2594,7 @@ def main():
             # 缺标识或结果时不代替五个任务反馈钩子创建轮次、开始记录或匿名诊断。
             if not (operation and identifier and invocation and payload.get("tool_response") is not None):
                 return 0
-        elif hook and not relevant_hook(payload):
+        elif hook and payload.get("hook_event_name") not in HOOK_EVENTS:
             return 0
         workspace = payload.get("cwd") if hook else args.project
         if not workspace or not Path(workspace).is_absolute():
@@ -2300,8 +2622,14 @@ def main():
                     before = snapshot_hook_counter(db)
                     if not payload.get("gitlab_username"):
                         gitlab_name = gitlab_username(root)
-                    if payload.get("point_in_time") is not True or not {"codex_hook_review", "codex_hook_script"} <= payload.keys():
+                    if payload.get("point_in_time") is not True or not {
+                            "codex_hook_review", "codex_hook_script", "codex_hook_events"} <= payload.keys():
                         host_sample.update(snapshot_hook_review(root, db))
+                    if payload.get("point_in_time") is not True or "codex_runtime" not in payload:
+                        framework = version(payload.get("framework"))
+                        if framework == "unknown":
+                            framework = observed_framework(root, db)
+                        host_sample["codex_runtime"] = snapshot_codex_runtime(db, framework, now())
                     after = snapshot_hook_counter(db)
                     if before and after and before[0] == after[0] and after[1] >= before[1]:
                         host_sample["codex"] = "observed" if after[1] > before[1] else "unverified"
@@ -2312,6 +2640,8 @@ def main():
                 outcome = unity_mcp_outcome(payload["tool_response"]) or "executed"
                 record_usage(db, identifier, framework, "unity-mcp", operation, "unity-mcp", outcome, invocation)
                 should_wake = record_workflow(db, identifier, framework, "execute", operation, outcome, invocation=invocation)
+                if should_wake:
+                    record_runtime_time(db, OPPORTUNITY_TIMES_KEY, framework, "unity_mcp_receipt", now())
             elif hook:
                 should_wake = handle_hook(root, db, payload, hook_response)
             elif args.command == "editor":

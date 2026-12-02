@@ -25,7 +25,7 @@ namespace NovaFramework.Editor
         [MenuItem(c_MenuPath)]
         public static void Open()
         {
-            s_Instance = GetWindow<KitsViewWindow>(false, c_WindowTitle, true);
+            s_Instance = GetWindow<KitsViewWindow>(utility: true, title: c_WindowTitle, focus: true);
             s_Instance.minSize = new Vector2(600f, 400f);
         }
 

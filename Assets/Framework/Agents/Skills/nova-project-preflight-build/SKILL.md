@@ -18,6 +18,7 @@ description: Use when Nova 项目组要在实际构建 Player 前，只读检查
 完整 Nova 项目交付还须按 [NA-004：业务默认进入热更范围，AOT 例外须证明必要性](../../../Docs/Onboarding/DEVELOPMENT_CONSTRAINTS.md#na-004业务默认进入热更范围aot-例外须证明必要性) 核对[三平台构建与 HybridCLR 基线](../../../Docs/Onboarding/PROJECT_STRUCTURE.md#三平台构建与-hybridclr-基线)。旧探针在 HybridCLR 禁用分支返回 ready 时，也不能据此放行缺安装、启用、程序集/DLL 配置或正式生成的完整项目；准确报告缺项，交给既有准备 Operation，不在本只读检查中修复或以单机/离线豁免。
 
 - 目标必须与 Unity 当前 `activeBuildTarget` 一致；本 Skill 不自动切换平台。
+- Android 的 `NOVA-BUILD-013` 给出工程自有 Build Profile 的实际路径。缺失对传统打包入口是 Warning，Android 新工程首装仍须交给[入口场景操作](../nova-project-setup-entry-scene/SKILL.md)补齐后再验收。
 - 检查读取启用的 Build Settings 场景、项目 Build Support、[ProjectSettings/Nova/Globals.json（定位）](../../../Docs/Editor/EditorUtil/EditorUtil.Config/EditorUtil.Config.WorkspaceActive.md) 的精确 ConfigMaster 绑定、当前 Platform/Channel/DevelopMode 与 ConfigRuntimeSO 坐标、场景 Asset/App 渠道快照、YooAsset Settings/Collector/Package 结构，以及启用时的 HybridCLR 安装与 link.xml 路径一致性。HybridCLR 安装规则同时核对当前包版本与本地工具链版本。升级后版本不符或版本证据缺失，报告两个版本并阻断预检。
 - 规则检查完成不等于可以构建。Action 返回 `success` 只说明只读检查执行完成；本 Skill 必须继续读取 `data.ready`、`errorCount`、`warningCount` 和逐条规则。
 - 不用旧 BuildReport、旧 APK/AAB、旧 Xcode/WebGL 工程或“上次能打”替代当前工程快照。

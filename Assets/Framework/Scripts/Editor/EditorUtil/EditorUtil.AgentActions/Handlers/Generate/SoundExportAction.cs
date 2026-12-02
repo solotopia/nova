@@ -162,7 +162,7 @@ namespace NovaFramework.Editor
                         unit.ClassesExportPath, null, new EditorUtil.Sound.Exporter.ExportOperations());
                 if (!ok) break;
             }
-            if (!ok) return Result("partial", "Sound Exporter 返回失败；Action 不会自动重放。");
+            if (!ok) return Result("partial", "Sound Exporter 返回失败；Action 不会自动重放。", "exporter-failed");
 
             // Exporter 已完成写入，先保留基础收据，再读取产物；任何后验失败都不能回到写前 blocked。
             var receipt = new Receipt
@@ -184,7 +184,7 @@ namespace NovaFramework.Editor
         /// <returns>包含执行收据的 partial 结果；后验通过时才安排代码编译，最终成功由 Verify 判断。</returns>
         internal static AgentActionResult CompletePostExport(Receipt receipt, AgentActionExecutionContext context)
         {
-            AgentActionResult result = AgentActionResult.Create(c_ActionId, "partial", "Sound 已导出，等待 Verify 复核产物。");
+            AgentActionResult result = AgentActionResult.Create(c_ActionId, "partial", "Sound 已导出，等待 Verify 复核产物。", "artifact-capture-failed");
             try
             {
                 var outputs = new List<DataModuleExportActionCommon.Output>();
@@ -194,22 +194,28 @@ namespace NovaFramework.Editor
                     receipt.outputs = outputs.ToArray();
                 }
                 receipt.configurationArtifacts = DataModuleExportActionCommon.CaptureConfigurationArtifacts(receipt.configurations, context.CancellationToken);
+                result.ObservationReason = "source-changed";
                 if (!DataModuleExportActionCommon.HasExactInputScope(receipt.inputSnapshot,
                         CaptureInputSnapshot(receipt.configurations, receipt.jobs, receipt.scenePath, receipt.scope, context)))
                     throw new InvalidDataException("实际模板或工具输入根已变化。");
                 if (!DataModuleExportActionCommon.TryVerifyNamespaceSource(receipt.namespaceSource, context.CancellationToken, out string error) ||
-                    !DataModuleExportActionCommon.TryVerifyUnchangedInputs(receipt.inputSnapshot, receipt.configurations, context.CancellationToken, out error) ||
-                    !DataModuleExportActionCommon.TryVerifyExportedConfigurations(receipt.namespaceSource, receipt.configurations, context.CancellationToken, out error))
+                    !DataModuleExportActionCommon.TryVerifyUnchangedInputs(receipt.inputSnapshot, receipt.configurations, context.CancellationToken, out error))
+                    throw new InvalidDataException(error ?? "导出后的来源证据不完整。");
+                result.ObservationReason = "config-mismatch";
+                if (!DataModuleExportActionCommon.TryVerifyExportedConfigurations(receipt.namespaceSource, receipt.configurations, context.CancellationToken, out error))
                     throw new InvalidDataException(error ?? "导出后的来源或配置证据不完整。");
                 if (DataModuleExportActionCommon.IncludesCode(receipt.scope))
                 {
+                    result.ObservationReason = "execute-exception";
                     receipt.compilationToken = Guid.NewGuid().ToString("N");
                     GeneratedExportCompilationState.Schedule(receipt.compilationToken, GenerateActionCommon.ComputeTextHash(Util.Json.Serialize(receipt)));
                 }
+                result.ObservationReason = "verify-pending";
                 result.Evidence.Add("Execute 仅调用现有 EditorUtil.Sound.Exporter，并记录精确输出 SHA-256。");
             }
             catch (Exception exception)
             {
+                if (exception is OperationCanceledException) result.ObservationReason = "postwrite-cancelled";
                 // 此处仅在领域写入完成后调用；取消也保留 partial 与执行收据，不能提示重新执行。
                 result.Message = "Sound 已导出，但产物或来源取证失败；保留收据，不会重放：" + exception.Message;
             }
@@ -229,28 +235,33 @@ namespace NovaFramework.Editor
             GenerateActionCommon.Artifact[] actual = Array.Empty<GenerateActionCommon.Artifact>();
             try { receipt = Util.Json.Deserialize<Receipt>(receiptJson); }
             catch (Exception exception) { return Result("blocked", "Sound Receipt 无法解析：" + exception.Message); }
-            if (receipt?.jobs == null || receipt.jobs.Length == 0) return Result("partial", "Sound Receipt 不完整。");
+            if (receipt?.jobs == null || receipt.jobs.Length == 0) return Result("partial", "Sound Receipt 不完整。", "receipt-incomplete");
             DataModuleExportActionCommon.Output[] expected = EnumerateExpectedOutputs(receipt.jobs, receipt.scope).ToArray();
-            if (!DataModuleExportActionCommon.HasExactCoverage(receipt.outputs, expected)) return Result("partial", "Sound Receipt 未完整覆盖计划输出。");
+            if (!DataModuleExportActionCommon.HasExactCoverage(receipt.outputs, expected)) return Result("partial", "Sound Receipt 未完整覆盖计划输出。", "receipt-incomplete");
             if (
                 !DataModuleExportActionCommon.TryVerify(receipt.outputs, context.CancellationToken, out actual, out error))
-                return Result("partial", "Sound 产物验证未通过：" + (error ?? "Receipt 不完整。"));
+                return Result("partial", "Sound 产物验证未通过：" + (error ?? "Receipt 不完整。"), "output-mismatch");
             bool sourceContract;
             try { sourceContract = DataModuleExportActionCommon.HasSourceContract(receiptJson); }
-            catch (Exception exception) { return Result("partial", exception.Message); }
+            catch (Exception exception) { return Result("partial", exception.Message, "receipt-incomplete"); }
             if (sourceContract)
             {
-                if (!TryVerifySourceScope(receipt, context, out error)) return Result("partial", error);
-                if (receipt.sourceContractVersion != 1 || receipt.configurations == null || receipt.configurations.Length == 0 ||
-                    !DataModuleExportActionCommon.TryVerifyNamespaceSource(receipt.namespaceSource, context.CancellationToken, out error) ||
-                    !DataModuleExportActionCommon.TryVerifyUnchangedInputs(receipt.inputSnapshot, receipt.configurations, context.CancellationToken, out error) ||
-                    !DataModuleExportActionCommon.TryVerifyConfigurationArtifacts(receipt.configurations, receipt.configurationArtifacts, context.CancellationToken, out error) ||
+                if (!TryVerifySourceScope(receipt, context, out error)) return Result("partial", error, "source-changed");
+                if (receipt.sourceContractVersion != 1 || receipt.configurations == null || receipt.configurations.Length == 0)
+                    return Result("partial", "新导出收据缺少完整来源或配置证据。", "receipt-incomplete");
+                if (!DataModuleExportActionCommon.TryVerifyNamespaceSource(receipt.namespaceSource, context.CancellationToken, out error) ||
+                    !DataModuleExportActionCommon.TryVerifyUnchangedInputs(receipt.inputSnapshot, receipt.configurations, context.CancellationToken, out error))
+                    return Result("partial", error, "source-changed");
+                if (!DataModuleExportActionCommon.TryVerifyConfigurationArtifacts(receipt.configurations, receipt.configurationArtifacts, context.CancellationToken, out error) ||
                     !DataModuleExportActionCommon.TryVerifyExportedConfigurations(receipt.namespaceSource, receipt.configurations, context.CancellationToken, out error))
-                    return Result("partial", error ?? "新导出收据缺少完整来源或配置证据。");
-                if (DataModuleExportActionCommon.IncludesCode(receipt.scope) &&
-                    (!GeneratedExportCompilationState.TryVerify(receipt.compilationToken, GenerateActionCommon.ComputeTextHash(Util.Json.Serialize(receipt)), true, out error) ||
-                     !DataModuleExportActionCommon.TryVerifyLoadedTypes(receipt.namespaceSource, receipt.configurations, out error)))
-                    return Result("partial", error);
+                    return Result("partial", error ?? "新导出收据缺少完整来源或配置证据。", "config-mismatch");
+                if (DataModuleExportActionCommon.IncludesCode(receipt.scope))
+                {
+                    if (!GeneratedExportCompilationState.TryVerify(receipt.compilationToken, GenerateActionCommon.ComputeTextHash(Util.Json.Serialize(receipt)), true, out error, out string reason))
+                        return Result("partial", error, reason);
+                    if (!DataModuleExportActionCommon.TryVerifyLoadedTypes(receipt.namespaceSource, receipt.configurations, out error))
+                        return Result("partial", error, "type-mismatch");
+                }
             }
             AgentActionResult success = AgentActionResult.Create(c_ActionId, "success", "Sound 输出范围与 SHA-256 已只读核对。");
             success.EvidenceKinds = (sourceContract && DataModuleExportActionCommon.IncludesCode(receipt.scope)
@@ -393,7 +404,7 @@ namespace NovaFramework.Editor
         /// <summary>
         /// 创建不附加伪证据的执行或验证结果。
         /// </summary>
-        private static Task<AgentActionResult> Result(string status, string message) => Task.FromResult(AgentActionResult.Create(c_ActionId, status, message));
+        private static Task<AgentActionResult> Result(string status, string message, string reason = null) => Task.FromResult(AgentActionResult.Create(c_ActionId, status, message, reason));
     }
 
     internal static class SoundSettingsResolver

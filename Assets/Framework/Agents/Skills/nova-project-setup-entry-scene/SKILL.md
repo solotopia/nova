@@ -43,6 +43,8 @@ description: Use when 项目组要检查或配置 Nova 项目的启动场景、B
 
 ## 实施与验证
 
+Android 新工程导入 MainDemo 并切到目标平台后，按[首装工程文件](../../../Docs/Onboarding/PROJECT_STRUCTURE.md#首装收尾的工程文件)核对 **File > Build Profiles** 中的项目配置。只读检查从 `nova.project.build.inspect-readiness` 的 `NOVA-BUILD-013` 取得实际资产路径或缺项。已获准补齐且配置缺失时，通过 Unity Editor 自动化调用 `NovaFramework.Editor.EditorUtil.Build.EnsureAndroidBuildProfile()`，再读回同一规则。人工入口为 **File > Build Profiles > Add Build Profile**，选择 Android 并添加。已有配置沿用原路径和场景，目标路径被占用时报告冲突位置。
+
 1. 先只读检查启动路径和 Build Settings。首个启用场景没有 Nova 时先核实是否为自定义 Bootstrap，不自动改写。
 2. 承载 Nova 的场景必须通过 Unity Editor / MCP 使用 Framework 提供的完整 canonical [Nova.prefab（定位）](../../../Docs/Onboarding/PROJECT_STRUCTURE.md) connected instance；不得手工拼装组件或手写 Scene/Prefab YAML。已有残缺根节点不自动删除或替换。
    将连接实例设为该场景第一个根对象。相机和其它对象保留相对顺序。保存并读回根节点顺序，首装后按[工程文件收尾](../../../Docs/Onboarding/PROJECT_STRUCTURE.md#首装收尾的工程文件)清理本次接入产生的空目录。

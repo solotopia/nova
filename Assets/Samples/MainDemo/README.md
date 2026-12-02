@@ -158,6 +158,8 @@ DemoNavTreeView（树形导航主菜单）
 1. **检测旧版本** — 若工程已有其他版本的 Nova Framework Demo，提示一键清理。
 2. **设置启动场景** — 询问是否将 [MainDemo.unity](MainDemo.unity) 设为 Build Settings 第一项。
 
+目标为 Android 时，首次导入准备或随后切到 Android 都会补齐工程的构建配置。打开 **File > Build Profiles** 可以看到它。已有 Android 配置会沿用，首次创建的位置是 `Assets/Settings/Build Profiles/Android.asset`，默认使用全局场景列表。创建与激活是独立操作。如果该路径已被其他资产占用，Console 会指出冲突位置。
+
 先核对旧目录是否含自己的改动，再决定清理或设置场景。配置、资源、编译和目标平台就绪后点 Play；弹窗处理完成不代表启动、在线服务或全部页面已验收。
 
 ### Google Play 上传示例

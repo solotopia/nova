@@ -312,7 +312,7 @@ namespace NovaFramework.Editor
                 {
                     result.RecoveryToken ??= AgentActionOperationStore.RecoveryTokenPrefix + stored.OperationId;
                     if (AgentActionRuntime.IsMainThread)
-                        NovaIssues.ObserveActionExecution(descriptor.Id, stored.OperationId, observedOutcome ?? result.Status, driver);
+                        NovaIssues.ObserveActionExecution(descriptor.Id, stored.OperationId, observedOutcome ?? result.Status, driver, result.ObservationReason);
                     return result;
                 }
             }
@@ -413,7 +413,7 @@ namespace NovaFramework.Editor
                             {
                                 result.Warnings.Add("Verify 已完成，但 Operation 验证状态持久化失败。");
                             }
-                            NovaIssues.ObserveActionWorkflow(actionId, operationId, "verify", result.Status);
+                            NovaIssues.ObserveActionWorkflow(actionId, operationId, "verify", result.Status, result.ObservationReason);
                         }
                         return result;
                     }

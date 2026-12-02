@@ -46,6 +46,9 @@ namespace NovaFramework.SDK.AppsFlyerPlugin.Runtime
         /// </summary>
         private Dictionary<string, object> m_DeepLinkData;
 
+        /// <summary>最近一次 SetUserId 收到的业务账号，供初始化时填入归因附加数据。</summary>
+        private string m_AccountId;
+
         /// <summary>
         /// 解析并缓存后的归因数据；由BuildAndPublishAttribution填充，非null时GetAttributionAsync立即返回。
         /// </summary>

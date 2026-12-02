@@ -84,7 +84,9 @@ Firebase 的真实 Analytics/Messaging 限 Android/iOS，WebGL 不编译插件�
 
 DataMaster 直接启用 Config 类型，无需 SDK 能力族选型。首次拉取需要业务属性时使用统一 `Login(uid, properties)` 一次交付；默认网络策略为 `FeatureFallbackRounds=1/FeatureRetries=1/ReportFallbackRounds=1/ReportRetries=1/RequestTimeoutSeconds=10/PreferLastSuccessfulHost=true`，完整轮数和额外重试不同。Editor 只验证默认值，不证明远端实验命中。`AesKey` 通过包文档化安全入口配置，不进入计划、脚本或日志。
 
-AIHelp 当前不实现 `ISDKLoginSessionEndReceiver`，项目登出除统一 `EndLoginSession()` 外仍需对已就绪实例调用 `ResetUserInfo()`；该业务生命周期修改交给匹配 Operation。AppsFlyer 会话结束只阻止旧账号待完成上报，不清原厂 Customer User ID/归因缓存；按包公开接口与项目策略核对，不推断统一登出已清理所有服务状态。
+AIHelp 当前不实现 `ISDKLoginSessionEndReceiver`，项目登出除统一 `EndLoginSession()` 外仍需对已就绪实例调用 `ResetUserInfo()`；该业务生命周期修改交给匹配 Operation。
+
+先按项目已安装的 AppsFlyer 包文档确认标识规则。对于使用数数访客 ID（`TGADistinctId`）作为 Customer User ID 的版本，启动时若 `SetUserId` 已保存非空业务账号，`ta_account_id` 应等于该账号。账号为空时，启动数据会省略这个字段。结束会话会阻止旧账号待完成的上报，插件仍可返回已缓存的归因结果。
 
 新增埋点复用 `ITrackPlugin/IAttributionPlugin` 和项目既有事件路径，读取现有 Tracks 登记与字段归属，不把请求点击当广告素材点击，不重复上报统一注册/登录。客服只在项目已有入口使用公开 Plugin；不直接引入原厂 API。
 

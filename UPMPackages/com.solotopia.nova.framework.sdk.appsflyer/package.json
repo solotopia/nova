@@ -1,6 +1,6 @@
 {
   "name": "com.solotopia.nova.framework.sdk.appsflyer",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "SEE LICENSE IN LICENSE.md",
   "coreVersion": "6.18.1",
   "displayName": "Nova Framework - SDK - AppsFlyer",
@@ -27,6 +27,6 @@
     "com.solotopia.nova.framework.kit.network.gamelogin": "0.1.18"
   },
   "nova": {
-    "releaseTime": "2026-11-18T11:33:20Z"
+    "releaseTime": "2026-12-02T06:47:48Z"
   }
 }

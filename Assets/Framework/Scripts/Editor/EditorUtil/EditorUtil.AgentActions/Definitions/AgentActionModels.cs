@@ -152,6 +152,8 @@ namespace NovaFramework.Editor
 
         public string Status { get; internal set; }
 
+        internal string ObservationReason { get; set; }
+
         public string Message { get; internal set; }
 
         public string DataJson { get; internal set; }
@@ -168,13 +170,17 @@ namespace NovaFramework.Editor
 
         public List<string> Warnings { get; internal set; } = new List<string>();
 
-        internal static AgentActionResult Create(string actionId, string status, string message)
+        internal static AgentActionResult Create(string actionId, string status, string message) =>
+            Create(actionId, status, message, null);
+
+        internal static AgentActionResult Create(string actionId, string status, string message, string observationReason)
         {
             return new AgentActionResult
             {
                 ActionId = actionId,
                 Status = status,
                 Message = message,
+                ObservationReason = observationReason,
             };
         }
     }

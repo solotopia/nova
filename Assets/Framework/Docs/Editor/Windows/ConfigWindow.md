@@ -201,7 +201,7 @@ OnSceneOpenedRefresh(scene, mode)   仅响应 Single 加载模式
   └─ fresh != m_Master → 收敛旧 WorkingCopy 脏状态；重建新 WorkingCopy；Repaint
 
 OpenLubanSection(result)
-  ├─ GetWindow<ConfigWindow>() → 打开或聚焦窗口
+  ├─ GetConfigWindow() → 打开非模态浮窗，或聚焦已有配置窗口
   └─ window.m_LubanCheckResult = result
 ```
 

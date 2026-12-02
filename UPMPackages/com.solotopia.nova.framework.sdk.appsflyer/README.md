@@ -1,9 +1,9 @@
 # Nova Framework - SDK - AppsFlyer
 
 > 包名：`com.solotopia.nova.framework.sdk.appsflyer`
-> 当前版本：`0.2.1`
+> 当前版本：`0.2.2`
 
-AppsFlyer 归因埋点插件，提供事件追踪服务
+AppsFlyer 归因插件用于查询安装来源和上报归因事件。项目可通过数数访客 ID 对照 AppsFlyer 与数数的数据。
 
 ## 安装
 
@@ -11,14 +11,14 @@ AppsFlyer 归因埋点插件，提供事件追踪服务
 
 ```json
 "dependencies": {
-  "com.solotopia.nova.framework.sdk.appsflyer": "0.2.1"
+  "com.solotopia.nova.framework.sdk.appsflyer": "0.2.2"
 }
 ```
 
 ## 文档
 
-- [Nova/Doc/INDEX.md](./Nova/Doc/INDEX.md)
-- [Nova/Doc/AppsFlyerPlugin.md](./Nova/Doc/AppsFlyerPlugin.md)
+- [接入与 API 索引](./Nova/Doc/INDEX.md)
+- [启动时的归因标识与业务账号](./Nova/Doc/AppsFlyerPlugin.md#启动时的归因标识)
 
 ## 维护
 

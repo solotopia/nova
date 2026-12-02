@@ -25,6 +25,7 @@
 5. **按实际资源类型归位。** 项目自有资源按类型直放 `Assets/Game`，例如 `Assets/Game/Tilemaps`、`Assets/Game/Configs`、`Assets/Game/Data`、`Assets/Game/Dlls`、`Assets/Game/Fonts`、`Assets/Game/Sounds`、`Assets/Game/UIs`。仅保留有内容的类型目录，禁止新建 `StartupContent` 一类再包一层的总目录。有内容的类型目录归并到 `Assets/Game` 对应位置。固定启动 `Resources`、`Scenes`、`Scripts/Runtime` 和 `Scripts/Editor` 按各自用途组织。经授权调整已有布局时，先核对冲突和固定位置约束，再用 Unity 移动原目录或资产，保留 GUID，复核 YooAsset 采集及地址、配置、表和 DLL 的导出与加载路径。
 6. **统一配表源目录。** 项目 Excel 源表和配套导出配置按模块放在 `Assets/Editor/Excels`。正式数据与生成代码使用各自输出目录。迁移已有源表时，按[资产移动与重命名](../Editor/EditorUtil/EditorUtil.AgentSkills/EditorUtil.AgentSkills.md#资产移动与重命名)经 Unity 保留 GUID，再同步场景和导出配置中的字符串路径，再用现有 Pipify 或对应导出操作更新产物及清单，核对来源和编译结果。
 7. **清尽首装遗留的空目录。** 安装、移动、样例导入和临时材料清理完成后，从本次涉及目录的最深层向上检查。迁移后已空的模板目录和本轮新增的空目录均清理，直到其父目录仍有内容或超出本次范围。`Assets` 内经 Unity 删除空目录及其 `.meta`。如本次配置仍引用迁移后已空的旧目录，先把引用更新到实际位置。等最后一次导入回调完成后，复核目录和对应 `.meta` 已消失。
+8. **让 Android 配置出现在 Build Profiles 窗口。** 在 Android 平台导入 MainDemo 时，Unity 会复用项目里已有的 Android Build Profile。缺少时会创建 `Assets/Settings/Build Profiles/Android.asset`，默认使用全局场景列表。先在其他平台导入时，即使关闭了编辑器，下次以 Android 打开工程也会接着准备。验收时核对项目自有配置的实际平台和资产路径。需要给已有工程补配置时，使用[入口场景操作](../../Agents/Skills/nova-project-setup-entry-scene/SKILL.md)。
 
 当前自动引导负责实际包准备、工具链和原厂引导退出。项目工程文件由新项目的准备步骤接续。自动化写入应绑定已确认的目标工作区、模板来源和写入范围，并覆盖重复执行、编译重载、同名资产与已有配置的验收。
 

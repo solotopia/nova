@@ -8,22 +8,27 @@
  * descrip:   Demo 样例兜底守卫
  *            ① 检测 Samples 根目录下的旧版本 Demo，弹窗询问清理；
  *            ② 询问是否将本 Demo 的 MainDemo 场景设为 Build Settings 启动场景。
+ *            ③ 为导入示例的 Android 工程准备项目自有构建配置。
  *            不使用 EditorPrefs（项目铁律），每次域重载实际状态检查，状态正确则静默返回。
  ***************************************************************/
 
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Path = System.IO.Path;
+using NovaFramework.Editor;
 using NovaFramework.Runtime;
 using UnityEditor;
+using UnityEditor.Build;
 
 namespace NovaFramework.Samples.Editor
 {
     /// <summary>
-    /// Demo 样例兜底守卫。检测旧版本 Demo 并询问清理，提示是否将 MainDemo 设为启动场景。
+    /// 检查旧版和启动场景，在导入 MainDemo 或切到 Android 后准备项目的构建配置。
     /// </summary>
     [InitializeOnLoad]
-    internal static class SampleVersionGuard
+    internal sealed class SampleVersionGuard : IActiveBuildTargetChanged
     {
         /// <summary>
         /// Samples 根目录路径。
@@ -39,6 +44,12 @@ namespace NovaFramework.Samples.Editor
         /// 启动场景文件名（含扩展名）。
         /// </summary>
         private const string c_MainDemoSceneName = "MainDemo.unity";
+        // Library 中仅记录导入后尚待处理的请求。能否交付仍由实际 Profile 资产判定。
+        private static string PendingAndroidProfilePath =>
+            Path.Combine(UnityEngine.Application.dataPath, "..", "Library", "Nova", "MainDemo.AndroidBuildProfile.pending");
+
+        /// <summary>按 Unity 默认构建目标切换回调顺序执行。</summary>
+        public int callbackOrder => 0;
 
         /// <summary>
         /// 静态构造，域重载完成后延迟执行版本检查。
@@ -46,6 +57,64 @@ namespace NovaFramework.Samples.Editor
         static SampleVersionGuard()
         {
             EditorApplication.delayCall += RunChecks;
+            if (File.Exists(PendingAndroidProfilePath)) ScheduleAndroidProfileCheck();
+        }
+
+        /// <summary>覆盖先导入示例、随后切到 Android 的顺序。其它平台沿用自己的工程设置。</summary>
+        public void OnActiveBuildTargetChanged(BuildTarget previousTarget, BuildTarget newTarget)
+        {
+            if (newTarget == BuildTarget.Android) ScheduleAndroidProfileCheck();
+        }
+
+        /// <summary>仅为正式导入的 MainDemo 登记待办。先导入、后以 Android 重开工程时也能续接。</summary>
+        internal static void RequestAndroidProfile(string sampleRoot)
+        {
+            if (!sampleRoot.StartsWith(c_SamplesRoot + "/", StringComparison.Ordinal) ||
+                !sampleRoot.EndsWith("/" + c_DemoSubdir, StringComparison.Ordinal)) return;
+            string pending = PendingAndroidProfilePath;
+            try
+            {
+                if (!File.Exists(pending))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(pending));
+                    File.WriteAllText(pending, sampleRoot);
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                Log.Warning(LogTag.Editor, $"[MainDemo] 无法保存跨重启的 Android 配置待办。{exception.Message}");
+            }
+            ScheduleAndroidProfileCheck();
+        }
+
+        /// <summary>合并同一轮导入、平台切换和脚本重载产生的延迟检查。</summary>
+        private static void ScheduleAndroidProfileCheck()
+        {
+            EditorApplication.delayCall -= PrepareAndroidProfile;
+            EditorApplication.delayCall += PrepareAndroidProfile;
+        }
+
+        /// <summary>等导入完成后，只为已导入正式 MainDemo 场景的 Android 工程创建或复用配置。</summary>
+        private static void PrepareAndroidProfile()
+        {
+            if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.Android) return;
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+            {
+                ScheduleAndroidProfileCheck();
+                return;
+            }
+            string version = ResolveDemoVersions().FirstOrDefault();
+            if (version == null || !AssetDatabase.LoadAssetAtPath<SceneAsset>(
+                    $"{c_SamplesRoot}/{version}/{c_DemoSubdir}/{c_MainDemoSceneName}")) return;
+            try
+            {
+                EditorUtil.Build.EnsureAndroidBuildProfile();
+                if (File.Exists(PendingAndroidProfilePath)) File.Delete(PendingAndroidProfilePath);
+            }
+            catch (Exception exception)
+            {
+                Log.Warning(LogTag.Editor, $"[MainDemo] Android 构建配置待准备。{exception.Message}");
+            }
         }
 
         /// <summary>

@@ -163,7 +163,7 @@ namespace NovaFramework.Editor
             if (EditorUserBuildSettings.activeBuildTarget != frozen.Target ||
                 EditorUserBuildSettings.development != frozen.Request.developmentBuild)
             {
-                return Task.FromResult(AgentActionResult.Create(null, "partial", "业务 DLL 已编译/复制，但 Target 或 DevelopmentBuild 未保持冻结值；不会自动重放。"));
+                return Task.FromResult(AgentActionResult.Create(null, "partial", "业务 DLL 已编译/复制，但 Target 或 DevelopmentBuild 未保持冻结值；不会自动重放。", "config-mismatch"));
             }
 
             var pairs = new List<HashPair>();
@@ -178,7 +178,7 @@ namespace NovaFramework.Editor
                 GenerateActionCommon.Artifact source = sources[mapping.sourcePath];
                 if (!string.Equals(source.sha256, target.sha256, StringComparison.OrdinalIgnoreCase))
                 {
-                    return Task.FromResult(AgentActionResult.Create(null, "partial", "业务 DLL source/target SHA-256 不一致：" + mapping.targetLocation));
+                    return Task.FromResult(AgentActionResult.Create(null, "partial", "业务 DLL source/target SHA-256 不一致：" + mapping.targetLocation, "output-mismatch"));
                 }
                 artifacts.Add(target);
                 pairs.Add(new HashPair
@@ -193,7 +193,7 @@ namespace NovaFramework.Editor
 
             Receipt receipt = CreateReceipt(frozen, pairs.ToArray(),
                 artifacts.GroupBy(artifact => artifact.path, StringComparer.Ordinal).Select(group => group.First()).ToArray());
-            AgentActionResult result = AgentActionResult.Create(null, "partial", "业务热更 DLL 已完成 compile -> copy，等待只读 Verify 核对完整目录、映射与 SHA-256。" );
+            AgentActionResult result = AgentActionResult.Create(null, "partial", "业务热更 DLL 已完成 compile -> copy，等待只读 Verify 核对完整目录、映射与 SHA-256。", "verify-pending" );
             result.ReceiptJson = Util.Json.Serialize(receipt);
             result.DataJson = result.ReceiptJson;
             result.Artifacts.AddRange(artifacts.Select(artifact => artifact.path).Distinct(StringComparer.Ordinal));
@@ -215,18 +215,19 @@ namespace NovaFramework.Editor
             }
             if (!GenerateActionCommon.TryVerifyArtifacts(receipt.artifacts, context.CancellationToken, out GenerateActionCommon.Artifact[] actual, out string artifactError))
             {
-                AgentActionResult partial = AgentActionResult.Create(null, "partial", "业务 DLL 产物验证未通过：" + artifactError);
+                AgentActionResult partial = AgentActionResult.Create(null, "partial", "业务 DLL 产物验证未通过：" + artifactError,
+                    receipt.artifacts.Length == 0 ? "receipt-incomplete" : "output-mismatch");
                 partial.DataJson = Util.Json.Serialize(actual);
                 return Task.FromResult(partial);
             }
             if (receipt.hashPairs.Length != receipt.mappings.Length)
             {
-                return Task.FromResult(AgentActionResult.Create(null, "partial", "Receipt 未包含完整 source/target Hash 映射。"));
+                return Task.FromResult(AgentActionResult.Create(null, "partial", "Receipt 未包含完整 source/target Hash 映射。", "receipt-incomplete"));
             }
             if (!GenerateActionCommon.TryResolveProjectPath(receipt.compileOutput, "Receipt compileOutput", out string compileOutput, out string compileError) ||
                 !actual.Any(artifact => artifact.kind == "directory" && string.Equals(artifact.path, compileOutput, StringComparison.Ordinal)))
             {
-                return Task.FromResult(AgentActionResult.Create(null, "partial", compileError ?? "Receipt 产物集合未覆盖完整编译输出目录。"));
+                return Task.FromResult(AgentActionResult.Create(null, "partial", compileError ?? "Receipt 产物集合未覆盖完整编译输出目录。", "receipt-incomplete"));
             }
             Dictionary<string, GenerateActionCommon.Artifact> artifactsByPath = actual.ToDictionary(
                 artifact => artifact.path, artifact => artifact, StringComparer.Ordinal);
@@ -242,15 +243,15 @@ namespace NovaFramework.Editor
                     !string.Equals(sourceArtifact.sha256, pair.sourceSha256, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(targetArtifact.sha256, pair.targetSha256, StringComparison.OrdinalIgnoreCase))
                 {
-                    return Task.FromResult(AgentActionResult.Create(null, "partial", "Receipt 的完整映射、产物集合与 Hash 对不上：" + pair.targetPath));
+                    return Task.FromResult(AgentActionResult.Create(null, "partial", "Receipt 的完整映射、产物集合与 Hash 对不上：" + pair.targetPath, "output-mismatch"));
                 }
                 if (!string.Equals(pair.sourceSha256, pair.targetSha256, StringComparison.OrdinalIgnoreCase))
                 {
-                    return Task.FromResult(AgentActionResult.Create(null, "partial", "Receipt 中 source/target Hash 不一致：" + pair.targetPath));
+                    return Task.FromResult(AgentActionResult.Create(null, "partial", "Receipt 中 source/target Hash 不一致：" + pair.targetPath, "output-mismatch"));
                 }
                 if (!string.IsNullOrEmpty(pair.targetAssetPath) && string.IsNullOrEmpty(AssetDatabase.AssetPathToGUID(pair.targetAssetPath)))
                 {
-                    return Task.FromResult(AgentActionResult.Create(null, "partial", "Assets 目标尚无只读可见的 AssetDatabase GUID：" + pair.targetAssetPath));
+                    return Task.FromResult(AgentActionResult.Create(null, "partial", "Assets 目标尚无只读可见的 AssetDatabase GUID：" + pair.targetAssetPath, "asset-import-pending"));
                 }
             }
 

@@ -30,11 +30,24 @@
 
 1. Manager 按能力依赖等待 `ITrackPlugin`，注入 `AppsFlyerPluginConfig`；插件创建标识上报 Service，缓存配置并校验 SDK 场景入口和当前平台字段。
 2. 设置调试日志，创建 `AppsFlyerConversionListener`，调用 `AppsFlyer.initSDK` 并开启 TCF 数据采集。
-3. 通过 `ITrackPlugin.FetchDataAsync` 并发等待 `SDKDataKeys.TGADevicesId` 和 `SDKDataKeys.TGADistinctId`，向 Additional Data 写入 `ta_devices_id`、`ta_distinct_id` 和 `app_id`。
+3. 通过 `ITrackPlugin.FetchDataAsync` 并行取得数数（TGA）的设备 ID 和访客 ID，设置 Customer User ID 并提交附加数据。字段见[启动时的归因标识](#启动时的归因标识)。
 4. iOS 调用原厂 ATT 等待配置（60 秒），再调用 `AppsFlyer.startSDK`。
 5. Editor 注入 mock 归因并发布 mock AppsFlyer ID；设备从原厂取得 ID 后发布 `SDKDataKeys.AppsFlyerId`。
 
 Config 字段未设置业务默认物料；`LogEnable` 默认 false，OneLink 三项默认未配置。守卫失败或初始化异常会记录日志、销毁本次创建的 Listener 并继续抛给 Manager，目标插件状态为 Failed；失败隔离不会阻断其他独立插件。
+
+## 启动时的归因标识
+
+在 `AppsFlyer.startSDK()` 前，插件将数数访客 ID（`SDKDataKeys.TGADistinctId`）传给 `AppsFlyer.setCustomerUserId`，随后调用 `AppsFlyer.setAdditionalData` 提交一次启动数据。
+
+| 附加数据字段 | 提交时的值 |
+|---|---|
+| `ta_distinct_id` | 数数访客 ID，与 AppsFlyer 的 Customer User ID 相同。 |
+| `ta_devices_id` | 数数设备 ID，取自 `SDKDataKeys.TGADevicesId`。 |
+| `ta_account_id` | 最近一次传给 `SetUserId(userId)` 的业务账号。尚未设置账号，或最近一次传入 `null` 或空字符串时，启动数据会省略此字段。 |
+| `app_id` | 当前 AppsFlyer 配置中的 `AppId`。 |
+
+项目只通过 `Nova.SDK.Login` 登录时，即使游戏先登录，框架也要等 AppsFlyer 就绪后才交付账号。因此首次启动数据会省略 `ta_account_id`。之后登录或换号时，`SetUserId` 只更新插件本地保存的账号。
 
 ## 公开 API
 
@@ -69,7 +82,7 @@ void OnSDKLoginSessionEnded(long sessionId);
 IReadOnlyList<SDKInitializationDependency> InitializationDependencies { get; }
 ```
 
-这些入口由 Manager 调用，不代替业务的统一 `Nova.SDK.Login` / `EndLoginSession`。登录写入当前 sessionId、同步原厂 Customer User ID，并异步上报已发布 AppsFlyer ID；等待结束后 sessionId 不再匹配时停止旧账号上报。结束会话更新会话标记，不清空原厂 Customer User ID 或归因缓存。
+这些入口由 Manager 调用。业务通过统一的 `Nova.SDK.Login` / `EndLoginSession` 通知 Manager。登录时插件保存当前 sessionId 和业务账号，并异步上报已发布的 AppsFlyer ID。等待 ID 结束后若 sessionId 已改变，插件跳过旧账号的上报。
 
 ## 使用示例
 
@@ -93,7 +106,7 @@ attribution.TrackEvent("level_complete", new Dictionary<string, object>
 AttributionData result = await attribution.GetAttributionAsync(cts.Token);
 ```
 
-游戏服确认登录后调用 `Nova.SDK.Login(userId, userProperties)`；已有 GameLogin 路径会发出通知，不重复调用。Manager 通过 `OnSDKLogin` 交付账号，插件调用 `AppsFlyer.setCustomerUserId`，并在 `ReportCmdName` 有效时把已发布的 AppsFlyer ID 上报到业务服务器。归因事件不补发给晚订阅者，需要最近结果时用 `GetAttributionAsync(ct)`；转换失败只记录 Warning，不产生成功结果，等待必须提供取消/超时。
+游戏服确认登录后调用 `Nova.SDK.Login(userId, userProperties)`。使用 GameLogin 的项目已由该流程发出通知。Manager 在插件就绪后通过 `OnSDKLogin` 交付账号，插件在 `ReportCmdName` 有效时把已发布的 AppsFlyer ID 上报到业务服务器。归因事件不补发给晚订阅者，需要最近结果时用 `GetAttributionAsync(ct)`；转换失败只记录 Warning，不产生成功结果，等待必须提供取消/超时。
 
 ## 构建处理
 
@@ -120,7 +133,9 @@ AttributionData result = await attribution.GetAttributionAsync(cts.Token);
 
 ## AppsflyerDemo
 
-示例参数表把值保存为字符串，界面预览不证明原厂最终 payload；清空表单只清本页字典，不清历史事件或插件归因缓存。登录沿用 GameLogin 对 SDK 的通知，页面不重复广播；本页没有关闭取消令牌或点击互斥，关页不会撤销登录、ID 等待或已经派发的操作。读取到空字典也不能当作真实平台已返回有效归因。
+在 Android、iOS 和 Editor 中，示例先等待 AppsFlyer 就绪，再显示登录页面。AppsFlyer 在玩家登录前就已发送启动数据，因此省略了 `ta_account_id`。登录成功后，GameLogin 向 SDK 交付账号，页面显示游戏服返回的 UID。
+
+示例参数表把值保存为字符串，界面预览不证明原厂最终 payload；清空表单只清本页字典，不清历史事件或插件归因缓存。本页没有关闭取消令牌或点击互斥，关页不会撤销登录、ID 等待或已经派发的操作。读取到空字典也不能当作真实平台已返回有效归因。
 
 导入路径重写、旧版本目录清理、Sample 基类与启动流程的共同边界，见已安装 Framework 的 [Docs/Onboarding/PROJECT_STRUCTURE.md](../../README.md#跨包文档定位)（`com.solotopia.nova.framework` 包内 `Docs/Onboarding/PROJECT_STRUCTURE.md`） 中“Sample 的导入、辅助工具与页面边界”。
 

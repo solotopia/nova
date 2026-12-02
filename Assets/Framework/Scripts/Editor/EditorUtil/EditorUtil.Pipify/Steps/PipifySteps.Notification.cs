@@ -9,12 +9,18 @@
  ***************************************************************/
 
 using System;
+using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Cysharp.Threading.Tasks;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 
 namespace NovaFramework.Editor
@@ -75,11 +81,11 @@ namespace NovaFramework.Editor
             if (!Uri.TryCreate(parameters.WebhookUrl, UriKind.Absolute, out Uri webhookUri) ||
                 (webhookUri.Scheme != Uri.UriSchemeHttps && webhookUri.Scheme != Uri.UriSchemeHttp))
             {
-                throw new ArgumentException("[Pipify] 飞书 Webhook URL 为空或格式无效。", nameof(parameters));
+                throw FeishuFailure.Mark(new ArgumentException("[Pipify] 飞书 Webhook URL 为空或格式无效。", nameof(parameters)), "webhook-url-invalid");
             }
             if (string.IsNullOrWhiteSpace(parameters.MessageText))
             {
-                throw new ArgumentException("[Pipify] 飞书机器人文案不能为空。", nameof(parameters));
+                throw FeishuFailure.Mark(new ArgumentException("[Pipify] 飞书机器人文案不能为空。", nameof(parameters)), "message-empty");
             }
 
             string resolvedMessage = resolveMessage(parameters.MessageText);
@@ -87,14 +93,55 @@ namespace NovaFramework.Editor
             using (var request = new HttpRequestMessage(HttpMethod.Post, webhookUri))
             {
                 request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-                using (HttpResponseMessage response = await sendAsync(request, ctx.CancellationToken))
+                try
                 {
+                    using HttpResponseMessage response = await sendAsync(request, ctx.CancellationToken);
+                    if (!response.IsSuccessStatusCode)
+                        EnsureFeishuResponseSucceeded(response.StatusCode, null);
                     string responseBody = response.Content == null
                         ? string.Empty
                         : await response.Content.ReadAsStringAsync();
                     EnsureFeishuResponseSucceeded(response.StatusCode, responseBody);
                 }
+                catch (OperationCanceledException ex) when (!ctx.CancellationToken.IsCancellationRequested)
+                {
+                    // HttpClient 自身的 15 秒超时也表现为取消，Runner 只把主动取消计为 cancelled。
+                    throw FeishuFailure.Mark(new TimeoutException("[Pipify] 飞书机器人请求超时。", ex), "transport-timeout");
+                }
+                catch (Exception ex) when (ex is HttpRequestException or WebException or IOException or
+                                           SocketException or AuthenticationException or TimeoutException)
+                {
+                    FeishuFailure.Mark(ex, TransportFailureReason(ex));
+                    throw;
+                }
             }
+        }
+
+        private static string TransportFailureReason(Exception error)
+        {
+            string reason = "transport-failed";
+            for (; error != null; error = error.InnerException)
+            {
+                switch (error)
+                {
+                    case WebException { Status: WebExceptionStatus.NameResolutionFailure or WebExceptionStatus.ProxyNameResolutionFailure }:
+                    case SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain }:
+                        return "transport-dns";
+                    case WebException { Status: WebExceptionStatus.TrustFailure or WebExceptionStatus.SecureChannelFailure }:
+                    case AuthenticationException:
+                        return "transport-tls";
+                    case WebException { Status: WebExceptionStatus.Timeout }:
+                    case SocketException { SocketErrorCode: SocketError.TimedOut }:
+                    case TimeoutException:
+                        return "transport-timeout";
+                    case WebException { Status: WebExceptionStatus.ConnectFailure }:
+                        reason = "transport-connect";
+                        break;
+                    case SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.HostUnreachable or SocketError.NetworkUnreachable }:
+                        return "transport-connect";
+                }
+            }
+            return reason;
         }
 
         /// <summary>
@@ -121,32 +168,28 @@ namespace NovaFramework.Editor
             int numericStatus = (int)statusCode;
             if (numericStatus < 200 || numericStatus >= 300)
             {
-                throw new InvalidOperationException($"[Pipify] 飞书机器人请求失败，HTTP 状态码：{numericStatus}。");
+                var error = new InvalidOperationException($"[Pipify] 飞书机器人请求失败，HTTP 状态码：{numericStatus}。");
+                throw numericStatus is >= 100 and <= 599
+                    ? FeishuFailure.Mark(error, "http-error", numericStatus)
+                    : FeishuFailure.Mark(error, "response-invalid");
             }
 
-            bool hasModernCode = responseBody?.IndexOf("\"code\"", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool hasLegacyCode = responseBody?.IndexOf("\"StatusCode\"", StringComparison.Ordinal) >= 0;
-            if (!hasModernCode && !hasLegacyCode)
-            {
-                throw new InvalidOperationException("[Pipify] 飞书机器人响应缺少业务状态码。");
-            }
-
-            FeishuWebhookResponse response;
+            JObject response;
             try
             {
-                response = JsonUtility.FromJson<FeishuWebhookResponse>(responseBody);
+                response = JObject.Parse(responseBody ?? string.Empty);
             }
-            catch (Exception exception)
+            catch (JsonException exception)
             {
-                throw new InvalidOperationException("[Pipify] 飞书机器人响应不是有效 JSON。", exception);
+                throw FeishuFailure.Mark(new InvalidOperationException("[Pipify] 飞书机器人响应不是有效 JSON。", exception), "response-invalid");
             }
 
-            int code = hasModernCode ? response.code : response.StatusCode;
-            string message = hasModernCode ? response.msg : response.StatusMessage;
+            JToken status = response["code"] ?? response["StatusCode"];
+            if (status?.Type != JTokenType.Integer ||
+                !int.TryParse(status.ToString(Formatting.None), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int code))
+                throw FeishuFailure.Mark(new InvalidOperationException("[Pipify] 飞书机器人响应缺少有效的整数业务状态码。"), "response-invalid");
             if (code != 0)
-            {
-                throw new InvalidOperationException($"[Pipify] 飞书机器人返回失败，业务码：{code}，消息：{message ?? string.Empty}。");
-            }
+                throw FeishuFailure.Mark(new InvalidOperationException($"[Pipify] 飞书机器人返回失败，业务码：{code}。"), "provider-rejected", code);
         }
 
         [Serializable]
@@ -162,13 +205,27 @@ namespace NovaFramework.Editor
             public string text;
         }
 
+        // 只有飞书步骤能给具体异常附上诊断；Runner 不从异常消息、请求或响应正文推断原因。
         [Serializable]
-        private sealed class FeishuWebhookResponse
+        internal sealed class FeishuFailure
         {
-            public int code;
-            public string msg;
-            public int StatusCode;
-            public string StatusMessage;
+            private const string c_DataKey = "Nova.Pipify.FeishuFailure";
+            internal readonly string Reason;
+            internal readonly int? Code;
+
+            private FeishuFailure(string reason, int? code)
+            {
+                Reason = reason;
+                Code = code;
+            }
+
+            internal static T Mark<T>(T error, string reason, int? code = null) where T : Exception
+            {
+                error.Data[c_DataKey] = new FeishuFailure(reason, code);
+                return error;
+            }
+
+            internal static FeishuFailure From(Exception error) => error.Data[c_DataKey] as FeishuFailure;
         }
     }
 }

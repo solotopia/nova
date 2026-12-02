@@ -95,6 +95,7 @@ namespace NovaFramework.Editor
                 var rules = new List<BuildReadinessRule>();
 
                 InspectTarget(target, result, rules);
+                rules.Add(InspectAndroidBuildProfile(target, "Assets"));
                 InspectScenes(result, rules);
                 ConfigMasterSO master = InspectActiveConfig(target, result, rules);
                 if (master != null)

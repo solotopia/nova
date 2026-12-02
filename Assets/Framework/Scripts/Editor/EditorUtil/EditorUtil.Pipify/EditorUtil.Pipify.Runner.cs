@@ -76,6 +76,7 @@ namespace NovaFramework.Editor
                     var origin = checkpoint == null ? NovaIssues.CurrentUsageOrigin : checkpoint.FeedbackOrigin;
                     reporter.BeginBatch(batch.Name, batch.Items.Count);
                     bool success = false, cancelled = false, ranStep = false;
+                    PipifySteps.FeishuFailure notificationFailure = null;
                     string platform = EditorUserBuildSettings.activeBuildTarget.ToString();
                     string channel = frozenMaster.CurrentChannel.ToString();
                     string mode = frozenMaster.CurrentDevelopMode.ToString();
@@ -189,6 +190,11 @@ namespace NovaFramework.Editor
                         cancelled = true;
                         throw;
                     }
+                    catch (Exception error)
+                    {
+                        notificationFailure = PipifySteps.FeishuFailure.From(error);
+                        throw;
+                    }
                     finally
                     {
                         // 故意不在这里调 AssetDatabase.Refresh()：Refresh 会立刻触发 C# 编译 + Domain Reload，
@@ -199,7 +205,8 @@ namespace NovaFramework.Editor
                         ClearWindowUploadCheckpoint();
                         if (!success || ranStep)
                             NovaIssues.ObserveImplementation("pipify-batch", success ? "success" : cancelled ? "cancelled" : "failed",
-                                platform, channel, mode, success ? null : currentStep, reportId: attempt, origin: origin);
+                                platform, channel, mode, success ? null : currentStep, reportId: attempt, origin: origin,
+                                notificationFailure: notificationFailure);
                         reporter.EndBatch(success, total.Elapsed);
                     }
                 }

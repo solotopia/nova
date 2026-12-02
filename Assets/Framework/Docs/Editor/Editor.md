@@ -14,6 +14,8 @@
 | [`Menus/`](Menus/Menus.md) | 菜单项 |
 | [`Windows/`](Windows/ConfigWindow.md) | `ConfigWindow`、`PipifyWindow`、`CheckUpdateWindow`、`PlugPalsWindow`、`KitsViewWindow` |
 
+Nova 菜单中的 Check Update、Config、Kits View、Pipify 和 PlugPals 都以非模态工具窗口打开，浮在 Unity 主窗口上方，打开期间仍可操作场景和 Inspector。再次打开同一工具会聚焦已有窗口。升级前已停靠的旧窗口可在保存编辑内容后关闭，重新打开即使用浮窗。`Open IDE Project` 会打开 Unity 配置的外部代码编辑器。
+
 ## 当前 Inspector 模型
 
 商店与广告渠道的多态配置列表由 `SerializeReferenceListDrawer` 共用绘制：同一展开项按最长字段显示名调整标签列，并为右侧输入控件至少保留八十像素；绘制结束恢复外层标签宽度，避免长标签被控件遮挡或影响后续面板。

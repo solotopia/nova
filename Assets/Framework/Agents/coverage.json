@@ -3924,6 +3924,7 @@
     {
       "id": "editor.tool.EditorUtil.Build",
       "sources": [
+        "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.AndroidProfile.cs",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.BuildReadiness.cs",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.Definitions.cs",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.Methods.cs",
@@ -3934,12 +3935,19 @@
         "Assets/Framework/Docs/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.md"
       ],
       "skills": [
+        "nova-project-setup-entry-scene",
+        "nova-project-check-readiness",
         "nova-project-build-player",
         "nova-project-preflight-build",
         "nova-project-diagnose-build",
         "nova-project-router"
       ],
       "adapters": [
+        {
+          "entry": "NovaFramework.Editor.EditorUtil.Build.EnsureAndroidBuildProfile()",
+          "kind": "unity-editor-automation",
+          "when": "已授权的 Android 首装或定向补配置，已有项目自有 Android 配置即复用，缺少时准备一份沿用全局场景的配置"
+        },
         {
           "entry": "nova.project.player.build",
           "kind": "agent-action",
@@ -15116,6 +15124,7 @@
       "skill": "nova-project-setup-entry-scene",
       "reference": "Assets/Framework/Agents/Skills/nova-project-setup-entry-scene/SKILL.md",
       "functions": [
+        "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.AndroidProfile.cs#NovaFramework.Editor.EditorUtil.Build.EnsureAndroidBuildProfile()",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.SceneRoute.cs#NovaFramework.Editor.EditorUtil.SceneRoute.HookSceneOpened()",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.SceneRoute.cs#NovaFramework.Editor.EditorUtil.SceneRoute.OnSceneOpened(Scene,OpenSceneMode)",
         "Assets/Framework/Scripts/Runtime/Core/FrameworkComponent.cs#NovaFramework.Runtime.FrameworkComponent.Awake()",
@@ -15136,10 +15145,21 @@
             "entry": "Unity Editor 自动化通道 entry scene, canonical Prefab and Build Settings inspection/editing",
             "kind": "unity-editor-automation",
             "relation": "direct"
+          },
+          {
+            "entry": "NovaFramework.Editor.EditorUtil.Build.EnsureAndroidBuildProfile()",
+            "kind": "unity-editor-automation",
+            "relation": "direct"
+          },
+          {
+            "entry": "nova.project.build.inspect-readiness",
+            "kind": "agent-action",
+            "relation": "verify"
           }
         ],
         "conditions": [
           "从实际消费项目冻结目标、归属和现存配置；当前宿主通过 live describe 核对入口",
+          "Android 首装或定向补配置时复用项目自有 Build Profile，缺少时创建，按 NOVA-BUILD-013 读回实际资产路径。",
           "只建立已确认的入口和根 Prefab；业务启动与场景切换需真实 Play 证据",
           "新项目默认经Unity引入MainDemo固定Resources及完整依赖，冻结唯一键与项目LauncherSettings，保存读回并验证真实启动；不照搬整套Sample或以默认路径代替实物。",
           "新游戏startupPreparationInventory必须覆盖MainDemo标准产品预加载八节点及其结果/依赖；场景和固定Resources仅是其中一环，缺项交既有Operation，不以局部启动代替完整基线或在此擅自省略。",
@@ -15157,6 +15177,7 @@
       "skill": "nova-project-preflight-build",
       "reference": "Assets/Framework/Agents/Skills/nova-project-preflight-build/SKILL.md",
       "functions": [
+        "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.AndroidProfile.cs#NovaFramework.Editor.EditorUtil.Build.InspectAndroidBuildProfile(BuildTarget,string)",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Build/EditorUtil.Build.BuildReadiness.cs#NovaFramework.Editor.EditorUtil.Build.InspectBuildReadiness(BuildTarget,string)",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Environment/EditorUtil.Environment.HybridCLRChecker.cs#NovaFramework.Editor.EditorUtil.Environment.HybridCLRChecker.Check()",
         "Assets/Framework/Scripts/Editor/EditorUtil/EditorUtil.Environment/EditorUtil.Environment.HybridCLRChecker.cs#NovaFramework.Editor.EditorUtil.Environment.HybridCLRChecker.Recheck()",

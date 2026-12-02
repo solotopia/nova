@@ -169,12 +169,12 @@ namespace NovaFramework.SDK.AppsFlyerPlugin.Runtime
         }
 
         /// <summary>
-        /// 设置当前用户的唯一标识。
+        /// 保存业务账号，供 AppsFlyer 初始化时填入 ta_account_id。
         /// </summary>
-        /// <param name="userId">用户唯一标识。</param>
+        /// <param name="userId">业务账号 ID，传 null 或空串时清空。</param>
         public void SetUserId(string userId)
         {
-            AppsFlyer.setCustomerUserId(userId);
+            m_AccountId = userId;
         }
 
         /// <summary>

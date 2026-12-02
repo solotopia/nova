@@ -243,14 +243,14 @@ namespace NovaFramework.Editor
             if (!exported)
             {
                 return Task.FromResult(AgentActionResult.Create(
-                    c_ActionId, "partial", "Table Exporter 返回失败；此前描述可能已经发布，Action 不会自动重放。"));
+                    c_ActionId, "partial", "Table Exporter 返回失败；此前描述可能已经发布，Action 不会自动重放。", "exporter-failed"));
             }
 
             if (!TryMatchSourceInputs(frozen.Settings, frozen.Jobs, frozen.SourceInputs,
                     context.CancellationToken, out string postSourceError))
             {
                 return Task.FromResult(AgentActionResult.Create(c_ActionId, "partial",
-                    "Table 已导出，但读取来源在执行期间漂移；不会自动重放：" + postSourceError));
+                    "Table 已导出，但读取来源在执行期间漂移；不会自动重放：" + postSourceError, "source-changed"));
             }
             var outputs = new List<OutputEvidence>();
             try
@@ -270,7 +270,7 @@ namespace NovaFramework.Editor
             catch (Exception exception) when (!(exception is OperationCanceledException))
             {
                 return Task.FromResult(AgentActionResult.Create(
-                    c_ActionId, "partial", "Table 已导出，但产物取证失败：" + exception.Message));
+                    c_ActionId, "partial", "Table 已导出，但产物取证失败：" + exception.Message, "artifact-capture-failed"));
             }
 
             var receipt = new Receipt
@@ -286,7 +286,7 @@ namespace NovaFramework.Editor
                 sourceInputs = frozen.SourceInputs,
             };
             AgentActionResult result = AgentActionResult.Create(
-                c_ActionId, "partial", "Table 已导出，等待 Verify 核对代码与数据产物摘要。" );
+                c_ActionId, "partial", "Table 已导出，等待 Verify 核对代码与数据产物摘要。", "verify-pending" );
             result.ReceiptJson = Util.Json.Serialize(receipt);
             result.DataJson = result.ReceiptJson;
             result.Artifacts.AddRange(outputs.Select(output => output.artifact.path).Distinct(StringComparer.Ordinal));
@@ -315,7 +315,7 @@ namespace NovaFramework.Editor
             catch (Exception exception)
             {
                 return Task.FromResult(AgentActionResult.Create(c_ActionId, sourceContract ? "partial" : "blocked",
-                    "Table Export Receipt 无法解析：" + exception.Message));
+                    "Table Export Receipt 无法解析：" + exception.Message, sourceContract ? "receipt-incomplete" : null));
             }
             if (receipt?.jobs == null || receipt.jobs.Length == 0 || receipt.outputs == null)
             {
@@ -325,7 +325,8 @@ namespace NovaFramework.Editor
                 !TryVerifyCurrentSourceScope(receipt, context, out _)))
             {
                 return Task.FromResult(AgentActionResult.Create(c_ActionId, "partial",
-                    "Table 新 Receipt 的配置、源文件或模板快照缺失或已漂移；不会重放导出。"));
+                    "Table 新 Receipt 的配置、源文件或模板快照缺失或已漂移；不会重放导出。",
+                    receipt.receiptVersion == 2 ? "source-changed" : "receipt-incomplete"));
             }
 
             OutputEvidence[] expectedOutputs = receipt.jobs.SelectMany(job =>
@@ -335,14 +336,14 @@ namespace NovaFramework.Editor
             if (receipt.outputs.Length != expectedOutputs.Length || expectedOutputs.Any(expected =>
                     !receipt.outputs.Any(actual => SameOutput(expected, actual) && actual.artifact != null)))
             {
-                return Task.FromResult(AgentActionResult.Create(c_ActionId, "partial", "Receipt 未完整覆盖计划中的 code/data 输出。"));
+                return Task.FromResult(AgentActionResult.Create(c_ActionId, "partial", "Receipt 未完整覆盖计划中的 code/data 输出。", "receipt-incomplete"));
             }
 
             GenerateActionCommon.Artifact[] expectedArtifacts = receipt.outputs.Select(output => output.artifact).ToArray();
             if (!GenerateActionCommon.TryVerifyArtifacts(expectedArtifacts, context.CancellationToken,
                     out GenerateActionCommon.Artifact[] actual, out string artifactError))
             {
-                AgentActionResult partial = AgentActionResult.Create(c_ActionId, "partial", "Table 导出产物验证未通过：" + artifactError);
+                AgentActionResult partial = AgentActionResult.Create(c_ActionId, "partial", "Table 导出产物验证未通过：" + artifactError, "output-mismatch");
                 partial.DataJson = Util.Json.Serialize(actual);
                 return Task.FromResult(partial);
             }

@@ -87,6 +87,7 @@ namespace NovaFramework.Editor
         {
             if (!(state is Receipt receipt)) return Result("blocked", "缺少 Tracks 冻结状态。");
             string ownedBackup = null;
+            string reason = "exporter-failed";
             try
             {
                 RequireSameSnapshot(receipt, context);
@@ -114,28 +115,32 @@ namespace NovaFramework.Editor
                     throw new InvalidDataException("原子生成前既有输出基线已漂移。");
                 receipt.executionStarted = true;
                 Registry.Generate(GenerateActionCommon.ProjectRoot);
+                reason = "artifact-capture-failed";
                 receipt.output = GenerateActionCommon.CaptureFile(c_Output, context.CancellationToken);
+                reason = "output-mismatch";
                 Registry.VerifyAgentOutput(receipt.output.path, receipt.sheets);
+                reason = "source-changed";
                 RequireSameSnapshot(receipt, context);
                 receipt.completed = true;
-                return ReceiptResult(receipt, "partial", "Tracks 已生成，等待只读 Verify。");
+                return ReceiptResult(receipt, "partial", "Tracks 已生成，等待只读 Verify。", "verify-pending");
             }
             catch (Exception exception)
             {
                 // 已进入生成后不得把取消包装成可重试 blocked，也不自动恢复可能被用户继续修改的输出。
-                if (receipt.executionStarted) return ReceiptResult(receipt, "partial", "Tracks 提交已开始但取证未完成；保留现场和 Receipt，只 Verify，不重放。" );
+                if (receipt.executionStarted) return ReceiptResult(receipt, "partial", "Tracks 提交已开始但取证未完成；保留现场和 Receipt，只 Verify，不重放。",
+                    exception is OperationCanceledException ? "postwrite-cancelled" : reason);
                 if (ownedBackup != null)
                 {
                     try
                     {
                         // 仅清理本次成功创建且仍等于基线的绝对备份，不能依赖进程 CWD 或覆盖后续现场。
                         if (GenerateActionCommon.ComputeFileHash(ownedBackup, System.Threading.CancellationToken.None) != receipt.beforeOutput.sha256)
-                            return ReceiptResult(receipt, "partial", "生成前备份摘要已变化，保留现场和 Receipt，不能自动清理。");
+                            return ReceiptResult(receipt, "partial", "生成前备份摘要已变化，保留现场和 Receipt，不能自动清理。", "backup-mismatch");
                         File.Delete(ownedBackup);
                     }
                     catch (Exception)
                     {
-                        return ReceiptResult(receipt, "partial", "生成前备份无法安全清理，保留绝对路径和 Receipt。");
+                        return ReceiptResult(receipt, "partial", "生成前备份无法安全清理，保留绝对路径和 Receipt。", "backup-cleanup-failed");
                     }
                 }
                 if (exception is OperationCanceledException) throw;
@@ -151,22 +156,26 @@ namespace NovaFramework.Editor
             catch (Exception) { return Result("blocked", "Tracks Receipt 无法解析。"); }
             if (receipt?.registry == null || receipt.sheets == null || receipt.beforeOutput == null ||
                 !receipt.executionStarted || !receipt.completed || receipt.output == null)
-                return Result("partial", "Tracks Receipt 尚无完整执行证据，不会重放 Generate。");
+                return Result("partial", "Tracks Receipt 尚无完整执行证据，不会重放 Generate。", "receipt-incomplete");
+            string reason = "verify-exception";
             try
             {
                 if (!GenerateActionCommon.TryResolveProjectPath(c_Output, "Tracks 输出", out string output, out string error) ||
                     receipt.output.path != output || receipt.output.kind != "file")
                     return Result("blocked", error ?? "Receipt 输出不属于固定 Tracks 产物。");
+                reason = "source-changed";
                 RequireSameSnapshot(receipt, context);
+                reason = "output-mismatch";
                 if (!GenerateActionCommon.TryVerifyArtifacts(new[] { receipt.output }, context.CancellationToken, out _, out error))
-                    return Result("partial", error);
+                    return Result("partial", error, "output-mismatch");
                 Registry.VerifyAgentOutput(output, receipt.sheets);
                 if (receipt.beforeOutput.exists)
                 {
+                    reason = "backup-mismatch";
                     if (string.IsNullOrEmpty(receipt.backupPath) || !receipt.backupPath.StartsWith("Library/Nova/AgentActions/TracksBackups/", StringComparison.Ordinal) ||
                         !GenerateActionCommon.TryResolveProjectPath(receipt.backupPath, "Tracks 备份", out string backup, out error) ||
                         GenerateActionCommon.ComputeFileHash(backup, context.CancellationToken) != receipt.beforeOutput.sha256)
-                        return Result("partial", "Tracks 备份不存在或摘要已变化。");
+                        return Result("partial", "Tracks 备份不存在或摘要已变化。", "backup-mismatch");
                 }
                 AgentActionResult result = AgentActionResult.Create(c_ActionId, "success", "Tracks 全登记来源、汇总内容、单色样式与 SHA-256 已核对。");
                 result.EvidenceKinds = AgentActionEvidence.Static | AgentActionEvidence.Artifact;
@@ -177,7 +186,7 @@ namespace NovaFramework.Editor
             }
             catch (Exception exception) when (!(exception is OperationCanceledException))
             {
-                return Result("partial", "Tracks 来源、产物或样式已变化：" + exception.Message);
+                return Result("partial", "Tracks 来源、产物或样式已变化：" + exception.Message, reason);
             }
         }
 
@@ -190,9 +199,9 @@ namespace NovaFramework.Editor
         }
 
         /// <summary>附带可恢复验证的领域 Receipt，失败后也保留一次执行边界。</summary>
-        private static Task<AgentActionResult> ReceiptResult(Receipt receipt, string status, string message)
+        private static Task<AgentActionResult> ReceiptResult(Receipt receipt, string status, string message, string reason)
         {
-            AgentActionResult result = AgentActionResult.Create(c_ActionId, status, message);
+            AgentActionResult result = AgentActionResult.Create(c_ActionId, status, message, reason);
             result.ReceiptJson = Util.Json.Serialize(receipt);
             result.DataJson = result.ReceiptJson;
             if (receipt.output != null) result.Artifacts.Add(c_Output);
@@ -205,7 +214,7 @@ namespace NovaFramework.Editor
             Task.FromResult(new AgentActionHandlerPlan { Status = status, Summary = message });
 
         /// <summary>返回精确执行或验证状态，不虚构产物证据。</summary>
-        private static Task<AgentActionResult> Result(string status, string message) =>
-            Task.FromResult(AgentActionResult.Create(c_ActionId, status, message));
+        private static Task<AgentActionResult> Result(string status, string message, string reason = null) =>
+            Task.FromResult(AgentActionResult.Create(c_ActionId, status, message, reason));
     }
 }

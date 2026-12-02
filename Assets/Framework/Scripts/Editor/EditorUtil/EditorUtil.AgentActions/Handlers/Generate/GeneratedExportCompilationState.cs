@@ -125,6 +125,11 @@ namespace NovaFramework.Editor
             return Validate(Read(), token, payloadHash, requireReload, out error);
         }
 
+        internal static bool TryVerify(string token, string payloadHash, bool requireReload, out string error, out string reason)
+        {
+            return Validate(Read(), token, payloadHash, requireReload, out error, out reason);
+        }
+
         /// <summary>仅Generate SVS消费的首次正式重载域证明；旧TryVerify及其它导出保持原语义。</summary>
         /// <param name="token">原Receipt编译令牌。</param><param name="payloadHash">原载荷SHA。</param><param name="error">具体失败原因。</param>
         /// <returns>实际记录成功且当前正是首次重载域时为真。</returns>
@@ -157,17 +162,33 @@ namespace NovaFramework.Editor
         /// <summary>
         /// 校验独立编译记录，便于定向测试失败、旧令牌和未重载边界。
         /// </summary>
-        internal static bool Validate(Record record, string token, string payloadHash, bool requireReload, out string error)
+        internal static bool Validate(Record record, string token, string payloadHash, bool requireReload, out string error) =>
+            Validate(record, token, payloadHash, requireReload, out error, out _);
+
+        internal static bool Validate(Record record, string token, string payloadHash, bool requireReload, out string error, out string reason)
         {
             error = null;
+            reason = null;
             if (record == null || string.IsNullOrEmpty(token) || record.token != token || record.payloadHash != payloadHash)
+            {
                 error = "本次导出编译证据不存在、已被后续导出替代或与 Receipt 不匹配。";
+                reason = "compile-evidence-mismatch";
+            }
             else if (!record.requested || !record.started || !record.finished || (record.assemblyCount <= 0 && record.notRequiredCount <= 0))
+            {
                 error = "本次导出的实际程序集编译尚未完成。";
+                reason = "compile-pending";
+            }
             else if (record.failed || EditorUtility.scriptCompilationFailed)
+            {
                 error = "本次 Unity 编译存在错误。";
+                reason = "compile-failed";
+            }
             else if (requireReload && !record.reloaded)
+            {
                 error = "代码导出后尚未完成脚本重载。";
+                reason = "reload-pending";
+            }
             return error == null;
         }
 

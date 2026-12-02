@@ -8,6 +8,11 @@
   "requires": [],
   "actionAdapters": [
     {
+      "kind": "agent-action",
+      "entry": "nova.project.build.inspect-readiness",
+      "when": "Android 新工程首装就绪检查，在活动 Android 目标只读取得 NOVA-BUILD-013、状态及工程自有配置路径"
+    },
+    {
       "kind": "cli",
       "entry": "python3 \"<resolved Framework package>/Agents/Tools/nova_skills.py\" resolve --project-root <projectRoot>",
       "when": "macOS/Linux 已解析到 Python 3.9+，且需要确认消费项目实际解析到的 Framework 包时"
@@ -110,6 +115,7 @@
     "not_applicable"
   ],
   "evidence": [
+    "Android 新工程记录 NOVA-BUILD-013 匹配的项目资产路径。缺失交给入口场景操作，无法读取时保留待核验。",
     "UPM 解析与版本",
     "定向检查 Nova 自动反馈授权入口时，分别交付本机准备状态及脚本取得的 Codex 审查状态。处理待审查条目时给出当前宿主审查路径",
     "项目拓扑和托管范围",

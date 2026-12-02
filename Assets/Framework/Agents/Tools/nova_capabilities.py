@@ -537,7 +537,9 @@ def check(root: Path, agents_root: Path | None = None, *, _snapshot_data: dict |
         mapped_skills = set()
         for family in families:
             for name in ('docs', 'skills', 'limitations'):
-                if not isinstance(family.get(name), list) or not family[name]:
+                # 仅由根开发 Skill 提供的能力沿 developerReferences 校验，无消费 Catalog 入口。
+                developer_only = name == 'skills' and family.get('taskScope') == 'developer' and family.get('developerReferences')
+                if not isinstance(family.get(name), list) or (not family[name] and not developer_only):
                     errors.append('功能族缺 ' + name + '：' + family['id'])
             for path in family.get('docs', []):
                 if _source_path(root, agents_root, path) is None and _installed_source(root, path, agents_root):

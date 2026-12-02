@@ -27,8 +27,15 @@ namespace NovaFramework.Editor
         [MenuItem(c_MenuPath)]
         public static void Open()
         {
-            ConfigWindow window = GetWindow<ConfigWindow>(false, c_WindowTitle, true);
+            GetConfigWindow();
+        }
+
+        /// <summary>打开主窗口上方的非模态配置窗口；已打开时聚焦原窗口以保留编辑草稿。</summary>
+        private static ConfigWindow GetConfigWindow()
+        {
+            ConfigWindow window = GetWindow<ConfigWindow>(utility: true, title: c_WindowTitle, focus: true);
             window.minSize = new Vector2(c_WindowMinWidth, c_WindowMinHeight);
+            return window;
         }
 
         /// <summary>
@@ -90,8 +97,7 @@ namespace NovaFramework.Editor
         private static ConfigWindow OpenConfigSection(ConfigMasterSO master, PlatformType platform,
             ChannelType channel, DevelopMode developMode, LeftTreeItem target, Type configType)
         {
-            ConfigWindow window = GetWindow<ConfigWindow>(false, c_WindowTitle, true);
-            window.minSize = new Vector2(c_WindowMinWidth, c_WindowMinHeight);
+            ConfigWindow window = GetConfigWindow();
             if (master != null && !ReferenceEquals(window.m_Master, master))
             {
                 window.RebindMaster(master);
@@ -122,8 +128,7 @@ namespace NovaFramework.Editor
         /// </summary>
         public static void OpenResourceEncryptionSection()
         {
-            Open();
-            ConfigWindow window = GetWindow<ConfigWindow>();
+            ConfigWindow window = GetConfigWindow();
             window.TryChangeSelection(LeftTreeItem.ResourceEncryptionConfig, null);
             window.m_GroupExpandedCommon = true;
             window.Repaint();
@@ -135,8 +140,7 @@ namespace NovaFramework.Editor
         /// <param name="result">Luban 环境检测结果。</param>
         public static void OpenLubanSection(EnvironmentCheckResult result)
         {
-            ConfigWindow window = GetWindow<ConfigWindow>(false, c_WindowTitle, true);
-            window.minSize = new Vector2(c_WindowMinWidth, c_WindowMinHeight);
+            ConfigWindow window = GetConfigWindow();
             window.m_LubanCheckResult = result;
             window.m_SelectedItem = LeftTreeItem.LubanEnv;
         }

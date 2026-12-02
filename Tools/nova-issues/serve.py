@@ -15,24 +15,31 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from database import (
-    ACTIVITY_SECTIONS, DEVELOPMENT_ENTRIES, MODULE_ALIASES, RECENT_REPORT_DAYS, TIMELINE_FIELDS, WORKFLOW_GAPS,
+    ACTIVITY_SECTIONS, RECENT_REPORT_DAYS, TIMELINE_FIELDS, WORKFLOW_GAPS,
     Conflict, Database, EnrollmentLimit,
 )
 from maintenance import DatabaseMaintenance, backup
+from diagnostic_export import ExportError, write_diagnostics
 from protocol import (
-    INSPECTOR_EXPORTS, InvalidInput, MAINTAINER_ISSUE_STATES, UUID, enum, int_range, key, label, obj, records, retired_feedback, validate_event,
+    InvalidInput, MAINTAINER_ISSUE_STATES, UUID, enum, int_range, key, label, obj, records, validate_event,
 )
-from registries import RegistryVersions
+from registries import RegistryVersions, package_version
+from usage_analysis import (
+    UNITY_USAGE_DESCRIPTIONS, USAGE_DESCRIPTIONS, USAGE_ENTRY_TYPES, USAGE_MODULES, USAGE_SOURCES,
+    load_usage_descriptions, load_usage_modules, usage_breakdown, usage_description,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -49,23 +56,6 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/nova-mark.png": ("nova-mark.png", "image/png"),
-}
-USAGE_DESCRIPTIONS = ROOT / "usage-descriptions.json"
-UNITY_USAGE_DESCRIPTIONS = ROOT / "unity-usage-descriptions.json"
-USAGE_MODULES = ROOT / "usage-modules.json"
-USAGE_SOURCES = ("codex", "editor", "legacy")
-USAGE_ENTRY_TYPES = (*DEVELOPMENT_ENTRIES, "editor-tool", "play")
-IMPLEMENTATION_USAGE_DESCRIPTIONS = {
-    "config-export": "导出 Config 运行配置并记录执行结果。",
-    "pipify-batch": "运行整个 Pipify Batch 并记录执行结果。",
-    "plugpals-query": "在 PlugPals 查询包仓库并记录查询结果。",
-    "bundle-build": "在 Unity Editor 构建标准资源包或原生文件包并记录结果。",
-    "config-load": "在 Unity Editor Play 中读取 Config 运行配置并记录结果。",
-    "editor-module": "记录 Unity Editor Play 中一次成功的模块调用。",
-}
-NOVA_CLI_MODULES = {
-    "nova_table_source": "table", "nova_tracks_source": "tracks", "nova_excel_template": "excel",
-    "nova_capabilities": "toolchain", "nova_skills": "toolchain",
 }
 
 
@@ -97,7 +87,8 @@ def source_gitlab_ssh_host():
 def runtime_revision(assets=None, descriptions=None, modules=None):
     """用服务端源码和实际加载的 Web 内容生成可核对的版本标识。"""
     digest = hashlib.sha256()
-    for name in ("serve.py", "database.py", "maintenance.py", "protocol.py", "registries.py"):
+    for name in ("serve.py", "database.py", "maintenance.py", "project_diagnostics.py", "diagnostic_export.py",
+                 "protocol.py", "registries.py", "usage_analysis.py", "automation_diagnostics.py"):
         digest.update(hashlib.sha256((ROOT / name).read_bytes()).digest())
     if assets is None:
         assets = load_web_assets()
@@ -109,165 +100,6 @@ def runtime_revision(assets=None, descriptions=None, modules=None):
         modules = load_usage_modules()
     digest.update(hashlib.sha256(json.dumps([descriptions, modules], sort_keys=True).encode("utf-8")).digest())
     return digest.hexdigest()
-
-
-def load_usage_descriptions():
-    """读取随服务部署的 Nova 与 Unity CLI 说明。"""
-    return json.loads(USAGE_DESCRIPTIONS.read_bytes()) | json.loads(UNITY_USAGE_DESCRIPTIONS.read_bytes())
-
-
-def load_usage_modules():
-    """读取随维护台部署的 Framework 模块导航。"""
-    return json.loads(USAGE_MODULES.read_bytes())
-
-
-def usage_description(row, descriptions):
-    """按操作编号查找用途，自定义命令展示已知的调用入口。"""
-    operation = row["operation"]
-    if row["entry"] in ("editor-tool", "play"):
-        return IMPLEMENTATION_USAGE_DESCRIPTIONS.get(operation, "")
-    if operation in descriptions:
-        return descriptions[operation]
-    if row["entry"] == "inspector":
-        module = row["module"]
-        name = {"table": "Table", "localization": "本地化", "ui": "UI", "network": "网络",
-                "sound": "声音", "vibrate": "振动"}.get(module)
-        scope = operation.removeprefix(f"editor.{module}.export-")
-        label = {"code": "代码", "data": "数据", "all": "代码和数据", "text": "本地化文本",
-                 "font": "本地化字体", "hostkey-code": "域名表代码", "hostkey-data": "域名表数据",
-                 "hostkey-all": "域名表代码和数据", "netcmd-code": "指令表代码", "netcmd-data": "指令表数据",
-                 "netcmd-all": "指令表代码和数据", "proto-file": "单份协议的 C# 类型",
-                 "proto-all": "已配置协议的 C# 类型", "emphasis-code": "强调振动代码",
-                 "emphasis-data": "强调振动数据", "emphasis-all": "强调振动代码和数据",
-                 "custom-code": "自定义振动代码", "custom-data": "自定义振动数据",
-                 "custom-all": "自定义振动代码和数据"}.get(scope)
-        if name and label:
-            return f"在 Unity 的{name}检视面板手动导出{label}。"
-    if row["entry"] == "unity-cli" and operation.startswith("unity."):
-        command = " ".join(operation.removeprefix("unity.").rsplit(".", 1))
-        return f"通过 Unity CLI 调用「{command}」。具体用途由提供该命令的项目或包定义。"
-    if row["entry"] == "unity-mcp":
-        return f"通过 Unity MCP 调用「{operation.removeprefix('unity-mcp.')}」。"
-    return ""
-
-
-def add_project_module(groups, module, report):
-    """累计当前筛选命中的上报；只有旧版 Play 场次时保留未知次数。"""
-    project = report["project_id"]
-    group = groups.setdefault((project, module), {
-        "project_id": project, "module": module, "count": 0, "development_calls": 0,
-        "skill_calls": 0, "play_calls": 0, "problems": 0, "last_used": 0,
-    })
-    group["count"] += report["count"]
-    group["development_calls"] += report["development_calls"]
-    if report["entry"] == "skill":
-        group["skill_calls"] += report["count"]
-    if report["matched_play_calls"] is not None:
-        group["play_calls"] = (group["play_calls"] or 0) + report["matched_play_calls"]
-    elif report["operation"] == "editor-module" and report["entry"] == "play" and not group["play_calls"]:
-        group["play_calls"] = None
-    group["problems"] += report["problems"]
-    group["last_used"] = max(group["last_used"], report["last_used"])
-
-
-def usage_breakdown(rows, descriptions, module_names, selected_modules, excluded_modules):
-    """按操作明细的上报条数及调用次数汇总各维度。"""
-    def category(identifier, **metadata):
-        return {"id": identifier, "count": 0, "history": 0, **metadata}
-
-    def module_category(identifier, *, tracked=False, **metadata):
-        return category(identifier, tracked=tracked, development_calls=0, play_calls=None, **metadata)
-
-    modules = {MODULE_ALIASES.get(name, name): module_category(MODULE_ALIASES.get(name, name), label=label)
-               for name, label in module_names.items()}
-    modules["unity-mcp"] = module_category("unity-mcp", label="Unity MCP", tracked=True)
-    project_modules = {}
-    codex_modules = {}
-    operations = {}
-    operations_by_source = {"editor": {}, "codex": {}}
-    sources = {name: category(name) for name in USAGE_SOURCES}
-    entries = {name: category(name) for name in (*USAGE_ENTRY_TYPES, "")}
-    for operation, description in descriptions.items():
-        if retired_feedback("usage", {"operation": operation}):
-            continue
-        operations[operation] = category(operation, description=description)
-        parts = operation.split(".")
-        domain = NOVA_CLI_MODULES.get(parts[0])
-        if operation.startswith("nova.project.") and len(parts) >= 4:
-            domain = parts[2]
-        elif operation.startswith("unity."):
-            domain = "unity-cli"
-        if domain:
-            domain = MODULE_ALIASES.get(domain, domain)
-            modules.setdefault(domain, module_category(domain))["tracked"] = True
-
-    for domain, scopes in INSPECTOR_EXPORTS.items():
-        for scope in scopes:
-            operation = f"editor.{domain}.export-{scope}"
-            description = usage_description({"operation": operation, "module": domain, "entry": "inspector"}, descriptions)
-            operations[operation] = category(operation, description=description)
-        domain = MODULE_ALIASES.get(domain, domain)
-        modules.setdefault(domain, module_category(domain))["tracked"] = True
-
-    for report in rows:
-        domain = MODULE_ALIASES.get(report["module"], report["module"])
-        operation = report["operation"]
-        if report["count"]:
-            add_project_module(project_modules, domain, report)
-            if report["source"] == "codex":
-                add_project_module(codex_modules, domain, report)
-        module = modules.setdefault(domain, module_category(domain))
-        if operation not in operations:
-            operations[operation] = category(operation, description=usage_description(report, descriptions))
-        categories = [
-            operations[operation],
-            sources.setdefault(report["source"], category(report["source"])),
-            entries.setdefault(report["entry"], category(report["entry"])),
-        ]
-        # 只按实际来源归属操作；同名操作可以分别在两个来源留下记录。
-        by_operation = operations_by_source.get(report["source"])
-        if by_operation is not None and (report["history"] or report["count"]):
-            if operation not in by_operation:
-                by_operation[operation] = category(operation, description=operations[operation]["description"])
-            categories.append(by_operation[operation])
-        if report["entry"] in (*DEVELOPMENT_ENTRIES, "editor-tool"):
-            module["tracked"] = True
-            categories.append(module)
-        module["development_calls"] += report["development_calls"]
-        if report["entry"] == "editor-tool" and report["history"]:
-            module["tool_history"] = True
-        if report["entry"] == "play" and report["history"]:
-            module["play_history"] = True
-            if report["play_calls"] is not None:
-                module["play_calls"] = (module["play_calls"] or 0) + report["play_calls"]
-        for item in categories:
-            item["count"] += report["count"]
-            item["history"] += report["history"]
-
-    selected = list(dict.fromkeys(MODULE_ALIASES.get(name, name) for name in selected_modules))
-    excluded = list(dict.fromkeys(MODULE_ALIASES.get(name, name) for name in excluded_modules))
-
-    def ranking_order(row):
-        return -row["count"], -row["skill_calls"], row["module"], row["project_id"]
-
-    return {
-        "total": sum(row["count"] for row in operations.values()),
-        "calls": sum(row["count"] for row in modules.values()),
-        "development_calls": sum(row["development_calls"] for row in modules.values()),
-        "play_calls": sum(row["play_calls"] or 0 for row in modules.values()),
-        "selected_module": selected[0] if len(selected) == 1 else "",
-        "selected_modules": selected, "excluded_modules": excluded,
-        "project_modules": sorted(project_modules.values(), key=ranking_order),
-        "codex_modules": [{"project_id": row["project_id"], "module": row["module"], "calls": row["count"],
-                           "skill_calls": row["skill_calls"], "problems": row["problems"], "last_used": row["last_used"]}
-                          for row in sorted(codex_modules.values(), key=ranking_order)],
-        "skill_calls": entries["skill"]["count"],
-        # 旧维护台读取 skill_turns；两者都返回已记录的 Skill 调用数。
-        "skill_turns": entries["skill"]["count"],
-        "dimensions": {name: list(items.values()) for name, items in
-                       (("module", modules), ("operation", operations), ("source", sources), ("entry", entries),
-                        ("editor_operations", operations_by_source["editor"]), ("codex_operations", operations_by_source["codex"]))},
-    }
 
 
 def activity_positions(query, suffix):
@@ -489,9 +321,13 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, payload, content_type="application/json; charset=utf-8", headers=()):
         content = payload if isinstance(payload, bytes) else json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.reply_headers(status, content_type, len(content), headers)
+        self.wfile.write(content)
+
+    def reply_headers(self, status, content_type, length, headers):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -501,7 +337,29 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in headers:
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(content)
+
+    def download_diagnostics(self, project):
+        # 构建完成后才发送附件头，旧归档损坏时给出正常错误响应；慢速下载不占住读事务。
+        try:
+            attachment = tempfile.TemporaryFile()
+        except OSError as error:
+            raise HttpError(503, "无法建立诊断附件，请检查服务的临时存储。") from error
+        with attachment:
+            try:
+                filename = write_diagnostics(self.server.database, project, attachment,
+                                             descriptions=self.server.usage_descriptions, module_names=self.server.usage_modules)
+                attachment.flush()
+            except ExportError as error:
+                raise HttpError(503, str(error)) from error
+            except OSError as error:
+                raise HttpError(503, "诊断文件写入失败，请检查服务的临时存储。") from error
+            if filename is None:
+                raise HttpError(404, "没有找到对应项目。")
+            disposition = f"attachment; filename=\"nova-issues-{project}.md\"; filename*=UTF-8''{quote(filename, safe='')}"
+            length = attachment.tell()
+            attachment.seek(0)
+            self.reply_headers(200, "text/markdown; charset=utf-8", length, [("Content-Disposition", disposition)])
+            shutil.copyfileobj(attachment, self.wfile, 64 * 1024)
 
     def body(self):
         if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
@@ -609,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
                              "gitlab_ssh_host": self.server.gitlab_ssh_host if automatic else "",
                              "snapshot_operating_system": True, "snapshot_version_and_hook_counts": True,
                              "point_in_time_snapshots": True, "snapshot_hook_script": True, "snapshot_hook_evidence": True,
+                             "snapshot_hook_events": True, "snapshot_codex_runtime": True, "snapshot_prompt_delivery": True,
+                             "snapshot_hook_probe_stage": True, "pipify_failure_reason": True,
                              "hook_activity": True, "implementation_tracking": True,
                              "execution_evidence": True, "feedback_timings": True, "play_call_counts": True,
                              "play_call_times": True, "usage_drivers": True,
@@ -839,6 +699,8 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "GET" and (match := re.fullmatch(r"projects/([^/]+)/snapshots", path)):
             page = requested_page(parse_qs(url.query), default_size=10) or (1, 10)
             self.reply_found(db.list_project_snapshots(key(match[1]), page))
+        elif method == "GET" and (match := re.fullmatch(r"projects/([^/]+)/diagnostics\.md", path)):
+            self.download_diagnostics(key(match[1]))
         elif method == "GET" and (match := re.fullmatch(r"projects/([^/]+)/workflow", path)):
             query = parse_qs(url.query, keep_blank_values=True)
             trace = query.get("trace", [""])[0]
@@ -885,9 +747,14 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "DELETE":
                 self.reply_found({"deleted": True} if db.delete_issue(issue_id) else None)
             elif method == "POST":
-                data = obj(self.body(), ("revision", "status", "assignee", "note"), ("confirmed_receipt",))
+                data = obj(self.body(), ("revision", "status", "assignee", "note"), ("confirmed_receipt", "fixed_version"))
                 int_range(data["revision"], 1, 1000000000)
                 data.update(self.issue_changes(data))
+                if "fixed_version" in data:
+                    version = label(data["fixed_version"], 80, empty=True)
+                    if version and package_version(version) is None:
+                        raise InvalidInput("修复版本请填写完整包版本，例如 0.7.16。")
+                    data["fixed_version"] = version
                 if "confirmed_receipt" in data:
                     int_range(data["confirmed_receipt"], 1, MAX_ACTIVITY_ID)
                     if data["status"] != "closed":

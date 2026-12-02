@@ -52,6 +52,8 @@ namespace NovaFramework.Editor
             private static readonly Regex s_Key = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z");
             private static readonly Regex s_Version = new(@"\A[a-zA-Z0-9][a-zA-Z0-9.+-]{0,79}\z");
             private static readonly Regex s_GitLabHost = new(@"\A[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\z");
+            private static readonly string[] s_CompanyGitLabHosts = { "git.solotopia.net", "gitlab.int.nbt.ren" };
+            private static readonly string[] s_FeedbackEventNames = { "session_start", "user_prompt_submit", "post_tool_use", "stop", "interrupt" };
             private static readonly Regex s_GitLabWelcome = new(@"^Welcome to GitLab, @([A-Za-z0-9_.-]{1,255})!\r?$", RegexOptions.Multiline);
             private static readonly Regex s_ApplicationIdentifier = new(@"\A[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\z");
             private static readonly Regex s_Private = new(@"(?:https?|ssh|file)://|[A-Z]:[\\/]|/(?:Users|home|private|tmp)/|\b(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]|\bbearer\s|PRIVATE KEY", RegexOptions.IgnoreCase);
@@ -155,11 +157,17 @@ namespace NovaFramework.Editor
                     string preparation = await UniTask.RunOnThreadPool(() =>
                         PrepareCodexHooksIfNeeded(s_Project, frameworkRoot, version, LedgerPath(), verifyBeforeSnapshot: true));
                     long started = Now();
-                    var before = await UniTask.RunOnThreadPool(ReadSnapshotHookActivity);
+                    var before = await UniTask.RunOnThreadPool(() => ReadSnapshotHookActivity(null));
                     await UniTask.SwitchToMainThread();
-                    var (unityCli, host) = await UniTask.WhenAll(AgentSkills.ObserveSnapshotUnityCliAsync(),
-                        UniTask.RunOnThreadPool(() => CaptureSnapshotHost(frameworkRoot, preparation)));
-                    var after = await UniTask.RunOnThreadPool(ReadSnapshotHookActivity);
+                    // 公司账号与钩子相互独立。Windows 的 SSH 回退不占用钩子的采样预算。
+                    var (unityCli, host, username) = await UniTask.WhenAll(AgentSkills.ObserveSnapshotUnityCliAsync(),
+                        UniTask.RunOnThreadPool(() => CaptureSnapshotHost(frameworkRoot, preparation)),
+                        UniTask.RunOnThreadPool(() =>
+                        {
+                            try { return ReadGitLabUsername(s_Project); }
+                            catch (Exception) { return null; } // 本次账号不可用时保留其它现场证据。
+                        }));
+                    var after = await UniTask.RunOnThreadPool(() => ReadSnapshotHookActivity(version));
                     await UniTask.SwitchToMainThread();
                     long finished = Now();
                     if (EditorApplication.isCompiling || EditorApplication.isUpdating || !BindFrameworkPackage() ||
@@ -169,11 +177,13 @@ namespace NovaFramework.Editor
                         master = null;
                     var input = CaptureSnapshot(PackageInfo.GetAllRegisteredPackages(), master);
                     input.Merge(host);
+                    if (username != null) input["gitlab_username"] = username;
                     if (before.Workspace != null && before.Workspace == after.Workspace)
                     {
                         bool observed = after.Runs > before.Runs ||
                             (after.Seen > before.Seen && after.Seen >= started && after.Seen <= finished);
                         input["coverage"]["codex"] = observed ? "observed" : "unverified";
+                        if (after.Runtime != null) input["codex_runtime"] = after.Runtime;
                     }
                     input["tools"]["unity-cli"] = new JObject { ["state"] = unityCli };
                     input["capture_started_at"] = started;
@@ -186,7 +196,7 @@ namespace NovaFramework.Editor
             }
 
             /// <summary>读取同一工作区已提交的实际钩子活动。只有本次采样前后产生的增量可作为执行证据。</summary>
-            private static (string Workspace, long Runs, long Seen) ReadSnapshotHookActivity()
+            private static (string Workspace, long Runs, long Seen, JObject Runtime) ReadSnapshotHookActivity(string framework)
             {
                 try
                 {
@@ -196,11 +206,135 @@ namespace NovaFramework.Editor
                     db.BusyTimeout = TimeSpan.FromMilliseconds(250);
                     db.Execute("BEGIN");
                     var activity = (RawState(db, "workspace"), (long?)ReadState(db, "codex_hook_runs") ?? 0,
-                        (long?)ReadState(db, "codex_seen") ?? 0);
+                        (long?)ReadState(db, "codex_seen") ?? 0,
+                        framework == null || framework == "unknown" ? null : ReadCodexRuntime(db, framework, Now()));
                     db.Execute("COMMIT");
                     return activity;
                 }
                 catch (Exception) { return default; }
+            }
+
+            /// <summary>读取当前版本的回调、独立活动，以及最近一次请求自己的送达回执。</summary>
+            internal static JObject ReadCodexRuntime(SQLiteConnection db, string framework, long stamp)
+            {
+                var result = new JObject();
+                if (ReadPromptDelivery(db, framework, stamp) is JObject delivery)
+                    result["prompt_delivery"] = delivery;
+                ReadTimes("callbacks", "codex_callback_times_v1",
+                    new[] { "session_start", "user_prompt_submit", "post_tool_use", "stop", "interrupt" });
+                ReadTimes("opportunities", "codex_opportunity_times_v1", new[] { "action_request", "unity_mcp_receipt" });
+                long pending = 0;
+                var retrying = 0;
+                var error = "none";
+                var pendingPrompts = new JObject();
+                string workspace = RawState(db, "workspace");
+                // 部分 Editor 自带的 SQLite 缺少 JSON 函数，沿用发送器的正文解析和过滤条件。
+                foreach (var row in db.DeferredQuery<PendingReport>(
+                    "SELECT payload AS Payload,attempts AS Attempts,error AS Error FROM outbox WHERE accepted IS NULL ORDER BY rowid"))
+                {
+                    JObject report = ReadQueuedReport(row.Payload);
+                    string kind = ReportText(report, "kind");
+                    if ((workspace != null && ReportText(report, "workspace") != workspace) ||
+                        report?["data"] is not JObject data || ReportText(data, "framework") != framework ||
+                        !(kind == "hook_activity" || (kind is "usage" or "workflow") &&
+                           ReportText(data, "source") == "codex" && ReportText(data, "stage") != "queue") ||
+                        !IsSendableReport(kind, data)) continue;
+                    pending++;
+                    string category = "waiting";
+                    if (row.Attempts > 0)
+                    {
+                        if (retrying < int.MaxValue) retrying++;
+                        category = error = QueueErrorCategory(row.Error);
+                    }
+                    if (kind == "workflow" && ReportText(data, "stage") == "started" &&
+                        ReportText(data, "reason") is "prompt-matched" or "prompt-unmatched")
+                    {
+                        int count = (int?)pendingPrompts[category] ?? 0;
+                        if (count < int.MaxValue) pendingPrompts[category] = count + 1;
+                    }
+                }
+                if (!string.IsNullOrEmpty(workspace) && pending <= int.MaxValue) result["pending_prompts"] = pendingPrompts;
+                result["queue"] = new JObject
+                {
+                    ["pending"] = Math.Min(pending, int.MaxValue), ["retrying"] = retrying, ["error"] = error,
+                    ["last_hook_ack_at"] = db.ExecuteScalar<long>(
+                        "SELECT COALESCE(MAX(accepted),0) FROM report_receipts WHERE kind='hook_activity' AND accepted BETWEEN ? AND ?",
+                        stamp - c_ReceiptRetentionSeconds, stamp)
+                };
+                return result;
+
+                void ReadTimes(string section, string key, string[] allowed)
+                {
+                    JToken state;
+                    try { state = ReadState(db, key); }
+                    catch (JsonException) { return; }
+                    var times = new JObject();
+                    if (state == null || state is JObject saved && ReportText(saved, "framework") != framework)
+                    {
+                        result[section] = times;
+                        return;
+                    }
+                    if (state is not JObject current || current["events"] is not JObject events) return;
+                    foreach (var item in events.Properties())
+                    {
+                        if (!allowed.Contains(item.Name) || item.Value.Type != JTokenType.Integer ||
+                            !long.TryParse((string)item.Value, out long time) || time <= 0 || time > stamp) return;
+                        times[item.Name] = time;
+                    }
+                    result[section] = times;
+                }
+            }
+
+            /// <summary>用钩子保存的开始报告编号核对送达；仅将同一版本的脱敏轮次与报告标识写入快照。</summary>
+            private static JObject ReadPromptDelivery(SQLiteConnection db, string framework, long stamp)
+            {
+                JToken state;
+                try { state = ReadState(db, "codex_prompt_delivery_v1"); }
+                catch (JsonException) { return null; }
+                if (state == null) return new JObject { ["state"] = "unobserved" };
+                if (state is not JObject saved || ReadVersion(ReportText(saved, "framework")) == "unknown") return null;
+                if (ReportText(saved, "framework") != framework) return new JObject { ["state"] = "unobserved" };
+                if (saved["observed_at"]?.Type != JTokenType.Integer ||
+                    !long.TryParse((string)saved["observed_at"], out long observed) || observed <= 0 || observed > stamp)
+                    return null;
+                if (saved.Count == 2) return new JObject { ["state"] = "identity_missing", ["observed_at"] = observed };
+                string trace = ReportText(saved, "trace");
+                string id = ReportText(saved, "report_id");
+                if (saved.Count != 4 || !ValidId(trace) || !ValidId(id)) return null;
+
+                var prompt = new JObject { ["state"] = "receipt_unavailable", ["observed_at"] = observed,
+                    ["trace"] = trace, ["report_id"] = id };
+                var receipt = db.Query<DeliveredReport>("SELECT accepted AS Accepted FROM report_receipts WHERE id=? AND kind='workflow'", id)
+                    .FirstOrDefault();
+                long? accepted = receipt?.Accepted;
+                if (receipt == null)
+                {
+                    var queued = db.Query<PendingReport>("SELECT payload AS Payload,attempts AS Attempts,error AS Error,accepted AS Accepted FROM outbox WHERE id=?", id)
+                        .FirstOrDefault();
+                    if (queued == null || ReportText(ReadQueuedReport(queued.Payload), "kind") != "workflow") return prompt;
+                    accepted = queued.Accepted;
+                    if (!accepted.HasValue)
+                    {
+                        prompt["state"] = queued.Attempts > 0 ? "retrying" : "pending";
+                        if (queued.Attempts > 0) prompt["error"] = QueueErrorCategory(queued.Error);
+                    }
+                }
+                if (accepted >= observed && accepted <= stamp)
+                {
+                    prompt["state"] = "accepted";
+                    prompt["accepted_at"] = accepted.Value;
+                }
+                return prompt;
+
+                static bool ValidId(string value) => value != null && Regex.IsMatch(value, @"\A[a-f0-9]{32}\z");
+            }
+
+            private static string QueueErrorCategory(string error)
+            {
+                if (error is "service-unavailable" or "server-upgrade-required" or "transport" or "invalid-receipt" or
+                    "http-401" or "http-403" or "http-429" or "http-4xx" or "http-5xx") return error;
+                if (error != null && Regex.IsMatch(error, @"\Ahttp-[45][0-9]{2}\z")) return error.Substring(0, 6) + "xx";
+                return "other";
             }
 
             /// <summary>在后台读取本次工作区的反馈配置、宿主授权和 GitLab 上报人。</summary>
@@ -215,24 +349,30 @@ namespace NovaFramework.Editor
                     host["codex_hooks"] = state;
                     host["codex_hook_counts"] = new JObject { ["added"] = added.Value, ["expected"] = expected };
                 }
-                if (ReadGitLabUsername(s_Project) is string username)
-                    host["gitlab_username"] = username;
                 return host;
             }
 
             /// <summary>一次查询取得反馈钩子的宿主授权和绑定脚本状态，旧探针缺项保持未采集。</summary>
             private static JObject ReadSnapshotHookReview(string frameworkRoot, JObject evidence)
             {
-                var sample = new JObject { ["codex_hook_review"] = "unknown", ["codex_hook_script"] = "unknown" };
+                var sample = new JObject
+                {
+                    ["codex_hook_review"] = "unknown", ["codex_hook_script"] = "unknown",
+                    ["codex_hook_events"] = new JObject(s_FeedbackEventNames.Select(name => new JProperty(name, "probe_unavailable")))
+                };
                 string script = Path.Combine(frameworkRoot, "Agents", "Tools", "nova_hook_review.py");
                 string args = $"-B {Quote(script)} --project {Quote(s_Project)} --snapshot";
                 bool windows = Path.DirectorySeparatorChar == '\\';
-                var result = ProcessRunner.RunSync(windows ? "py" : "python3", windows ? "-3 " + args : args, 35000);
-                if (windows && result.ExitCode == -1 && !result.TimedOut)
-                    result = ProcessRunner.RunSync("python", args, 35000);
+                // 两种 Windows 启动器共享一个采样预算，回退不会再占用整轮时限。
+                const int probeBudgetMs = 35000;
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                var result = ProcessRunner.RunSync(windows ? "py" : "python3", windows ? "-3 " + args : args, probeBudgetMs);
+                int remainingMs = (int)Math.Max(0, probeBudgetMs - elapsed.ElapsedMilliseconds);
+                if (windows && result.ExitCode == -1 && !result.TimedOut && remainingMs > 0)
+                    result = ProcessRunner.RunSync("python", args, remainingMs);
                 if (!result.Success)
                 {
-                    evidence["review"] = result.TimedOut ? "probe_timeout" :
+                    evidence["review"] = result.TimedOut || elapsed.ElapsedMilliseconds >= probeBudgetMs ? "probe_timeout" :
                         result.ExitCode == -1 ? "python_unavailable" : "probe_failed";
                     return sample;
                 }
@@ -243,10 +383,11 @@ namespace NovaFramework.Editor
                     if (probe.ContainsKey("reason"))
                     {
                         string reason = ReportText(probe, "reason");
-                        evidence["review"] = status == "unknown" && reason is
+                        evidence["review"] = status == "unknown" && (IsHookProbeStageTimeout(reason) || reason is
                             ("definitions_incomplete" or "definitions_ambiguous" or "ambiguous_native_entry" or
                              "not_discovered" or "codex_unavailable" or "definitions_changed" or "probe_timeout" or
-                             "probe_failed" or "project_unavailable") ? reason : "invalid_response";
+                             "probe_failed" or "project_unavailable" or "workspace_missing" or "host_rpc_error" or
+                             "invalid_host_response")) ? reason : "invalid_response";
                     }
                     else if (status is "ready" or "disabled" or "unapproved" or "mixed")
                         sample["codex_hook_review"] = status;
@@ -256,10 +397,26 @@ namespace NovaFramework.Editor
                     else if (ReportText(probe, "scriptStatus") is string scriptStatus &&
                         scriptStatus is "current" or "outdated" or "missing")
                         sample["codex_hook_script"] = scriptStatus;
+                    // 老探针没有逐事件输出。只接收五个约定键及状态，禁止携带宿主原始字段。
+                    if (!probe.ContainsKey("eventStatus")) sample.Remove("codex_hook_events");
+                    else if (probe["eventStatus"] is JObject events && events.Count == s_FeedbackEventNames.Length &&
+                             s_FeedbackEventNames.All(key => ReportText(events, key) is "ready" or "disabled" or
+                                 "unapproved" or "disabled_unapproved" or "trust_unknown" or "host_missing" or
+                                 "entry_mismatch" or "host_duplicate" or "definition_missing" or "definition_duplicate" or
+                                 "probe_unavailable" or "global_disabled" or "project_untrusted" or "project_layer_disabled" or "project_config_error"))
+                        sample["codex_hook_events"] = events.DeepClone();
+                    else
+                    {
+                        sample["codex_hook_review"] = "unknown";
+                        evidence["review"] = "invalid_response";
+                    }
                 }
                 catch (JsonException) { evidence["review"] = "invalid_response"; }
                 return sample;
             }
+
+            private static bool IsHookProbeStageTimeout(string reason) =>
+                reason is "timeout_initialize" or "timeout_hooks_list" or "timeout_features" or "timeout_project_config";
 
             /// <summary>读取当前 Editor 已注册的包、配置和桥接状态，不依赖上次工具检查。</summary>
             private static JObject CaptureSnapshot(PackageInfo[] packages, ConfigMasterSO master)
@@ -712,7 +869,8 @@ namespace NovaFramework.Editor
                 var data = new JObject();
                 foreach (string field in new[] { "framework", "unity", "packages", "tools", "enabled", "coverage",
                              "application_identifiers", "codex_hooks", "operating_system", "editor_framework", "codex_hook_counts",
-                             "point_in_time", "capture_started_at", "codex_hook_review", "codex_hook_script", "codex_hook_evidence" })
+                             "point_in_time", "capture_started_at", "codex_hook_review", "codex_hook_script", "codex_hook_evidence",
+                             "codex_hook_events", "codex_runtime" })
                 {
                     if (input[field] != null) data[field] = input[field].DeepClone();
                 }
@@ -748,9 +906,22 @@ namespace NovaFramework.Editor
                         (string)data["coverage"]?["codex"] ?? "" }).ToArray();
                 if (data["codex_hook_script"] != null)
                     signatureParts = signatureParts.Concat(new[] { "codex_hook_script", (string)data["codex_hook_script"] }).ToArray();
-                if (data["codex_hook_evidence"] is JObject evidence)
-                    signatureParts = signatureParts.Concat(new[] { "codex_hook_evidence", string.Join("\n",
-                        evidence.Properties().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Name + "=" + (string)p.Value)) }).ToArray();
+                foreach (string field in new[] { "codex_hook_evidence", "codex_hook_events" })
+                    if (data[field] is JObject evidence)
+                        signatureParts = signatureParts.Concat(new[] { field, string.Join("\n",
+                            evidence.Properties().OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Name + "=" + (string)p.Value)) }).ToArray();
+                if (data["codex_runtime"] is JObject runtime)
+                {
+                    var entries = new List<string>();
+                    foreach (JProperty section in runtime.Properties())
+                    {
+                        var fields = (JObject)section.Value;
+                        if (!fields.HasValues) entries.Add(section.Name + "=");
+                        entries.AddRange(fields.Properties().Select(p => $"{section.Name}.{p.Name}={(string)p.Value}"));
+                    }
+                    signatureParts = signatureParts.Concat(new[] { "codex_runtime",
+                        string.Join("\n", entries.OrderBy(entry => entry, StringComparer.Ordinal)) }).ToArray();
+                }
                 string signature = EventId(signatureParts);
                 if ((string)previous?["hash"] != signature)
                     AppendReport(db, workspace, (string)input["id"], stamp, "snapshot", data);
@@ -788,7 +959,7 @@ namespace NovaFramework.Editor
             }
 
             /// <summary>在 Execute 结束时采集，避免随后验证覆盖执行时间或结果。</summary>
-            internal static void ObserveActionExecution(string action, string operation, string outcome, string driver)
+            internal static void ObserveActionExecution(string action, string operation, string outcome, string driver, string reason = null)
             {
                 if (!IsKey(operation) || !IsKey(action) || !action.StartsWith("nova.project.", StringComparison.Ordinal) ||
                     outcome is not ("success" or "partial" or "blocked" or "failed" or "cancelled"))
@@ -797,17 +968,29 @@ namespace NovaFramework.Editor
                 if (parts.Length >= 4)
                 {
                     ObserveUsage(parts[2], action, outcome, driver, operation);
-                    ObserveActionWorkflow(action, operation, "execute", outcome);
+                    ObserveActionWorkflow(action, operation, "execute", outcome, reason);
                 }
             }
 
             /// <summary>记录持久化 Action 回执的阶段，关联编号与 Codex 观察一致。</summary>
-            internal static void ObserveActionWorkflow(string action, string operation, string stage, string outcome)
+            internal static void ObserveActionWorkflow(string action, string operation, string stage, string outcome, string reason = null)
             {
                 if (!IsKey(action) || !IsKey(operation) || !action.StartsWith("nova.project.", StringComparison.Ordinal))
                     return;
                 string receipt = EventId("action", action, operation);
-                ObserveWorkflow(stage, action, outcome, receipt, receipt);
+                bool supportedExport = action is "nova.project.ui.export" or "nova.project.localization.export" or
+                    "nova.project.table.export" or "nova.project.sound.export" or "nova.project.vibration.export" or
+                    "nova.project.tracks.generate-registry" or "nova.project.hotfix.refresh-game-dlls";
+                bool exportReason = supportedExport && outcome == "partial" && (stage switch
+                {
+                    "execute" => reason is "exporter-failed" or "source-changed" or "output-mismatch" or "config-mismatch" or
+                        "verify-pending" or "execute-exception" or "artifact-capture-failed" or "backup-mismatch" or "backup-cleanup-failed" or "postwrite-cancelled",
+                    "verify" => reason is "receipt-incomplete" or "compile-evidence-mismatch" or "compile-pending" or
+                        "compile-failed" or "reload-pending" or "source-changed" or "config-mismatch" or "output-mismatch" or
+                        "ownership-mismatch" or "verify-exception" or "type-mismatch" or "backup-mismatch" or "asset-import-pending",
+                    _ => false
+                });
+                ObserveWorkflow(stage, action, outcome, receipt, receipt, exportReason ? reason : null);
             }
 
             private static void ObserveWorkflow(string stage, string operation, string outcome, string trace,
@@ -874,8 +1057,9 @@ namespace NovaFramework.Editor
                 foreach (var (row, report, kind) in reports.Take(limit))
                 {
                     bool needsUpgrade = ready && RequiresServerUpgrade(health, kind, (JObject)report["data"], compactReports);
-                    JObject receipt = ready && !needsUpgrade ? Request(HttpMethod.Post, "/api/v1/auto-reports", (string)project["id"], token,
-                        new JObject { ["name"] = project["name"].DeepClone(), ["report"] = report }) : null;
+                    string error = ready ? "server-upgrade-required" : "service-unavailable";
+                    JObject receipt = ready && !needsUpgrade ? RequestWithError(HttpMethod.Post, "/api/v1/auto-reports", out error,
+                        (string)project["id"], token, new JObject { ["name"] = project["name"].DeepClone(), ["report"] = report }) : null;
                     long stamp = Now();
                     if (receipt?["accepted"]?.Type == JTokenType.Boolean && (bool)receipt["accepted"] &&
                         receipt["id"]?.Type == JTokenType.String && (string)receipt["id"] == row.Id)
@@ -892,7 +1076,7 @@ namespace NovaFramework.Editor
                         db.RunInTransaction(() =>
                         {
                             if (db.Execute("UPDATE outbox SET attempts=attempts+1,error=?,ready_at=? WHERE id=? AND accepted IS NULL",
-                                    !ready ? "service-unavailable" : needsUpgrade ? "server-upgrade-required" : "transport",
+                                    error ?? "invalid-receipt",
                                     stamp + Math.Min(300, 1L << Math.Min(row.Attempts + 1, 9)), row.Id) > 0 &&
                                 !needsUpgrade && ReportText((JObject)report["data"], "stage") != "queue")
                                 SaveState(db, "report_queue_interrupted", new JValue(true));
@@ -907,7 +1091,7 @@ namespace NovaFramework.Editor
                 var data = (JObject)report["data"];
                 if (ReportText(data, "stage") == "queue" ||
                     (bool?)ReadState(db, "report_queue_interrupted") != true ||
-                    db.ExecuteScalar<int>("SELECT COUNT(*) FROM outbox WHERE id=? AND error IN ('service-unavailable','transport')", id) == 0)
+                    db.ExecuteScalar<int>("SELECT COUNT(*) FROM outbox WHERE id=? AND error IS NOT NULL AND error!='server-upgrade-required'", id) == 0)
                     return;
                 const string pending = "FROM outbox WHERE accepted IS NULL AND COALESCE(json_extract(payload,'$.data.stage'),'')!='queue'";
                 string trace = EventId("queue-resumed", id);
@@ -988,6 +1172,16 @@ namespace NovaFramework.Editor
                 return (data["driver"] != null && (bool?)health["usage_drivers"] != true) ||
                        (kind == "snapshot" && (bool?)data["point_in_time"] == true && (bool?)health["point_in_time_snapshots"] != true) ||
                        (kind == "snapshot" && data["codex_hook_evidence"] != null && (bool?)health["snapshot_hook_evidence"] != true) ||
+                       (kind == "snapshot" && (data["codex_hook_events"] != null || (string)data["codex_hook_evidence"]?["review"] is
+                            "workspace_missing" or "host_rpc_error" or "invalid_host_response") && (bool?)health["snapshot_hook_events"] != true) ||
+                       (kind == "snapshot" && data["codex_hook_evidence"] is JObject evidence &&
+                        ReportText(evidence, "review") is string reason && (evidence["config"] == null || IsHookProbeStageTimeout(reason)) &&
+                        (bool?)health["snapshot_hook_probe_stage"] != true) ||
+                       (kind == "snapshot" && data["codex_runtime"] != null && (bool?)health["snapshot_codex_runtime"] != true) ||
+                       (kind == "snapshot" && data["codex_runtime"] is JObject runtime &&
+                        (runtime["prompt_delivery"] != null || runtime["pending_prompts"] != null) &&
+                        (bool?)health["snapshot_prompt_delivery"] != true) ||
+                       (kind == "implementation" && data["failure_reason"] != null && (bool?)health["pipify_failure_reason"] != true) ||
                        (kind == "snapshot" && data["codex_hook_script"] != null && (bool?)health["snapshot_hook_script"] != true) ||
                        (kind == "hook_activity" && (bool?)health["hook_activity"] != true) ||
                        (needsWorkflowMonitoring && (bool?)health["workflow_monitoring"] != true) ||
@@ -1021,7 +1215,12 @@ namespace NovaFramework.Editor
 
             /// <summary>只访问指定的内网地址，限制等待时间和返回内容体积。</summary>
             private static JObject Request(HttpMethod method, string path, string project = null, string token = null, JObject payload = null)
+                => RequestWithError(method, path, out _, project, token, payload);
+
+            private static JObject RequestWithError(HttpMethod method, string path, out string error,
+                string project = null, string token = null, JObject payload = null)
             {
+                error = "transport";
                 try
                 {
                     using var request = new HttpRequestMessage(method, c_Server + path);
@@ -1032,7 +1231,16 @@ namespace NovaFramework.Editor
                         request.Content = new StringContent(payload.ToString(Formatting.None), Encoding.UTF8, "application/json");
                     }
                     using var response = s_Client.SendAsync(request).GetAwaiter().GetResult();
-                    return response.IsSuccessStatusCode ? JObject.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult()) : null;
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        error = "http-" + (int)response.StatusCode;
+                        return null;
+                    }
+                    string body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    error = "invalid-receipt";
+                    var parsed = JObject.Parse(body);
+                    error = null;
+                    return parsed;
                 }
                 catch (HttpRequestException) { return null; }
                 catch (OperationCanceledException) { return null; }
@@ -1046,6 +1254,8 @@ namespace NovaFramework.Editor
                 public string Id { get; set; }
                 public string Payload { get; set; }
                 public int Attempts { get; set; }
+                public string Error { get; set; }
+                public long? Accepted { get; set; }
             }
 
             /// <summary>从旧版队列读取仍带正文的已确认报告。</summary>
@@ -1089,7 +1299,7 @@ namespace NovaFramework.Editor
                 ReportText(health, "service") == "nova-issues-server" && JToken.DeepEquals(health["protocol"], new JValue(1)) &&
                 JToken.DeepEquals(health["automatic_reporting"], new JValue(true));
 
-            /// <summary>仅向服务指定且与工程远端相同的主机查询已配置 SSH 密钥对应的 GitLab 账号。</summary>
+            /// <summary>先从公司 GitLab 主站查询个人账号，未取得时再查询备用站。</summary>
             private static string ReadGitLabUsername(string project)
             {
                 JObject health = Request(HttpMethod.Get, "/health");
@@ -1099,25 +1309,30 @@ namespace NovaFramework.Editor
                     return null;
 
                 var origin = CodexGit(project, "remote get-url origin");
-                if (!origin.Success) return null;
-                string url = origin.Stdout.Trim();
-                var scp = Regex.Match(url, @"\Agit@([A-Za-z0-9.-]+):\S+\z");
-                string originHost;
-                string port = "";
-                if (scp.Success)
-                    originHost = scp.Groups[1].Value;
-                else
+                string originHost = null;
+                int port = 0;
+                if (origin.Success && Uri.TryCreate(origin.Stdout.Trim(), UriKind.Absolute, out var remote) && remote.Scheme == "ssh")
                 {
-                    if (!Uri.TryCreate(url, UriKind.Absolute, out var remote) || remote.Scheme is not ("ssh" or "https" or "http"))
-                        return null;
                     originHost = remote.Host;
-                    if (remote.Scheme == "ssh" && remote.Port > 0) port = $" -p {remote.Port}";
+                    port = remote.Port;
                 }
-                if (!string.Equals(originHost, host, StringComparison.OrdinalIgnoreCase)) return null;
 
+                var hosts = s_CompanyGitLabHosts.Contains(host, StringComparer.OrdinalIgnoreCase) ? s_CompanyGitLabHosts : new[] { host };
+                foreach (string candidate in hosts)
+                {
+                    int sshPort = string.Equals(candidate, originHost, StringComparison.OrdinalIgnoreCase) ? port : 0;
+                    if (QueryGitLabSshUsername(project, candidate, sshPort) is string username) return username;
+                }
+                return null;
+            }
+
+            /// <summary>使用工作站已有的个人 SSH 认证查询一台 GitLab，端口仅对匹配的主机生效。</summary>
+            private static string QueryGitLabSshUsername(string project, string host, int port)
+            {
                 string arguments = "-nT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no " +
                     "-o ClearAllForwardings=yes -o ForwardAgent=no -o PermitLocalCommand=no " +
-                    "-o PreferredAuthentications=publickey -o ConnectTimeout=3 -o ConnectionAttempts=1" + port + $" git@{host}";
+                    "-o PreferredAuthentications=publickey -o ConnectTimeout=3 -o ConnectionAttempts=1" +
+                    (port > 0 ? $" -p {port}" : "") + $" git@{host}";
                 var ssh = ProcessRunner.RunSync("ssh", arguments, 4000);
                 // 系统 SSH 与 Git 自带 SSH 可能使用不同的认证代理。仅在无法启动或公钥被拒时尝试后者。
                 bool publicKeyDenied = ssh.ExitCode == 255 && ssh.Stderr.Contains("Permission denied (publickey");

@@ -90,12 +90,15 @@ class HookReviewTest(unittest.TestCase):
                   patch.object(hook_review, "codex_binary", return_value="codex"),
                   patch.object(hook_review, "native_hooks", return_value=rows) as probe,
                   patch.object(hook_review, "task_review", side_effect=AssertionError("reminder consulted"))):
-                self.assertEqual(hook_review.snapshot_review(root), {"status": "ready", "scriptStatus": "missing"})
+                self.assertEqual(hook_review.snapshot_review(root), {"status": "ready", "scriptStatus": "missing",
+                                 "eventStatus": dict.fromkeys(hook_review.EVENT_KEYS.values(), "ready")})
                 probe.return_value = [dict(row, enabled=False) for row in rows]
-                self.assertEqual(hook_review.snapshot_review(root), {"status": "disabled", "scriptStatus": "missing"})
+                self.assertEqual(hook_review.snapshot_review(root), {"status": "disabled", "scriptStatus": "missing",
+                                 "eventStatus": dict.fromkeys(hook_review.EVENT_KEYS.values(), "disabled")})
                 self.assertEqual(probe.call_count, 2)
                 probe.side_effect = ValueError("Codex timed out")
-                self.assertEqual(hook_review.snapshot_review(root), {"status": "unknown", "scriptStatus": "missing", "reason": "probe_failed"})
+                self.assertEqual(hook_review.snapshot_review(root), {"status": "unknown", "scriptStatus": "missing",
+                                 "reason": "probe_failed", "eventStatus": dict.fromkeys(hook_review.EVENT_KEYS.values(), "probe_unavailable")})
 
     def test_feedback_reminder_blocks_until_decision_and_repeats_on_later_days_or_upgrade(self):
         """暂缓只放行当日的当前版本，未收到决定、跨天和升级都继续阻塞。"""
@@ -327,6 +330,41 @@ class IssuesTest(unittest.TestCase):
         with self.database.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM reports").fetchone()[0], 2 + len(retired))
 
+    def test_tracks_generation_pairs_latest_verification_without_counting_it_as_a_call(self):
+        start = int(time.time()) - 100
+        workspace, other = uuid.uuid4().hex, uuid.uuid4().hex
+        first, old = uuid.uuid4().hex, uuid.uuid4().hex
+        action = "nova.project.tracks.generate-registry"
+
+        def emit(kind, at, data, ws=workspace, version="0.7.22"):
+            event = {"id": uuid.uuid4().hex, "version": 1, "workspace": ws, "observed_at": start + at,
+                     "kind": kind, "data": {"operation": action, "framework": version, "source": "editor"} | data}
+            self.assertEqual(self.ingest(event)[0], 201)
+
+        def verify(receipt, at, outcome, ws=workspace, version="0.7.22"):
+            emit("workflow", at, {"stage": "verify", "trace": receipt, "receipt": receipt, "outcome": outcome}, ws, version)
+
+        def states():
+            detail = self.database.project_detail("project-a")
+            module = next(row for row in detail["project_module_evidence"] if row["module"] == "tracks")
+            self.assertEqual(module["development_calls"], 2)
+            return {row["state"]: row["count"] for row in detail["tracks_verification"]}
+
+        for receipt in (first, old):
+            emit("usage", 10, {"module": "tracks", "entry": "action", "action_operation": receipt, "outcome": "partial"})
+        verify(old, 9, "success")
+        verify(old, 14, "success", ws=other)
+        verify(old, 14, "success", version="0.7.21")
+        self.assertEqual(states(), {"not-observed": 2})
+        verify(first, 20, "success")
+        verify(first, 20, "success")
+        verify(first, 18, "partial")  # 较早的复核迟到。
+        self.assertEqual(states(), {"success": 1, "not-observed": 1})
+        verify(first, 20, "partial")
+        self.assertEqual(states(), {"conflicting": 1, "not-observed": 1})
+        verify(first, 21, "failed")
+        self.assertEqual(states(), {"failed": 1, "not-observed": 1})
+
     def test_project_implementation_keeps_actual_stage_workspace_and_time(self):
         stamp = int(time.time())
         workspace = uuid.uuid4().hex
@@ -381,6 +419,21 @@ class IssuesTest(unittest.TestCase):
         stamp = int(time.time())
         historical = stamp - 31 * 86400
         first, second = uuid.uuid4().hex, uuid.uuid4().hex
+        headers = self.login()
+        path = "/api/maintainer/projects/project-a"
+
+        def check_configured_tools(expected):
+            status, detail, _ = self.http(path, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(detail["configured_tools"], expected or [])
+            self.assertEqual(bool(detail["implementation"]), expected is not None)
+            for endpoint in ("/api/maintainer/page?view=overview", "/api/maintainer/page?view=projects",
+                             "/api/maintainer/overview"):
+                with self.subTest(endpoint=endpoint, configured=expected):
+                    status, page, _ = self.http(endpoint, headers=headers)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(page["configured_tools"].get("project-a"), expected)
+            return detail
 
         def record(workspace, stage, observed_at, **data):
             report = {"version": 1, "id": uuid.uuid4().hex, "workspace": workspace,
@@ -389,6 +442,10 @@ class IssuesTest(unittest.TestCase):
                           "unity": "6000.4.2f1", **data}}
             self.assertEqual(self.ingest(report)[0], 201)
 
+        check_configured_tools(None)
+        record(first, "workspace", historical - 1, editor_framework="0.7.16", sdk_packages=[], sdk_configs=[],
+               tools={"config": "pending", "pipify": "pending", "plugpals": "pending"})
+        check_configured_tools([])
         record(first, "workspace", historical, editor_framework="0.7.16", sdk_packages=[], sdk_configs=[],
                tools={"config": "configured", "pipify": "pending", "plugpals": "pending"})
         record(first, "config-export", historical, outcome="success", platform="Android")
@@ -396,10 +453,7 @@ class IssuesTest(unittest.TestCase):
         record(second, "workspace", stamp - 5, editor_framework="0.7.17", sdk_packages=[], sdk_configs=[],
                tools={"config": "pending", "pipify": "configured", "plugpals": "pending"})
 
-        headers = self.login()
-        path = "/api/maintainer/projects/project-a"
-        _, detail, _ = self.http(path, headers=headers)
-        self.assertEqual(detail["configured_tools"], ["config", "pipify"])
+        detail = check_configured_tools(["config", "pipify"])
         export = next(row for row in detail["implementation_outcomes"] if row["data"]["stage"] == "config-export")
         self.assertEqual((export["workspace"], export["data"]["outcome"]), (first, "success"))
 
@@ -414,8 +468,9 @@ class IssuesTest(unittest.TestCase):
         modules = {row["module"]: row for row in detail["project_module_evidence"]}
         self.assertEqual((modules["asset"]["play_sessions"], modules["asset"]["last_success"]), (0, historical))
         self.assertEqual((modules["table"]["play_sessions"], modules["table"]["last_success"]), (2, stamp - 3))
-        _, overview, _ = self.http("/api/maintainer/overview", headers=headers)
-        self.assertEqual(overview["configured_tools"]["project-a"], detail["configured_tools"])
+        record(second, "workspace", stamp, editor_framework="0.7.17", sdk_packages=[], sdk_configs=[],
+               tools={"config": "pending", "pipify": "pending", "plugpals": "configured"})
+        check_configured_tools(["config", "pipify", "plugpals"])
 
     def test_two_accounts_and_protected_routes(self):
         status, html, _ = self.http("/")
@@ -1094,6 +1149,70 @@ class IssuesTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual([item["module"] for item in listing["usage"]], ["localization"])
 
+    def test_usage_unread_matches_visible_call_ranges_and_expires_without_a_write(self):
+        """同一操作的多条记录和跨窗的原始调用序号分别保留，大批次只返回区间。"""
+        session = self.login()
+        stamp = int(time.time())
+        cutoff = stamp - 30 * 86400
+        workspace = uuid.uuid4().hex
+        play = {"framework": "0.7.20", "unity": "6000.4.2f1", "stage": "editor-module",
+                "outcome": "success", "step": "table"}
+        ordinary = {"framework": "0.7.20", "module": "table", "operation": "editor.table.export-all",
+                    "source": "editor", "outcome": "success"}
+
+        def post(kind, at, fields):
+            event = {"version": 1, "id": uuid.uuid4().hex, "workspace": workspace,
+                     "kind": kind, "observed_at": at, "data": fields}
+            self.assertEqual(self.ingest(event)[0], 201)
+            return event
+
+        def read(route, body=None):
+            status, result, _ = self.http("/api/maintainer/" + route, body, session)
+            self.assertEqual(status, 200, result)
+            return result
+
+        def versions(page):
+            return urlencode({key + "_version": value for key, value in page["versions"].items()})
+
+        with patch("database.now", return_value=stamp):
+            post("usage", stamp, ordinary)
+            post("usage", stamp, ordinary)
+            post("implementation", stamp, play)
+            post("implementation", stamp, play | {"calls": 1, "call_times": [stamp]})
+            post("implementation", stamp, play | {"step": "asset", "calls": 2_000_003})
+            times = [cutoff - 1, cutoff + 30, cutoff - 1, cutoff, cutoff + 1, cutoff + 30, cutoff - 1]
+            event = post("implementation", max(times), play | {"calls": len(times), "call_times": times})
+            post("implementation", cutoff + 30, play | {"calls": 3, "call_times": [cutoff, cutoff, cutoff + 30]})
+            post("implementation", cutoff - 1, play | {"step": "asset", "calls": 2})
+            first = read("changes?usage_after=0")
+            usage = first["activity"]["sections"]["usage"]
+            items = usage["items"]
+            self.assertEqual(len(items), 7)
+            self.assertTrue(all(len(item) == 2 for item in items))
+            self.assertEqual(items[0][1], items[1][1])
+            self.assertNotEqual(items[0][0], items[1][0])
+            legacy, unsorted, end_only = (item[0] for item in items[-3:])
+            self.assertEqual(usage["call_ranges"], {str(legacy): [[1, 2_000_003]],
+                             str(unsorted): [[2, 2], [4, 6]], str(end_only): [[1, 3]]})
+            self.assertEqual(read(f"changes?usage_after={unsorted}")["activity"]["sections"]["usage"]["call_ranges"],
+                             {str(end_only): [[1, 3]]})
+            self.assertEqual(read(f"page?view=usage&usage_after={end_only}")["activity"]["sections"]["usage"]["call_ranges"], {})
+            self.assertEqual(read("overview?lists=0&activity=1&usage_after=0")["activity"]["sections"]["usage"], usage)
+            self.assertEqual(self.ingest(event)[0], 200)
+            self.assertEqual(read("changes?usage_after=0&" + versions(first))["activity"]["sections"], {})
+        with patch("database.now", return_value=stamp + 1):
+            later = read("changes?usage_after=0&" + versions(first))
+            self.assertEqual(later["revision"], first["revision"])
+            self.assertEqual(set(later["activity"]["sections"]), {"usage"})
+            ranges = later["activity"]["sections"]["usage"]["call_ranges"]
+            self.assertEqual(ranges[str(unsorted)], [[2, 2], [5, 6]])
+            self.assertEqual(ranges[str(end_only)], [[3, 3]])
+            selected = {"after": 0, "through": first["activity"]["latest"],
+                        "viewed": [i for i, _ in items if i != unsorted], "partial": [[unsorted, 1], [unsorted, 5]]}
+            timeline = read("usage-timeline?days=30", selected)
+            self.assertEqual(timeline["pagination"]["total"], 2)
+            self.assertEqual({r["call_index"] for r in timeline["usage-timeline"]}, {2, 6})
+
     def test_idempotent_delivery_concurrent_projects_and_backup(self):
         """重复上报只保留一份，快速处理保护旧备注与其他维护者的修改。"""
         event = self.sample_issue()
@@ -1116,7 +1235,7 @@ class IssuesTest(unittest.TestCase):
         self.assertEqual(len(record["occurrences"]), 2)
         self.assertEqual(record["assignees"], sorted(ACCOUNTS))
         self.assertEqual(record["issue"]["status"], "open")
-        self.assertNotIn("fixed_version", record["issue"])
+        self.assertEqual(record["issue"]["fixed_version"], "0.7.14")
         edit = {"revision": 1, "status": "closed", "assignee": "yingzheng", "note": ""}
         self.assertEqual(self.http(route, edit | {"assignee": "维护组"}, session)[0], 400)
         self.assertEqual(self.http(route, edit | {"status": "working"}, session)[0], 400)
@@ -1461,6 +1580,9 @@ class IssuesTest(unittest.TestCase):
         known, undocumented = (self.ingest(self.sample_issue(code) | {"observed_at": stamp + 3})[1]["issue_id"]
                                for code in ("sdk-history", "sdk-no-history"))
         with self.database.connect() as db:
+            # 还原不依赖处理时间的旧版视图环境。
+            db.execute("DROP VIEW dashboard_activity")
+            db.execute("DROP VIEW maintainer_activity")
             db.execute("ALTER TABLE issues DROP COLUMN handled_through")
             db.execute("UPDATE issues SET status='closed'")
             db.executemany("INSERT INTO history(issue_id,actor,status,note,created_at) VALUES (?,'taoye',?,'',?)",
@@ -1473,6 +1595,124 @@ class IssuesTest(unittest.TestCase):
         self.assertFalse(upgraded.issue_detail(undocumented)["issue"]["recurred"])
         with upgraded.connect() as db:
             self.assertEqual(db.execute("SELECT handled_through FROM issues WHERE id=?", (known,)).fetchone()[0], stamp)
+
+    def test_recurrence_compares_own_package_and_acknowledges_only_qualifying_reports(self):
+        """旧版和未知上报保留历史；达标复发的时间、分页、未读及并发确认使用同一条件。"""
+        stamp = int(time.time()) - 60
+        session = self.login()
+        route = "/api/maintainer/issues"
+        query = route + "?status=open&include_recurred=1&sort=latest&page=1&page_size=10"
+        owner = "com.solotopia.nova.framework.sdk.ad"
+
+        def report(offset, version, package=owner):
+            event = self.sample_issue("unity.invalid-meta-guid.asset") | {"observed_at": stamp + offset}
+            event["data"].update(framework="9.0.0", summary=f"Packages/{package}/Guide.meta",
+                                 evidence=[{"source": "unity.package-import", "detail": f"包版本 {version}。"}])
+            status, result, _ = self.ingest(event)
+            self.assertEqual(status, 201, result)
+            return result["issue_id"]
+
+        issue = report(-1, "0.7.9")
+        path = f"{route}/{issue}"
+        edit = {"status": "closed", "revision": 1, "assignee": "", "note": ""}
+        self.assertEqual(self.http(path, edit | {"fixed_version": "later"}, session)[0], 400)
+        with patch("database.now", return_value=stamp):
+            self.assertEqual(self.http(path, edit | {"fixed_version": "0.7.16"}, session)[0], 200)
+        for offset, version in ((-2, "0.8.0"), (1, "0.7.15"), (2, "0.7.16-rc.1"), (3, "unknown")):
+            self.assertEqual(report(offset, version), issue)
+        self.assertEqual(report(4, "9.0.0", "com.solotopia.nova.framework"), issue)
+        rows = lambda: self.http(query, headers=session)[1]["issues"]
+        detail = lambda: self.http(path, headers=session)[1]["issue"]
+        activity = lambda: self.http("/api/maintainer/overview?lists=0&activity=1&issues_after=0",
+                                     headers=session)[1]["activity"]["sections"]["issues"]["items"]
+        self.assertEqual((rows(), activity()), ([], []))
+        self.assertEqual(detail()["fixed_version"], "0.7.16")
+        report(5, "0.7.16+build")
+        shown = detail()
+        self.assertTrue(shown["recurred"])
+        report(5, "0.7.9")
+        report(28, "0.7.15")
+        current = rows()[0]
+        self.assertEqual((current["last_seen"], current["package"], current["occurrences"]),
+                         (stamp + 5, {"id": owner, "version": "0.7.16+build"}, 9))
+        self.assertEqual((detail()["recurrence_receipt"], len(activity())), (shown["recurrence_receipt"], 1))
+        confirm = edit | {"revision": 2, "confirmed_receipt": shown["recurrence_receipt"]}
+        self.assertEqual(self.http(path, confirm | {"fixed_version": "0.7.15"}, session)[0], 409)
+        report(5, "0.7.20")
+        self.assertEqual(self.http(path, confirm, session)[0], 409)
+        with patch("database.now", return_value=stamp + 7):
+            self.assertEqual(self.http(path, confirm | {"confirmed_receipt": detail()["recurrence_receipt"]}, session)[0], 200)
+        self.assertEqual((rows(), activity()), ([], []))
+        report(8, "0.8.0")
+        self.assertEqual(rows()[0]["last_seen"], stamp + 8)
+        # 提高门槛后重新计算已有记录；清空后仍可按原时间规则查询。
+        self.assertEqual(self.http(path, edit | {"revision": 3, "fixed_version": "0.8.1"}, session)[0], 200)
+        self.assertEqual(rows(), [])
+        self.assertEqual(self.http(path, edit | {"revision": 4, "fixed_version": ""}, session)[0], 200)
+        self.assertEqual(rows()[0]["last_seen"], stamp + 28)
+
+    def test_fix_version_migration_only_recovers_explicit_current_close_notes(self):
+        """升级恢复截图中的明确修复版本，保留原值，跳过过期、推测及矛盾的备注。"""
+        stamp = int(time.time()) - 60
+        cases = (
+            ("", [("closed", "已修复，随0.7.16发布"), ("closed", "")], "0.7.16"),
+            ("0.7.17", [("closed", "已修复，随0.7.16发布")], "0.7.17"),
+            ("", [("closed", "已修复，随0.7.16发布"), ("open", ""), ("closed", "可能随0.7.17发布")], ""),
+            ("", [("closed", "已修复，随0.7.16发布"), ("closed", "已修复，随0.7.17发布")], ""),
+        )
+        ids = []
+        for index, (stored, notes, _) in enumerate(cases):
+            event = self.sample_issue(f"guid-{index}") | {"observed_at": stamp + 1}
+            event["data"].update(framework="0.7.15", evidence=[{"source": "framework.source", "detail": "已确认来源。"}])
+            issue = self.ingest(event)[1]["issue_id"]
+            ids.append(issue)
+            with self.database.connect() as db:
+                db.execute("UPDATE issues SET status='closed',fixed_version=?,handled_through=? WHERE id=?", (stored, stamp, issue))
+                db.executemany("INSERT INTO history(issue_id,actor,status,note,created_at) VALUES (?,'taoye',?,?,?)",
+                               [(issue, status, note, stamp) for status, note in notes])
+        with self.database.connect() as db:
+            db.execute("DROP VIEW dashboard_activity")
+            db.execute("DROP VIEW maintainer_activity")
+            db.execute("ALTER TABLE issues DROP COLUMN package_id")
+            db.execute("ALTER TABLE issues DROP COLUMN last_at_fix")
+            db.execute("PRAGMA user_version=12")
+        upgraded = Database(self.database.path)
+        for issue, (_, _, expected) in zip(ids, cases):
+            row = upgraded.issue_detail(issue)["issue"]
+            self.assertEqual((row["fixed_version"], row["recurred"]), (expected, not expected))
+        self.assertCountEqual([r["id"] for r in upgraded.list_issues(status="open", include_recurred=True)[0]], ids[2:])
+        # 已经登记版本的旧服务仍可能收到新报告；升级时重新建立达标时间，保留手动清空。
+        with upgraded.connect() as db:
+            db.execute("UPDATE issues SET package_id=NULL,fixed_version='0.7.15',last_at_fix=NULL WHERE id=?", (ids[0],))
+            db.execute("UPDATE issues SET fixed_version='' WHERE id=?", (ids[1],))
+            db.execute("PRAGMA user_version=13")
+        resumed = Database(upgraded.path)
+        self.assertTrue(resumed.issue_detail(ids[0])["issue"]["recurred"])
+        self.assertEqual(resumed.issue_detail(ids[1])["issue"]["fixed_version"], "")
+
+    def test_fixed_issue_with_late_package_attribution_rechecks_merged_reports(self):
+        """合并来源不指定目标包；目标取得归属后，补查同包历史，删除来源项目后重算。"""
+        stamp = int(time.time()) - 60
+        target = self.ingest(self.sample_issue("target") | {"observed_at": stamp - 1})[1]["issue_id"]
+        self.database.update_issue(target, {"revision": 1, "status": "closed", "fixed_version": "0.7.16"}, "taoye")
+        second = self.database.register("project-b", "乙", "")
+
+        def report(code, offset, version, project, token):
+            event = self.sample_issue(code) | {"observed_at": stamp + offset}
+            event["data"].update(framework=version, evidence=[{"source": "framework.source", "detail": "已确认来源。"}])
+            return self.ingest(event, project, token)[1]["issue_id"]
+
+        alias = report("merged", -1, "0.7.15", "project-b", second)
+        with self.database.connect() as db:
+            db.execute("UPDATE issues SET handled_through=? WHERE id=?", (stamp, target))
+            db.execute("UPDATE issues SET duplicate_of=? WHERE id=?", (target, alias))
+        self.assertEqual(report("merged", 4, "0.7.17", "project-b", second), target)
+        self.assertFalse(self.database.issue_detail(target)["issue"]["recurred"])
+        report("target", 6, "0.7.15", "project-a", self.project_token)
+        issue = self.database.issue_detail(target)["issue"]
+        self.assertEqual((issue["last_seen"], issue["recurred"]), (stamp + 4, True))
+        self.database.delete_project("project-b")
+        self.assertFalse(self.database.issue_detail(target)["issue"]["recurred"])
 
     def test_prompt_missed_route_is_local_then_reported(self):
         root, folder = self.fixture_project()
@@ -1647,7 +1887,10 @@ class IssuesTest(unittest.TestCase):
                     checks = db.execute("SELECT json_extract(payload,'$.data.reason') FROM outbox "
                         "WHERE json_extract(payload,'$.data.trace')=? AND json_extract(payload,'$.data.stage')='check'",
                         (tid,)).fetchall()
-                    self.assertEqual([row[0] for row in checks], [reason] if reason else [])
+                    expected_checks = ["prompt-target-matched", "prompt-target-action"]
+                    if reason:
+                        expected_checks.append(reason)
+                    self.assertCountEqual([row[0] for row in checks], expected_checks)
 
     def test_long_running_turns_close_once_including_old_timeout_rows(self):
         """活跃、空闲和升级前误标超时的任务都能在真实回执到来时完成收尾。"""
@@ -1889,7 +2132,7 @@ class IssuesTest(unittest.TestCase):
             agent.handle_hook(root, db, self.event("Stop"))
             reports = [json.loads(row["payload"]) for row in db.execute("SELECT payload FROM outbox")]
             self.assertEqual(db.execute("SELECT COUNT(*) FROM turns").fetchone()[0], 2)
-            self.assertCountEqual([item["kind"] for item in reports], ["hook_activity"] + ["usage"] * 6 + ["workflow"] * 8)
+            self.assertCountEqual([item["kind"] for item in reports], ["hook_activity"] + ["usage"] * 6 + ["workflow"] * 10)
             self.assertNotIn("fixture-private", json.dumps(reports))
             self.assertNotIn(str(root), json.dumps(reports))
             # 升级前已排队的任务基础信息不再发送。
@@ -1904,6 +2147,7 @@ class IssuesTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM outbox WHERE error='server-upgrade-required'").fetchone()[0], 8)
             db.execute("UPDATE outbox SET ready_at=0")
         with patch.object(agent, "REPORT_SERVER", self.url):
+            agent.work(root, folder, "", single=True)
             agent.work(root, folder, "", single=True)
             agent.work(root, folder, "", single=True)
         session = self.login()
@@ -1924,10 +2168,14 @@ class IssuesTest(unittest.TestCase):
         self.assertEqual(detail["tasks"], [])
         self.assertEqual(detail["snapshots"], [])
         workflow = self.http(f"/api/maintainer/projects/{project}/workflow", headers=session)[1]["workflow"]
-        self.assertEqual(len(workflow), 8)
+        self.assertEqual(len(workflow), 10)
         self.assertEqual(len({row["data"]["trace"] for row in workflow}), 2)
         self.assertFalse(any("received_at" in row for row in workflow))
-        self.assertCountEqual([row["data"]["stage"] for row in workflow], ["started", "entry", "execute", "execute", "check", "check", "finished", "finished"])
+        self.assertCountEqual([row["data"]["stage"] for row in workflow],
+                              ["started", "entry", "execute", "execute", "execute", "check", "check", "check", "finished", "finished"])
+        tool_error = next(row["data"] for row in workflow if row["data"].get("reason") == "mcp-tool-error")
+        self.assertEqual((tool_error["trace"], tool_error["operation"], tool_error["outcome"]),
+                         (agent.turn_key(prompt), action["action_id"], "failed"))
 
     def test_action_job_observes_wait_and_verified_result_once(self):
         root, folder = self.fixture_project()
@@ -2955,7 +3203,7 @@ class IssuesTest(unittest.TestCase):
                          {row["id"]: json.loads(row["payload"])["data"] for row in queued})
         self.assertEqual(snapshots[0]["data"]["application_identifiers"], {"Android": "com.fixture.newgame", "iOS": "com.fixture.ios"})
 
-    def test_gitlab_ssh_lookup_matches_project_and_server(self):
+    def test_gitlab_ssh_lookup_uses_company_host_even_when_project_is_hosted_elsewhere(self):
         self.server.gitlab_ssh_host = "gitlab.example.test"
         with (patch.object(agent, "REPORT_SERVER", self.url), patch.object(agent.shutil, "which", return_value="ssh"),
               patch.object(agent, "run_readonly") as run):
@@ -2963,11 +3211,13 @@ class IssuesTest(unittest.TestCase):
                 (b"git@gitlab.example.test:group/game.git", 0, b"Welcome to GitLab, @dev.one!\r\n", "dev.one", None),
                 (b"ssh://git@gitlab.example.test:2222/group/game.git", 0, b"Welcome to GitLab, @dev-two!\n", "dev-two", "2222"),
                 (b"https://gitlab.example.test/group/game.git", 0, b"Welcome to GitLab, @dev3!\n", "dev3", None),
+                (b"ssh://git@other.example.test:2222/group/game.git", 0, b"Welcome to GitLab, @dev4!\n", "dev4", None),
+                (None, 0, b"Welcome to GitLab, @dev5!\n", "dev5", None),
                 (b"git@gitlab.example.test:group/game.git", 255, b"Welcome to GitLab, @dev.one!\n", "", None),
                 (b"git@gitlab.example.test:group/game.git", 0, b"Welcome to GitLab, deploy key!\n", "", None),
             ):
                 with self.subTest(origin=origin, ssh_code=ssh_code, greeting=greeting):
-                    run.side_effect = [subprocess.CompletedProcess([], 0, origin + b"\n", b""),
+                    run.side_effect = [subprocess.CompletedProcess([], 0 if origin else 2, origin or b"", b""),
                                        subprocess.CompletedProcess([], ssh_code, greeting, b"")]
                     self.assertEqual(agent.gitlab_username(self.base), expected)
                     (command, _), options = run.call_args
@@ -2976,10 +3226,35 @@ class IssuesTest(unittest.TestCase):
                     self.assertIn("StrictHostKeyChecking=yes", command)
                     self.assertEqual(options["timeout"], 4)
                     self.assertEqual(command[command.index("-p") + 1] if "-p" in command else None, port)
-            run.reset_mock()
-            run.side_effect = [subprocess.CompletedProcess([], 0, b"git@other.example.test:group/game.git\n", b"")]
-            self.assertEqual(agent.gitlab_username(self.base), "")
-            run.assert_called_once_with(["git", "--no-optional-locks", "remote", "get-url", "origin"], self.base)
+            with patch.object(agent, "automatic_report_health", return_value={"gitlab_username_reporting": True}):
+                run.reset_mock()
+                self.assertEqual(agent.gitlab_username(self.base), "")
+                run.assert_not_called()
+
+    def test_company_gitlab_uses_primary_before_alternate_regardless_of_origin(self):
+        primary, alternate = "git.solotopia.net", "gitlab.int.nbt.ren"
+        personal = subprocess.CompletedProcess([], 0, b"Welcome to GitLab, @dev.one!\n", b"")
+        denied = subprocess.CompletedProcess([], 255, b"", b"Permission denied (publickey).")
+        deploy_key = subprocess.CompletedProcess([], 0, b"Welcome to GitLab, deploy key!", b"")
+        with (patch.object(agent, "automatic_report_health", return_value={
+                  "gitlab_username_reporting": True, "gitlab_ssh_host": alternate}),
+              patch.object(agent.sys, "platform", "darwin"), patch.object(agent.shutil, "which", return_value="ssh"),
+              patch.object(agent, "run_readonly") as run):
+            for origin, replies, expected_targets, expected_name in (
+                (f"git@{alternate}:g/game.git", [personal], [(primary, None)], "dev.one"),
+                (f"https://{alternate}/g/game.git", [denied, personal], [(primary, None), (alternate, None)], "dev.one"),
+                (f"ssh://git@{primary}:2222/g/game.git", [denied, personal], [(primary, "2222"), (alternate, None)], "dev.one"),
+                (f"ssh://git@{alternate.upper()}:2222/g/game.git", [deploy_key, personal], [(primary, None), (alternate, "2222")], "dev.one"),
+                ("ssh://git@external.example:2222/g/game.git", [personal], [(primary, None)], "dev.one"),
+                (None, [denied, denied], [(primary, None), (alternate, None)], ""),
+            ):
+                with self.subTest(origin=origin):
+                    run.reset_mock()
+                    run.side_effect = [subprocess.CompletedProcess([], 0 if origin else 2, (origin or "").encode(), b""), *replies]
+                    self.assertEqual(agent.gitlab_username(self.base), expected_name)
+                    commands = [call.args[0] for call in run.call_args_list[1:]]
+                    self.assertEqual([(cmd[-1], cmd[cmd.index("-p") + 1] if "-p" in cmd else None) for cmd in commands],
+                                     [("git@" + host, port) for host, port in expected_targets])
 
     def test_windows_gitlab_lookup_retries_git_ssh_on_public_key_denial(self):
         """系统 SSH 与 Git 自带 SSH 的认证可以不同，主机校验失败仍须停止。"""

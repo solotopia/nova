@@ -82,7 +82,31 @@ HOOK_PREPARATION = (
 HOOK_REVIEW_REASONS = (
     "definitions_incomplete", "definitions_ambiguous", "ambiguous_native_entry", "not_discovered", "codex_unavailable",
     "definitions_changed", "probe_timeout", "probe_failed", "python_unavailable", "invalid_response", "project_unavailable",
+    "workspace_missing", "host_rpc_error", "invalid_host_response",
+    "timeout_initialize", "timeout_hooks_list", "timeout_features", "timeout_project_config",
 )
+HOST_EVENTS = ("session_start", "user_prompt_submit", "post_tool_use", "stop", "interrupt")
+CODEX_OPPORTUNITIES = ("action_request", "unity_mcp_receipt")
+RETRY_ERRORS = ("service-unavailable", "server-upgrade-required", "transport", "invalid-receipt",
+                "http-401", "http-403", "http-429", "http-4xx", "http-5xx", "other")
+HOST_STATES = ("ready", "disabled", "unapproved", "disabled_unapproved", "trust_unknown", "host_missing",
+               "entry_mismatch", "host_duplicate", "definition_missing", "definition_duplicate",
+               "probe_unavailable", "global_disabled", "project_untrusted", "project_layer_disabled", "project_config_error")
+FEISHU_FAILURES = ("webhook-url-invalid", "message-empty", "transport-dns", "transport-connect", "transport-tls",
+                   "transport-timeout", "transport-failed", "http-error", "response-invalid", "provider-rejected")
+GENERATED_ACTIONS = {
+    "nova.project.ui.export": "UI 导出", "nova.project.localization.export": "本地化导出",
+    "nova.project.table.export": "Table 导出", "nova.project.sound.export": "声音导出",
+    "nova.project.vibration.export": "振动导出", "nova.project.tracks.generate-registry": "Tracks 注册表生成",
+    "nova.project.hotfix.refresh-game-dlls": "业务热更 DLL 刷新",
+}
+GENERATED_ACTION_REASONS = {
+    "execute": ("exporter-failed", "source-changed", "output-mismatch", "config-mismatch", "verify-pending",
+                "execute-exception", "artifact-capture-failed", "backup-mismatch", "backup-cleanup-failed", "postwrite-cancelled"),
+    "verify": ("receipt-incomplete", "compile-evidence-mismatch", "compile-pending", "compile-failed", "reload-pending",
+               "source-changed", "config-mismatch", "output-mismatch", "ownership-mismatch", "verify-exception",
+               "type-mismatch", "backup-mismatch", "asset-import-pending"),
+}
 HOOK_EVENT_RESULTS = (
     "verified", "missing_entry", "definition_mismatch", "script_missing", "script_path_conflict",
     "script_digest_mismatch", "access_denied", "io_error",
@@ -94,6 +118,11 @@ def validate_hook_evidence(data):
     if data.get("point_in_time") is not True:
         raise InvalidInput("钩子核对依据需要现场采集标记。")
     evidence = data["codex_hook_evidence"]
+    if isinstance(evidence, dict) and evidence.keys() == {"review"}:
+        enum(evidence["review"], HOOK_REVIEW_REASONS)
+        if data.get("codex_hook_review") != "unknown":
+            raise InvalidInput("授权查询失败时应上报未能核实。")
+        return
     obj(evidence, ("config", "prepare"), ("review", *HOOK_EVENTS))
     config = enum(evidence["config"], ("ready", *HOOK_CONFIG_ABSENT, *HOOK_CONFIG_UNREADABLE))
     enum(evidence["prepare"], HOOK_PREPARATION)
@@ -124,7 +153,8 @@ def validate_snapshot(data):
     obj(data, ("framework", "unity", "packages", "tools", "coverage"),
         ("platform", "channel", "mode", "enabled", "coordinate_source", "application_identifiers", "codex_hooks",
          "git_user_name", "gitlab_username", "operating_system", "editor_framework", "codex_hook_counts",
-         "point_in_time", "codex_hook_review", "codex_hook_script", "capture_started_at", "codex_hook_evidence"))
+         "point_in_time", "codex_hook_review", "codex_hook_script", "capture_started_at", "codex_hook_evidence",
+         "codex_hook_events", "codex_runtime"))
     captured = data.get("point_in_time") is True
     if "point_in_time" in data and not captured:
         raise InvalidInput("现场采集标记无效。")
@@ -162,6 +192,30 @@ def validate_snapshot(data):
             raise InvalidInput("钩子数量与上报状态不一致。")
     if "codex_hook_evidence" in data:
         validate_hook_evidence(data)
+    if "codex_hook_events" in data:
+        if not captured:
+            raise InvalidInput("宿主逐事件检查需要现场采集标记。")
+        states = obj(data["codex_hook_events"], HOST_EVENTS).values()
+        for state in states:
+            enum(state, HOST_STATES)
+        if "codex_hook_review" in data:
+            observed = set(states)
+            summary = "unknown"
+            if observed == {"global_disabled"}:
+                summary = "disabled"
+            elif observed <= {"ready", "disabled", "disabled_unapproved", "unapproved"}:
+                # 原摘要区分“已停用”与“启用后仍待授权”；逐事件保留两者同时存在的事实。
+                disabled = bool(observed & {"disabled", "disabled_unapproved"})
+                if disabled:
+                    summary = "mixed" if "unapproved" in observed else "disabled"
+                else:
+                    summary = "unapproved" if "unapproved" in observed else "ready"
+            if data["codex_hook_review"] != summary:
+                raise InvalidInput("宿主总授权状态与逐事件检查不一致。")
+    if "codex_runtime" in data:
+        if not captured:
+            raise InvalidInput("钩子运行记录需要现场采集标记。")
+        validate_codex_runtime(data["codex_runtime"])
     if "operating_system" in data:
         enum(data["operating_system"], ("macos", "windows", "linux"))
     if "git_user_name" in data:
@@ -196,6 +250,55 @@ def validate_snapshot(data):
         key(state)
     if captured and "codex" in data["coverage"]:
         enum(data["coverage"]["codex"], ("observed", "unverified"))
+
+
+def validate_prompt_delivery(prompt):
+    obj(prompt, ("state",), ("observed_at", "trace", "report_id", "accepted_at", "error"))
+    status = enum(prompt["state"], ("unobserved", "identity_missing", "pending", "retrying", "accepted", "receipt_unavailable"))
+    if status == "unobserved":
+        obj(prompt, ("state",))
+        return
+    observed = int_range(prompt.get("observed_at"), 1, 2**63 - 1)
+    fields = ("state", "observed_at")
+    if status != "identity_missing":
+        for field in ("trace", "report_id"):
+            key(prompt.get(field), UUID)
+        fields += ("trace", "report_id")
+    if status == "retrying":
+        enum(prompt.get("error"), RETRY_ERRORS)
+        fields += ("error",)
+    if status == "accepted":
+        int_range(prompt.get("accepted_at"), observed, 2**63 - 1)
+        fields += ("accepted_at",)
+    obj(prompt, fields)
+
+
+def validate_codex_runtime(runtime):
+    obj(runtime, (), ("callbacks", "opportunities", "queue", "prompt_delivery", "pending_prompts"))
+    if not runtime:
+        raise InvalidInput("钩子运行记录必须包含已采集的项目。")
+    for field, choices in (("callbacks", HOST_EVENTS), ("opportunities", CODEX_OPPORTUNITIES)):
+        for stamp in obj(runtime.get(field, {}), (), choices).values():
+            int_range(stamp, 1, 2**63 - 1)
+    if "queue" in runtime:
+        queue = obj(runtime["queue"], ("pending", "retrying", "error", "last_hook_ack_at"))
+        pending = int_range(queue["pending"], 0, 2147483647)
+        int_range(queue["retrying"], 0, pending)
+        enum(queue["error"], ("none", *RETRY_ERRORS))
+        if (queue["error"] == "none") != (queue["retrying"] == 0):
+            raise InvalidInput("重试条数与待发错误状态不一致。")
+        int_range(queue["last_hook_ack_at"], 0, 2**63 - 1)
+    if "prompt_delivery" in runtime:
+        validate_prompt_delivery(runtime["prompt_delivery"])
+    if "pending_prompts" in runtime:
+        counts = obj(runtime["pending_prompts"], (), ("waiting", *RETRY_ERRORS))
+        for count in counts.values():
+            int_range(count, 1, 2147483647)
+        total = int_range(sum(counts.values()), 0, 2147483647)
+        if "queue" in runtime:
+            waiting = counts.get("waiting", 0)
+            if waiting > queue["pending"] - queue["retrying"] or total - waiting > queue["retrying"]:
+                raise InvalidInput("真实请求的等待和重试条数超出了对应的队列条数。")
 
 
 def validate_usage(data):
@@ -257,6 +360,12 @@ def validate_workflow(data):
         key(data["receipt"], UUID)
     if "reason" in data:
         key(data["reason"])
+        if data["operation"] in GENERATED_ACTIONS and data["source"] == "editor":
+            if data["outcome"] == "partial" and data["stage"] in GENERATED_ACTION_REASONS:
+                enum(data["reason"], GENERATED_ACTION_REASONS[data["stage"]])
+                key(data.get("receipt"), UUID)
+            elif any(data["reason"] in reasons for reasons in GENERATED_ACTION_REASONS.values()):
+                raise InvalidInput("生成操作的原因需要对应的部分完成阶段。")
     if "target_version" in data:
         if data["stage"] not in ("upgrade", "sign", "registry"):
             raise InvalidInput("该阶段不支持目标版本。")
@@ -348,7 +457,7 @@ def validate_implementation(data):
             enum(data["reason"], ("upm-package-error", "compiler-error", "request-changed"))
     else:
         build = ("build_kind", "development") if stage == "player-build" else ()
-        batch = ("attempt", "sequence") if stage == "pipify-batch" else ()
+        batch = ("attempt", "sequence", "failure_reason", "http_status", "provider_code") if stage == "pipify-batch" else ()
         build_optional = ("batch_mode",) if stage == "player-build" else ()
         driver_fields = ("driver",) if stage in ("config-load", "config-export", "pipify-batch", "plugpals-query", "bundle-build") else ()
         if stage in ("config-export", "pipify-batch", "bundle-build"):
@@ -358,6 +467,16 @@ def validate_implementation(data):
         if stage == "pipify-batch" and ("attempt" in data or "sequence" in data):
             key(data.get("attempt"), UUID)
             int_range(data.get("sequence"), 1, 2147483647)
+        if {"failure_reason", "http_status", "provider_code"} & data.keys():
+            if (data["outcome"], data.get("step")) != ("failed", "notification.feishu_webhook"):
+                raise InvalidInput("飞书通知失败原因需要对应的失败步骤。")
+            reason = enum(data.get("failure_reason"), FEISHU_FAILURES)
+            if ("http_status" in data) != (reason == "http-error") or ("provider_code" in data) != (reason == "provider-rejected"):
+                raise InvalidInput("失败类型与返回码不符。")
+            if reason == "http-error" and 200 <= int_range(data["http_status"], 100, 599) < 300:
+                raise InvalidInput("HTTP 成功状态不能作为失败原因。")
+            if reason == "provider-rejected" and int_range(data["provider_code"], -2147483648, 2147483647) == 0:
+                raise InvalidInput("飞书拒绝请求的原因码不能为零。")
         if stage == "player-build":
             enum(data["build_kind"], ("player", "project", "scripts"))
             if type(data["development"]) is not bool:
@@ -435,6 +554,16 @@ def validate_event(value):
         if value["data"].get("point_in_time") is not True:
             raise InvalidInput("采样开始时间需要现场采集标记。")
         int_range(value["data"]["capture_started_at"], 1, value["observed_at"])
+    if kind == "snapshot" and "codex_runtime" in value["data"]:
+        runtime = value["data"]["codex_runtime"]
+        for field in ("callbacks", "opportunities"):
+            for stamp in runtime.get(field, {}).values():
+                int_range(stamp, 1, value["observed_at"])
+        if "queue" in runtime:
+            int_range(runtime["queue"]["last_hook_ack_at"], 0, value["observed_at"])
+        for field, stamp in runtime.get("prompt_delivery", {}).items():
+            if field in ("observed_at", "accepted_at"):
+                int_range(stamp, 1, value["observed_at"])
     return value
 
 

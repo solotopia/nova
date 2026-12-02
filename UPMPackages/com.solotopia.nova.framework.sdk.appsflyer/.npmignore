@@ -2,3 +2,12 @@
 # Packages/<pkg>/ 而对 .meta 不认（immutable folder 警告），并触发 SamplePathRewriter 重跑
 nova-samples.json
 nova-samples.json.meta
+
+# npm 不收录空目录。下列目录若加入随包文件，应同时恢复其文件夹 .meta。
+/Nova/Plugins.meta
+/Nova/Scripts/Runtime/Definitions.meta
+/Nova/Scripts/Plugins.meta
+/Nova/Scripts/Plugins/Android.meta
+/Nova/Scripts/Editor/Definitions.meta
+/Nova/Scripts/Editor/Inspectors.meta
+/Core/appsflyer-unity-plugin-6.18.1/Tests.meta

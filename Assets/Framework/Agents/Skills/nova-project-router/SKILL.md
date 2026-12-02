@@ -32,6 +32,7 @@ description: Use when 处理 Nova 消费项目的日常任务，包括普通代�
 
 | 用户词 | 必须确认 |
 |---|---|
+| Android 新工程导入 MainDemo、Build Profiles 列表为空 | 按[首装工程文件](../../../Docs/Onboarding/PROJECT_STRUCTURE.md#首装收尾的工程文件)核对项目自有 Android Build Profile。检查交就绪操作，补齐交[入口场景操作](../nova-project-setup-entry-scene/SKILL.md) |
 | 新建 Nova 项目 / 开始做游戏 / 开工准备 | 按 PROJECT_STRUCTURE 的[三工具基线](../../../Docs/Onboarding/PROJECT_STRUCTURE.md#configpipifyplugpals-基线) 配置并实际使用 Config（ConfigMaster）、Pipify、PlugPals；缺项转既有入口。完整落实 MainDemo 八项动作，先准备本地环境、固定 Resources、配置/导出，再验证并开展依赖业务；不以体量小或单机裁减。缺外部物料按 NA-002 的启动底线准备，服务失败不得卡住本地游戏；交接 Editor 与目标手机的启动验收。已有项目局改不自动迁移，HybridCLR 包、安装、启用、产物和运行分别判断 |
 | PSD / PSB / PSD2UGUI / AI 转界面 | 查询、设计源同步、树编辑、生成或导图、AI识别/应用分别定位；先读取包与配置来源、persistentId和输出记录，普通生成不默认运行AI；业务UIView接入继续既有页面Skill |
 | 新游戏 / 页面 / 界面 | 只建 View，还是还需 Prefab、UI 注册、入口与运行验证；布局实施前按 UIComponent 文档发现并冻结屏幕适配方案，不能直接套用 Demo |

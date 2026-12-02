@@ -84,6 +84,8 @@ namespace NovaFramework.Samples.Editor
                     }
 
                     string markerPath = $"{sampleRoot}/{manifest.RewrittenMarker}";
+                    // 首次导入登记项目自己的 Android 配置，先在其他平台导入时可留待切换后完成。
+                    if (!File.Exists(markerPath)) SampleVersionGuard.RequestAndroidProfile(sampleRoot);
                     bool hasPendingRewrite = ContainsDevSampleRoot(manifest, sampleRoot, out bool allTargetsAvailable);
                     if (File.Exists(markerPath) && !hasPendingRewrite && allTargetsAvailable)
                     {

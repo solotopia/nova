@@ -68,6 +68,7 @@
   "evidence": [
     "运行中的 nova.project.build.inspect-readiness Descriptor 与本次冻结请求",
     "目标 BuildTarget、activeBuildTarget 与 Build Support 规则",
+    "NOVA-BUILD-013 的 Android 配置路径或缺项。已有工程传统构建保留 Warning，Android 首装缺项须交接准备后复验。",
     "启用场景、Globals ConfigMaster 绑定、三维坐标与 ConfigRuntimeSO 一致性规则",
     "YooAsset Settings、Collector、目标 Package 与 HybridCLR 前置规则。启用时核对安装目录以及当前包版本与本地工具链版本，版本缺失或不匹配返回 blocked",
     "data.ready、错误/警告计数、逐条规则及未执行任何修复或构建的边界",

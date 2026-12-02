@@ -24,7 +24,7 @@ namespace NovaFramework.Editor
         [MenuItem("Nova/Open Pipify")]
         public static void Open()
         {
-            PipifyWindow window = GetWindow<PipifyWindow>(false, c_WindowTitle, true);
+            PipifyWindow window = GetWindow<PipifyWindow>(utility: true, title: c_WindowTitle, focus: true);
             window.minSize = new Vector2(c_WindowMinWidth, c_WindowMinHeight);
         }
     }

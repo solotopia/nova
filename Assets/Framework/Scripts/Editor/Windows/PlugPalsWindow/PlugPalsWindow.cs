@@ -25,7 +25,7 @@ namespace NovaFramework.Editor
         [MenuItem(c_MenuPath)]
         public static void Open()
         {
-            s_Instance = GetWindow<PlugPalsWindow>(false, c_WindowTitle, true);
+            s_Instance = GetWindow<PlugPalsWindow>(utility: true, title: c_WindowTitle, focus: true);
             s_Instance.minSize = new Vector2(1000f, 400f);
             s_Instance.FetchPackages();
         }
@@ -37,7 +37,7 @@ namespace NovaFramework.Editor
         /// <param name="showInstalledOnly">true 进入"已安装"页签；false 进入"全部"页签。</param>
         public static void Open(bool showInstalledOnly)
         {
-            s_Instance = GetWindow<PlugPalsWindow>(false, c_WindowTitle, true);
+            s_Instance = GetWindow<PlugPalsWindow>(utility: true, title: c_WindowTitle, focus: true);
             s_Instance.minSize = new Vector2(1000f, 400f);
             s_Instance.m_ShowInstalledOnly = showInstalledOnly;
             s_Instance.FetchPackages();
@@ -48,7 +48,7 @@ namespace NovaFramework.Editor
         /// </summary>
         public static void OpenInternalRegistry()
         {
-            s_Instance = GetWindow<PlugPalsWindow>(false, c_WindowTitle, true);
+            s_Instance = GetWindow<PlugPalsWindow>(utility: true, title: c_WindowTitle, focus: true);
             s_Instance.minSize = new Vector2(1000f, 400f);
             s_Instance.m_SelectedCategory = EditorUtil.PlugPals.PackageCategory.All;
             s_Instance.m_ShowInstalledOnly = false;

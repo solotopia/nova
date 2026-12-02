@@ -61,7 +61,7 @@ namespace NovaFramework.SDK.AppsFlyerPlugin.Runtime
         /// 初始化阶段 2：完整执行 AppsFlyer SDK 启动流程（SDK 初始化 → 注入 TGA 标识 → 启动并发布 AppsFlyer ID）。
         /// 步骤顺序：
         ///   ① setIsDebug + 创建 ConversionListener + initSDK + EnableTCFDataCollection；
-        ///   ② 通过 ITrackPlugin.FetchDataAsync 并行等待 TGA 设备 ID / 访客 ID，写入 setAdditionalData；
+        ///   ② 等待 TGA 设备 ID 和访客 ID，用访客 ID 设置 Customer User ID，并提交含当前业务账号的附加数据；
         ///   ③ iOS 上等待 ATT 授权（≤60 秒）后 startSDK；
         ///   ④ Editor 模式注入 mock 归因数据并发布 mock AFID，真机模式从 GetAppsFlyerID() 取真实 ID 后 PublishData。
         /// 调用前所有依赖（DevKey / AppId / SDKComponent）已在阶段 1 校验通过。
@@ -80,12 +80,19 @@ namespace NovaFramework.SDK.AppsFlyerPlugin.Runtime
             var (tgaDevicesIdObj, tgaDistinctIdObj) = await UniTask.WhenAll(
                 trackPlugin.FetchDataAsync(SDKDataKeys.TGADevicesId, ct),
                 trackPlugin.FetchDataAsync(SDKDataKeys.TGADistinctId, ct));
+            string distinctId = tgaDistinctIdObj as string ?? string.Empty;
+            AppsFlyer.setCustomerUserId(distinctId);
             var customData = new Dictionary<string, string>
             {
-                { "ta_distinct_id", tgaDistinctIdObj as string ?? string.Empty },
+                { "ta_distinct_id", distinctId },
                 { "ta_devices_id", tgaDevicesIdObj as string ?? string.Empty },
                 { "app_id", m_RuntimeConfig.AppId },
             };
+
+            if (!string.IsNullOrEmpty(m_AccountId))
+            {
+                customData.Add("ta_account_id", m_AccountId);
+            }
             AppsFlyer.setAdditionalData(customData);
 
 #if UNITY_IOS
@@ -193,11 +200,10 @@ namespace NovaFramework.SDK.AppsFlyerPlugin.Runtime
         }
 
         /// <summary>
-        /// SDKEventData.UserLogin 事件处理器；调用 AppsFlyer 的 SetUserId 同步用户身份，
-        /// 然后以 Fire-and-Forget 方式触发 ReportOnLoginAsync 走异步上报流程。
+        /// 保存当前业务账号，并异步向业务服务器上报 AppsFlyer ID。
         /// </summary>
-        /// <param name="sender">事件源。</param>
-        /// <param name="e">事件数据，期望为 SDKEventData.UserLogin。</param>
+        /// <param name="userId">已登录的业务账号 ID。</param>
+        /// <param name="sessionId">当前登录会话编号。</param>
         public void OnSDKLogin(string userId, long sessionId)
         {
             m_LoginSessionId = sessionId;

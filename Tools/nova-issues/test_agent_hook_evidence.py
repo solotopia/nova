@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 import tempfile
 import time
 import unittest
@@ -23,6 +24,34 @@ class AgentHookEvidenceTest(unittest.TestCase):
         self.evidence = {"config": "ready", "prepare": "current", "review": "not_discovered",
                          **dict.fromkeys(fixtures.agent.HOOK_EVIDENCE_EVENTS, "verified"),
                          "PostToolUse": "missing_entry"}
+
+    def test_python_probe_only_snapshot_waits_for_capability_and_replays_frozen_reason(self):
+        agent = fixtures.agent
+        reason = {"review": "timeout_project_config"}
+        package = self.base / "package"
+        script = package / "Agents/Tools/nova_hook_review.py"
+        script.parent.mkdir(parents=True)
+        script.touch()
+        result = CompletedProcess([], 0, json.dumps({"status": "unknown", "reason": reason["review"]}).encode())
+        with agent.ledger(self.folder) as db:
+            with patch.object(agent, "resolved_framework", return_value=("1.0", package)), patch.object(agent, "run_readonly", return_value=result):
+                sample = agent.snapshot_hook_review(self.root, db)
+            agent.editor_event(self.root, db, {"event": "snapshot", "framework": "1.0", "packages": [], "tools": {}},
+                               host_sample=sample)
+            original = json.loads(db.execute("SELECT payload FROM outbox").fetchone()[0])
+            self.assertEqual(original["data"]["codex_hook_evidence"], reason)
+        health = dict(automatic_reporting=True, point_in_time_snapshots=True, snapshot_hook_evidence=True,
+                      snapshot_operating_system=True)
+        with patch.object(agent, "automatic_report_health", return_value=health), patch.object(agent, "deliver") as send:
+            agent.work(self.root, self.folder, "", single=True)
+            send.assert_not_called()
+            with agent.ledger(self.folder) as db:
+                self.assertEqual(db.execute("SELECT error FROM outbox").fetchone()[0], "server-upgrade-required")
+                db.execute("UPDATE outbox SET ready_at=0")
+            health["snapshot_hook_probe_stage"] = True
+            send.return_value = ({"id": original["id"], "accepted": True}, None)
+            agent.work(self.root, self.folder, "", single=True)
+            self.assertEqual(json.loads(send.call_args.args[2]["payload"]), original)
 
     def test_evidence_change_and_server_upgrade_preserve_original_snapshots(self):
         agent = fixtures.agent

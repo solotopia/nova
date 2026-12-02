@@ -17,7 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from threading import Event, Timer
+from threading import Timer
 from typing import NamedTuple
 
 from nova_issues_agent import FRAMEWORK, WORKDIR, compact, event_id, nova_project, project_folder, read_json, version
@@ -32,8 +32,21 @@ EVENTS = {
     "Stop": "stop",
     "Interrupt": "interrupt",
 }
+EVENT_KEYS = {native: re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower() for event, native in EVENTS.items()}
 AGENT_NAME = re.compile(r"nova_issues_agent-[a-f0-9]{64}\.py\Z")
 TIMEOUT_SECONDS = 30
+
+
+class HookProbeError(ValueError):
+    """仅携带可公开的固定失败原因，不记录宿主原文。"""
+
+
+class NativeHooks(NamedTuple):
+    """保存本工程的宿主条目，以及宿主对缺失条目的直接解释。"""
+
+    rows: list
+    missing: str = "host_missing"
+    reason: str | None = None
 
 
 class FeedbackHook(NamedTuple):
@@ -105,7 +118,7 @@ def feedback_entries(root):
                 commands = feedback_commands(handler, root / WORKDIR)
                 if commands:
                     # Codex 用配置来源、事件、分组下标和处理器下标定位项目钩子。
-                    event_key = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+                    event_key = EVENT_KEYS[native_event]
                     key = f"{path}:{event_key}:{group_index}:{handler_index}"
                     # 宿主省略命令时，仅能根据 Nova 已识别的处理器字段核对身份。
                     known_fields = {"type", "command", "commandWindows", "statusMessage", "timeout"}
@@ -191,13 +204,37 @@ def rpc(process, method, params=None, request_id=None):
     while line := process.stdout.readline(limit + 1):
         if len(line) > limit:
             break
-        response = json.loads(line)
+        try:
+            response = json.loads(line)
+        except ValueError:
+            break
         if isinstance(response, dict) and response.get("id") == request_id:
+            if "error" in response:
+                raise HookProbeError("host_rpc_error")
             result = response.get("result")
             if isinstance(result, dict):
                 return result
             break
-    raise ValueError("Codex did not return the requested review information")
+    raise HookProbeError("invalid_host_response")
+
+
+def project_layer_state(process, root):
+    """仅解析本工程配置层的禁用原因。原始配置、路径和宿主说明均不保留。"""
+    result = rpc(process, "config/read", {"cwd": str(root), "includeLayers": True}, 4)
+    layers = result.get("layers")
+    if not isinstance(layers, list):
+        raise HookProbeError("invalid_host_response")
+    for layer in layers:
+        source = layer["name"]
+        if source.get("type") != "project" or Path(source["dotCodexFolder"]).resolve() != root / ".codex":
+            continue
+        reason = layer.get("disabledReason")
+        if isinstance(reason, str) and reason.strip():
+            # Codex 明确要求信任本工程才使用此分类；其它版本的未识别原因保留为配置层停用。
+            if " as a trusted project in " in reason and reason.startswith("To load project-local config"):
+                return "project_untrusted"
+            return "project_layer_disabled"
+    return "host_missing"
 
 
 def native_hooks(root, codex, folder, *, timeout=None):
@@ -208,11 +245,13 @@ def native_hooks(root, codex, folder, *, timeout=None):
                "-c", "log_dir=" + json.dumps(str(Path(folder) / "log"), ensure_ascii=False)]
     with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
-        timed_out = Event()
+        phase = "timeout_initialize"
+        timeout_reason = None
 
         def expire():
             """先记录超时，再结束宿主进程，使调用方能区分超时和其他读取失败。"""
-            timed_out.set()
+            nonlocal timeout_reason
+            timeout_reason = phase
             process.kill()
 
         deadline = Timer(TIMEOUT_SECONDS if timeout is None else timeout, expire)
@@ -221,33 +260,57 @@ def native_hooks(root, codex, folder, *, timeout=None):
             rpc(process, "initialize", {"clientInfo": {"name": "nova-hook-review", "version": "1"},
                                         "capabilities": {"experimentalApi": True}}, 1)
             rpc(process, "initialized")
+            phase = "timeout_hooks_list"
             result = rpc(process, "hooks/list", {"cwds": [str(root)]}, 2)
+            if not isinstance(result.get("data"), list):
+                raise HookProbeError("invalid_host_response")
             workspace = next((row for row in result["data"] if Path(row["cwd"]).resolve() == root), None)
             if workspace is None:
-                raise ValueError("Codex did not return the requested workspace")
+                raise HookProbeError("workspace_missing")
             hooks = workspace["hooks"]
+            if not isinstance(hooks, list):
+                raise HookProbeError("invalid_host_response")
+            config = root / HOOK_CONFIG
+            rows = [row for row in hooks if row.get("source") == "project" and Path(row["sourcePath"]).resolve() == config]
+            if set(EVENT_KEYS) <= {row.get("eventName") for row in rows}:
+                return NativeHooks(rows)
+            if any(Path(error["path"]).resolve() == config for error in workspace.get("errors", [])):
+                return NativeHooks(rows, "project_config_error")
+            feature_error = None
             if not hooks:
-                features = rpc(process, "experimentalFeature/list", {"limit": 500}, 3)
-                if any(feature.get("name") == "hooks" and feature.get("enabled") is False
-                       for feature in features["data"]):
-                    return None  # 宿主已确认关闭全局钩子。
-        except (OSError, ValueError) as error:
-            if timed_out.is_set():
-                raise TimeoutError("Codex hook review timed out") from error
+                phase = "timeout_features"
+                try:
+                    features = rpc(process, "experimentalFeature/list", {"limit": 500}, 3)
+                    if any(feature.get("name") == "hooks" and feature.get("enabled") is False
+                           for feature in features["data"]):
+                        return None  # 宿主已确认关闭全局钩子。
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                    if timeout_reason:
+                        return NativeHooks(rows, reason=timeout_reason)
+                    feature_error = str(error) if isinstance(error, HookProbeError) else "invalid_host_response"
+            phase = "timeout_project_config"
+            try:
+                return NativeHooks(rows, project_layer_state(process, root), feature_error)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                # hooks/list 已成功返回，附加查询失败不覆盖已取得的逐项证据。
+                if timeout_reason:
+                    return NativeHooks(rows, reason=timeout_reason)
+                return NativeHooks(rows, reason=str(error) if isinstance(error, HookProbeError) else "invalid_host_response")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            if timeout_reason:
+                raise HookProbeError(timeout_reason) from error
+            if isinstance(error, (KeyError, TypeError, AttributeError)):
+                raise HookProbeError("invalid_host_response") from error
             raise
         finally:
+            deadline.cancel()
             try:
                 process.stdin.close()
                 process.wait(timeout=0.3)
             except subprocess.TimeoutExpired:
                 process.kill()
-            except BrokenPipeError:
+            except OSError:
                 process.kill()
-            finally:
-                deadline.cancel()
-    config = root / HOOK_CONFIG
-    return [row for row in hooks if row.get("source") == "project"
-            and Path(row["sourcePath"]).resolve() == config]
 
 
 def review_status(state, pending=0, **details):
@@ -323,46 +386,64 @@ def review(project, *, task_start=False, defer_token=None):
 
 
 def hook_state(row):
+    """只按宿主实际返回的启用与信任状态分类，保留停用且待授权的组合。"""
     trust = row.get("trustStatus")
     enabled = row.get("enabled")
     needs_trust = trust in ("untrusted", "modified") and row.get("isManaged") is False
     if enabled is False:
-        return "disabled", needs_trust
+        return "disabled_unapproved" if needs_trust else "disabled"
     if enabled is True and trust in ("trusted", "managed"):
-        return "ready", False
+        return "ready"
     if enabled is True and needs_trust:
-        return "unapproved", True
-    return "unknown", False
+        return "unapproved"
+    return "trust_unknown"
+
+
+def event_status(entries, native=None, *, unobserved="probe_unavailable"):
+    """固定输出五个事件。先确认本地定义，再匹配同来源的宿主条目，不携带命令或路径。"""
+    states = {}
+    for event, key in EVENT_KEYS.items():
+        definitions = [entry for entry in entries if entry.event == event]
+        if len(definitions) != 1:
+            states[key] = "definition_duplicate" if definitions else "definition_missing"
+            continue
+        if native is None:
+            states[key] = unobserved
+            continue
+        candidates = [row for row in native.rows if row.get("eventName") == event]
+        matches = [row for row in candidates if matches_entry(row, definitions[0])]
+        if len(matches) == 1:
+            states[key] = hook_state(matches[0])
+        elif matches:
+            states[key] = "host_duplicate"
+        else:
+            states[key] = "entry_mismatch" if candidates else native.missing
+    return states
 
 
 def classify_hooks(hooks, entries):
-    """将宿主记录与五个项目条目逐项匹配，返回授权状态与提醒计数；证据缺失或重复时返回未知。"""
+    """用同一次逐项匹配生成快照明细和原有授权摘要，保留部分失败时其余事件的直接证据。"""
+    native = NativeHooks(hooks) if isinstance(hooks, list) else hooks
+    events = event_status(entries, native, unobserved="global_disabled")
     issue = definition_issue(entries)
     if issue:
-        return review_status("unknown", authorization="unknown", reason=issue)
+        return review_status("unknown", authorization="unknown", reason=issue, eventStatus=events)
     if hooks is None:
-        return review_status("blocked", authorization="disabled", disabled=len(entries), unapproved=None)
-    expected = {entry.event: entry for entry in entries}
-    observed = {}
-    for row in hooks:
-        event = row.get("eventName")
-        entry = expected.get(event)
-        if entry is None or not matches_entry(row, entry):
-            continue
-        if event in observed:
-            return review_status("unknown", authorization="unknown", reason="ambiguous_native_entry")
-        observed[event] = hook_state(row)
-    if len(observed) != len(entries) or any(state == "unknown" for state, _ in observed.values()):
-        return review_status("unknown", authorization="unknown", reason="not_discovered")
-    disabled = sum(state == "disabled" for state, _ in observed.values())
-    pending = sum(state == "unapproved" for state, _ in observed.values())
-    unapproved = sum(needs_trust for _, needs_trust in observed.values())
+        return review_status("blocked", authorization="disabled", disabled=len(entries), unapproved=None, eventStatus=events)
+    states = list(events.values())
+    if "host_duplicate" in states:
+        return review_status("unknown", authorization="unknown", reason="ambiguous_native_entry", eventStatus=events)
+    if not set(states) <= {"disabled", "ready", "unapproved", "disabled_unapproved"}:
+        return review_status("unknown", authorization="unknown", reason=native.reason or "not_discovered", eventStatus=events)
+    disabled = states.count("disabled") + states.count("disabled_unapproved")
+    pending = states.count("unapproved")
+    unapproved = pending + states.count("disabled_unapproved")
     if disabled:
         authorization = "mixed" if pending else "disabled"
     else:
         authorization = "unapproved" if pending else "ready"
     return review_status("blocked" if disabled or pending else "ready", pending, authorization=authorization,
-                         disabled=disabled, unapproved=unapproved)
+                         disabled=disabled, unapproved=unapproved, eventStatus=events)
 
 
 def matches_entry(row, entry):
@@ -386,23 +467,31 @@ def snapshot_status(hooks, entries):
 
 def observe(root):
     """分别采集脚本状态与宿主授权；探测期间配置或脚本状态变化时，标记本次结果无法核实。"""
-    result = review_status("unknown", authorization="unknown", scriptStatus="unknown")
+    unobserved = dict.fromkeys(EVENT_KEYS.values(), "probe_unavailable")
+    result = review_status("unknown", authorization="unknown", scriptStatus="unknown", eventStatus=unobserved)
     try:
         entries = feedback_entries(root)
         result["scriptStatus"] = script_status(entries)
+        result["eventStatus"] = event_status(entries)
         issue = definition_issue(entries)
-        if issue:
+        if not entries:
             return dict(result, reason=issue)
         codex = codex_binary(root)
         if not codex:
-            return dict(result, reason="codex_unavailable")
+            return dict(result, reason=issue or "codex_unavailable")
         with tempfile.TemporaryDirectory(prefix="nova-hook-review-") as scratch:
             rows = native_hooks(root, codex, scratch)
         if feedback_entries(root) != entries or script_status(entries) != result["scriptStatus"]:
-            return dict(result, scriptStatus="unknown", reason="definitions_changed")
-        return dict(classify_hooks(rows, entries), scriptStatus=result["scriptStatus"])
+            return dict(result, scriptStatus="unknown", reason="definitions_changed", eventStatus=unobserved)
+        classified = classify_hooks(rows, entries)
+        # 定义缺项或宿主重复已在逐项状态中呈现，附加查询的真实超时也要随快照保留。
+        if isinstance(rows, NativeHooks) and rows.reason in ("timeout_features", "timeout_project_config"):
+            classified["reason"] = rows.reason
+        return dict(classified, scriptStatus=result["scriptStatus"])
     except TimeoutError:
         return dict(result, reason="probe_timeout")
+    except HookProbeError as error:
+        return dict(result, reason=str(error))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError):
         return dict(result, reason="probe_failed")
 
@@ -413,14 +502,16 @@ def snapshot_review(project):
         root = nova_project(Path(project).resolve())
         if root is not None:
             observed = observe(root)
-            sample = {"status": observed["authorization"], "scriptStatus": observed["scriptStatus"]}
+            sample = {"status": observed["authorization"], "scriptStatus": observed["scriptStatus"],
+                      "eventStatus": observed["eventStatus"]}
             if "reason" in observed:
                 sample["reason"] = observed["reason"]
             return sample
-        return {"status": "unknown", "scriptStatus": "unknown", "reason": "project_unavailable"}
+        reason = "project_unavailable"
     except (OSError, ValueError, RuntimeError):
-        pass
-    return {"status": "unknown", "scriptStatus": "unknown", "reason": "probe_failed"}
+        reason = "probe_failed"
+    return {"status": "unknown", "scriptStatus": "unknown", "reason": reason,
+            "eventStatus": dict.fromkeys(EVENT_KEYS.values(), "probe_unavailable")}
 
 
 def main():

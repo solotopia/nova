@@ -9,6 +9,16 @@
   "actionAdapters": [
     {
       "kind": "unity-editor-automation",
+      "entry": "NovaFramework.Editor.EditorUtil.Build.EnsureAndroidBuildProfile()",
+      "when": "已授权的 Android 首装或定向补配置，已有项目自有 Android 配置即复用，缺少时准备一份沿用全局场景的配置"
+    },
+    {
+      "kind": "agent-action",
+      "entry": "nova.project.build.inspect-readiness",
+      "when": "活动目标为 Android，按 NOVA-BUILD-013 只读确认工程中配置的真实平台与保存路径"
+    },
+    {
+      "kind": "unity-editor-automation",
       "entry": "Unity Editor 自动化通道 entry scene, canonical Prefab and Build Settings inspection/editing",
       "when": "在已确认范围内检查或修改场景、connected instance 或启用场景顺序"
     },
@@ -69,6 +79,7 @@
       "confirmed entry scene",
       "confirmed canonical Nova.prefab connected instance",
       "confirmed Build Settings scene entries and order",
+      "project-owned Android Build Profile and missing parent folders for confirmed Android onboarding",
       "confirmed Content ownership source",
       "confirmed project-owned fixed startup Resources assets and dependency copies through Unity asset tools",
       "confirmed project-owned ProcedureComponent LauncherSettings fields and saved scene/Prefab overrides through Unity editing",
@@ -81,6 +92,7 @@
       "unconfirmed Sample, test, plugin or alternative entry scene",
       "automatic Content loading or unloading",
       "Player build, external publish, scene deletion or Git operation",
+      "activating a custom profile, replacing an occupied path or editing existing profiles during Android onboarding",
       "unconfirmed whole Sample import/overwrite or source deletion, fixed Resources key collisions or bootstrap dependencies on later business DLL/Bundle",
       "manual asset YAML or PackageCache edits used to prepare startup resources"
     ]
@@ -112,6 +124,7 @@
   ],
   "evidence": [
     "入口场景中的 canonical Nova.prefab connected instance",
+    "Android 首装核对活动目标及 NOVA-BUILD-013 返回的实际配置路径。重跑复用现存资产，保留已选活动配置与已有场景。",
     "启用 Build Settings 场景与顺序",
     "Content 的显式加载和卸载责任",
     "实际场景层级、组件与引用检查，对象路径和入口 Play smoke",

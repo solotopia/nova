@@ -167,27 +167,28 @@ namespace NovaFramework.Editor
                     !TryVerifyStates(frozen.BeforeOutputs, context.CancellationToken, out error)) return Result("blocked", error);
                 context.CancellationToken.ThrowIfCancellationRequested();
                 bool success = Export(frozen.Preview.Settings, receipt.scope, receipt.sourcePath, frozen.Preview.CodeDirectory);
-                if (!success) return Result("partial", "UI Exporter 返回失败；_configs 可能已更新，Action 不会自动重放。");
+                if (!success) return Partial("exporter-failed", "UI Exporter 返回失败；_configs 可能已更新，Action 不会自动重放。");
                 RequireCleanWorkspace(receipt.sourceDirectory);
                 if (!TryVerifyStates(receipt.inputs.Where(item => !IsPlannedReplacement(item.path, receipt)).ToArray(), context.CancellationToken, out error) ||
                     !TryVerifyStates(receipt.protectedFiles, context.CancellationToken, out error) ||
                     !TryVerifyDirectoryMembership(receipt, out error))
-                    return Result("partial", "UI 已导出但来源或范围外文件发生变化：" + error);
+                    return Partial("source-changed", "UI 已导出但来源或范围外文件发生变化：" + error);
                 receipt.outputs = CaptureStates(receipt.replacements.Concat(receipt.deletions), context.CancellationToken);
                 if (receipt.replacements.Any(path => !receipt.outputs.Any(item => item.path == path && item.exists)) ||
                     receipt.deletions.Any(path => receipt.outputs.Any(item => item.path == path && item.exists)))
-                    return Result("partial", "UI 导出后缺少计划替换文件或计划删除未完成。");
-                if (!TryVerifyExportedConfiguration(receipt, out error)) return Result("partial", error);
+                    return Partial("output-mismatch", "UI 导出后缺少计划替换文件或计划删除未完成。");
+                if (!TryVerifyExportedConfiguration(receipt, out error)) return Partial("config-mismatch", error);
                 receipt.compilationToken = Guid.NewGuid().ToString("N");
                 string json = Util.Json.Serialize(receipt);
                 GeneratedExportCompilationState.Schedule(receipt.compilationToken, GenerateActionCommon.ComputeTextHash(json));
                 AgentActionResult result = AgentActionResult.Create(c_ActionId, "partial", "UI 已导出，等待本次 Unity 编译及代码重载后 Verify。");
+                result.ObservationReason = "verify-pending";
                 result.ReceiptJson = result.DataJson = json;
                 result.Artifacts.AddRange(receipt.outputs.Where(item => item.exists).Select(item => item.path));
                 result.Evidence.Add("Execute 仅调用一次现有 UI 公共导出器，并绑定执行后完整文件摘要与本次编译令牌。");
                 return Task.FromResult(result);
             }
-            catch (Exception exception) when (!(exception is OperationCanceledException)) { return Result("partial", "UI 执行或产物取证失败，不会重放：" + exception.Message); }
+            catch (Exception exception) when (!(exception is OperationCanceledException)) { return Partial("execute-exception", "UI 执行或产物取证失败，不会重放：" + exception.Message); }
         }
 
         /// <summary>
@@ -199,22 +200,22 @@ namespace NovaFramework.Editor
             {
                 Receipt receipt = Util.Json.Deserialize<Receipt>(receiptJson);
                 if (receipt?.outputs == null || receipt.outputs.Length == 0 || receipt.replacements == null || receipt.deletions == null)
-                    return Result("partial", "UI Receipt 尚无完整执行后产物证据；不会重放 Execute。");
+                    return Partial("receipt-incomplete", "UI Receipt 尚无完整执行后产物证据；不会重放 Execute。");
                 if (!GeneratedExportCompilationState.TryVerify(receipt.compilationToken, GenerateActionCommon.ComputeTextHash(Util.Json.Serialize(receipt)),
-                        DataModuleExportActionCommon.IncludesCode(receipt.scope), out string error)) return Result("partial", error);
-                if (!TryMatchResolved(receipt, out error)) return Result("partial", error);
+                        DataModuleExportActionCommon.IncludesCode(receipt.scope), out string error, out string reason)) return Partial(reason, error);
+                if (!TryMatchResolved(receipt, out error)) return Partial("source-changed", error);
                 RequireCleanWorkspace(receipt.sourceDirectory);
-                if (!TryVerifyExportedConfiguration(receipt, out error)) return Result("partial", error);
+                if (!TryVerifyExportedConfiguration(receipt, out error)) return Partial("config-mismatch", error);
                 string[] expected = DataModuleExportActionCommon.BuildWriteSet(receipt.replacements.Concat(receipt.deletions));
                 if (!SamePaths(receipt.outputs.Select(item => item.path), expected) ||
                     !TryVerifyStates(receipt.outputs, context.CancellationToken, out error) ||
                     !TryVerifyStates(receipt.inputs.Where(item => !IsPlannedReplacement(item.path, receipt)).ToArray(), context.CancellationToken, out error) ||
                     !TryVerifyStates(receipt.protectedFiles, context.CancellationToken, out error) ||
                     !TryVerifyDirectoryMembership(receipt, out error))
-                    return Result("partial", error ?? "UI Receipt 未准确覆盖全部计划输出。");
+                    return Partial("output-mismatch", error ?? "UI Receipt 未准确覆盖全部计划输出。");
                 if (DataModuleExportActionCommon.IncludesCode(receipt.scope) && receipt.replacements.Where(path => path.EndsWith(".cs", StringComparison.Ordinal)).Any(path =>
                         !EditorUtil.Luban.GeneratedOutput.IsOwnedAndUnmodified(path, EditorUtil.Luban.LubanExportProfiles.UI.Id, GenerateActionCommon.ToProjectRelative(receipt.sourceDirectory))))
-                    return Result("partial", "UI 生成代码所有权或正文完整性未通过。");
+                    return Partial("ownership-mismatch", "UI 生成代码所有权或正文完整性未通过。");
                 AgentActionResult result = AgentActionResult.Create(c_ActionId, "success", "UI 输出与删除范围已验证，本次 Unity 编译成功。");
                 result.EvidenceKinds = AgentActionEvidence.Compile | AgentActionEvidence.Artifact;
                 result.DataJson = Util.Json.Serialize(receipt.outputs);
@@ -222,7 +223,7 @@ namespace NovaFramework.Editor
                 result.Evidence.Add("Verify 只读取当前场景、来源和文件摘要，不调用 Exporter、Refresh 或编译请求。Play/资源加载未由本 Action 验证。");
                 return Task.FromResult(result);
             }
-            catch (Exception exception) when (!(exception is OperationCanceledException)) { return Result("partial", "UI Receipt 验证失败：" + exception.Message); }
+            catch (Exception exception) when (!(exception is OperationCanceledException)) { return Partial("verify-exception", "UI Receipt 验证失败：" + exception.Message); }
         }
 
         /// <summary>
@@ -573,6 +574,13 @@ namespace NovaFramework.Editor
         /// 产生不附加未经验证证据的结果。
         /// </summary>
         private static Task<AgentActionResult> Result(string status, string message) => Task.FromResult(AgentActionResult.Create(c_ActionId, status, message));
+
+        private static Task<AgentActionResult> Partial(string reason, string message)
+        {
+            var result = AgentActionResult.Create(c_ActionId, "partial", message);
+            result.ObservationReason = reason;
+            return Task.FromResult(result);
+        }
     }
 
     /// <summary>

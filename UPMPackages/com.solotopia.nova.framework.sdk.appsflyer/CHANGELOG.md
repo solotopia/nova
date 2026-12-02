@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-02
+
+### Changed
+
+- AppsFlyer 启动时使用数数访客 ID 作为 Customer User ID。只有 `SetUserId` 已保存非空业务账号，启动数据才包含 `ta_account_id`。
+
+### Important
+
+- 旧版在玩家登录后把业务账号写入 AppsFlyer 的 `Customer User ID`。从 0.2.2 起，这个字段在插件启动时就设为数数访客 ID（`ta_distinct_id`）。（项目组无需关注，中台会自行处理。）
+- 插件启动时已有业务账号，才会在启动数据中发送 `ta_account_id`。只通过 `Nova.SDK.Login` 登录的项目，插件在启动后才收到账号，所以首次启动数据里没有这个字段。之后登录或换号也不会补发这条启动数据。
+
 ## [0.2.1] - 2026-11-18
 
 ### Changed

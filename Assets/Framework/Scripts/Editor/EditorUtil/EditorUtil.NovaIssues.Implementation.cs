@@ -214,7 +214,7 @@ namespace NovaFramework.Editor
             internal static bool ObserveImplementation(string stage, string outcome, string platform = null,
                 string channel = null, string mode = null, string step = null, string buildKind = null,
                 bool development = false, string reportId = null, long? observedAt = null, List<long> callTimes = null,
-                UsageOrigin origin = null)
+                UsageOrigin origin = null, PipifySteps.FeishuFailure notificationFailure = null)
             {
                 if (Application.isBatchMode && stage is not ("player-build" or "pipify-batch"))
                     return false;
@@ -232,6 +232,7 @@ namespace NovaFramework.Editor
                             data["parent_action_operation"] = origin.ParentAction;
                     }
                     if (IsKey(step)) data["step"] = step;
+                    AppendNotificationFailure(data, notificationFailure);
                     if (callTimes != null)
                     {
                         data["calls"] = callTimes.Count;
@@ -256,6 +257,29 @@ namespace NovaFramework.Editor
                     // 反馈是被动观察，异常不能阻断原有导出、查询及构建。
                     return false;
                 }
+            }
+
+            internal static void AppendNotificationFailure(JObject data, PipifySteps.FeishuFailure failure)
+            {
+                if (failure == null || (string)data["stage"] != "pipify-batch" || (string)data["outcome"] != "failed" ||
+                    (string)data["step"] != "notification.feishu_webhook")
+                    return;
+                switch (failure.Reason)
+                {
+                    case "http-error" when failure.Code is >= 100 and <= 599 and not (>= 200 and < 300):
+                        data["http_status"] = failure.Code.Value;
+                        break;
+                    case "provider-rejected" when failure.Code.HasValue && failure.Code != 0:
+                        data["provider_code"] = failure.Code.Value;
+                        break;
+                    case "webhook-url-invalid": case "message-empty": case "response-invalid":
+                    case "transport-dns": case "transport-connect": case "transport-tls":
+                    case "transport-timeout": case "transport-failed":
+                        break;
+                    default:
+                        return;
+                }
+                data["failure_reason"] = failure.Reason;
             }
 
             private static bool IsMonitoredBuild(BuildTarget platform, BuildOptions options) =>
