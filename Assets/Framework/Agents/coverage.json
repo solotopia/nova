@@ -8372,7 +8372,8 @@
         "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Scripts/Runtime/MaxAdPlugin.cs"
       ],
       "docs": [
-        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Doc/INDEX.md"
+        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Doc/INDEX.md",
+        "UPMPackages/com.solotopia.nova.framework.sdk.max/Nova/Doc/MaxAdPlugin.md"
       ],
       "skills": [
         "nova-project-onboard-sdk-kit",

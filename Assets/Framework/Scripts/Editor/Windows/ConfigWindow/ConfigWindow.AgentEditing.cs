@@ -37,7 +37,7 @@ namespace NovaFramework.Editor
             return false;
         }
 
-        /// <summary>只刷新无未保存草稿的匹配窗口；保留坐标与待导出提示，不扫描、不注入、不写资产。</summary>
+        /// <summary>只刷新无未保存草稿的匹配窗口；保留编辑坐标，不扫描、不注入、不写资产。</summary>
         private static void RefreshSavedMasterWindows(ConfigMasterSO master)
         {
             foreach (ConfigWindow window in Resources.FindObjectsOfTypeAll<ConfigWindow>())
@@ -47,7 +47,6 @@ namespace NovaFramework.Editor
                     (window.m_MasterSO != null && window.m_MasterSO.hasModifiedProperties)) continue;
                 window.DestroyWorkingCopy();
                 window.RebuildWorkingCopy();
-                window.m_HasSavedChangesPendingExport = true;
                 window.Repaint();
             }
         }

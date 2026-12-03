@@ -29,6 +29,69 @@ public sealed class AdMobOwnedObjectTests
         finally { ((IAdChannelLifecycle)plugin).DisposeAsync(CancellationToken.None).GetAwaiter().GetResult(); }
     }
 
+    /// <summary>成功初始化后缓存三种全屏广告，业务无需首拉，已配置的 Banner 仍按需请求。</summary>
+    [Test]
+    public async Task SuccessfulInitializationPreloadsAndCachesFullscreenOnly()
+    {
+        using var google = new ControlledGoogleAds();
+        var plugin = new AdMobAdPlugin();
+        var config = new AdMobAdChannelConfig();
+        Write(config, "m_RVPlacementGroups", new List<string> { "rewarded" });
+        Write(config, "m_InterPlacementGroups", new List<string> { "interstitial" });
+        Write(config, "m_AppOpenPlacementGroups", new List<string> { "app-open" });
+        Write(config, "m_BannerPlacementIds", new List<string> { "banner" });
+        bool initializedBeforeLoading = false;
+        plugin.OnInitResult += success => initializedBeforeLoading = success && google.Clients.Count == 0;
+        try
+        {
+            Write(plugin, "m_Lifetime", new object());
+            Call(plugin, "CompleteInitialization", config, CancellationToken.None);
+            await DrainCallbacks();
+
+            Assert.That(initializedBeforeLoading, Is.True);
+            Assert.That(google.Clients, Has.Count.EqualTo(3));
+            CollectionAssert.AreEquivalent(new[] { "rewarded", "interstitial", "app-open" }, ((IDictionary)Read(plugin, "m_Ads")).Keys);
+            foreach (var client in google.Clients) client.Loaded();
+            await DrainCallbacks();
+
+            Assert.That(plugin.IsReady(AdFormat.Rewarded), Is.True);
+            Assert.That(plugin.IsReady(AdFormat.Interstitial), Is.True);
+            Assert.That(plugin.IsReady(AdFormat.AppOpen), Is.True);
+            Assert.That(plugin.IsReady(AdFormat.Banner), Is.False);
+            Assert.That(google.Clients, Has.Count.EqualTo(3));
+
+            var show = plugin.ShowAsync(AdFormat.Interstitial);
+            google.Clients[1].Opened();
+            google.Clients[1].Closed();
+            await DrainCallbacks();
+            Assert.That(show.Status, Is.EqualTo(UniTaskStatus.Succeeded));
+            Assert.That((await show).Success, Is.True);
+        }
+        finally { await plugin.DisposeAsync(CancellationToken.None); }
+    }
+
+    /// <summary>Editor 平台初始化失败时，即使配置了全屏广告也不会发出请求。</summary>
+    [Test]
+    public async Task UnsupportedPlatformDoesNotPreload()
+    {
+        using var google = new ControlledGoogleAds();
+        var plugin = new AdMobAdPlugin();
+        var config = new AdMobAdChannelConfig();
+        Write(config, "m_RVPlacementGroups", new List<string> { "rewarded" });
+        bool? initialized = null;
+        plugin.OnInitResult += success => initialized = success;
+        try
+        {
+            await plugin.InitializeAsync(config, CancellationToken.None);
+            await DrainCallbacks();
+
+            Assert.That(initialized, Is.False);
+            Assert.That(google.Clients, Is.Empty);
+            Assert.That(plugin.IsReady(AdFormat.Rewarded), Is.False);
+        }
+        finally { await plugin.DisposeAsync(CancellationToken.None); }
+    }
+
     /// <summary>真实初始化失败必须输出独立 AdMob 标签，不再混入通用 AD；替换日志助手仅用于内存捕获。</summary>
     [Test]
     public void InitializationFailureEmitsDedicatedAdMobLog()

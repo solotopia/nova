@@ -64,7 +64,7 @@ MAX 的 Banner 使用原生逻辑单位，Android 为 dp，iOS 为 points。`Get
 
 ## §11 使用示例
 
-页面需要立即显示时，使用具体类 `Nova.SDK.Get<AdPlugin>().RequestBannerAsync(ct: ct)`。加载中也可以调用下方的隐藏或销毁接口。以下示例演示先预加载、后手动显示的用法。[默认自动显示与取消规则](./AdPlugin.md#一次请求并显示-banner)
+MAX 和独立 AdMob 的启动预加载只处理全屏广告。页面需要 Banner 时，使用具体类 `Nova.SDK.Get<AdPlugin>().RequestBannerAsync(ct: ct)` 主动加载，成功后默认显示。加载中也可以调用下方的隐藏或销毁接口。以下示例演示按需加载后手动显示。 [默认自动显示与取消规则](./AdPlugin.md#一次请求并显示-banner)
 
 ```csharp
 // 通过 IAdPlugin 直接调用（IAdPlugin 继承 IBannerControl，无需额外转型）

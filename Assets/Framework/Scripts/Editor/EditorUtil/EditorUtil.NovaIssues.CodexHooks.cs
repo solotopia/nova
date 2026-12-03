@@ -227,7 +227,7 @@ namespace NovaFramework.Editor
                 string monitoringDigest = ReadUnityMcpHookDigest(definition, folder);
                 if (monitoringDigest != null)
                     ((JArray)expected["hooks"]["PostToolUse"]).Add(CodexUnityMcpHookGroup(folder, monitoringDigest));
-                return JToken.DeepEquals(definition, expected) ? digest : null;
+                return MatchesGeneratedCodexHook(definition, expected, folder) ? digest : null;
             }
 
             /// <summary>从已有反馈说明确定当时生成的启动钩子名称。</summary>
@@ -246,7 +246,26 @@ namespace NovaFramework.Editor
                 string command = (group?.SelectToken("hooks[0].command") as JValue)?.Value as string;
                 Match match = s_CodexUnityMcpAgentDigest.Match(command ?? string.Empty);
                 string digest = match.Success ? match.Groups[1].Value : null;
-                return digest != null && JToken.DeepEquals(group, CodexUnityMcpHookGroup(folder, digest)) ? digest : null;
+                return digest != null && MatchesGeneratedCodexHook(group, CodexUnityMcpHookGroup(folder, digest), folder) ? digest : null;
+            }
+
+            /// <summary>完整比较当前或旧版生成模板；旧命令只从框架生成的路径和动作还原。</summary>
+            private static bool MatchesGeneratedCodexHook(JToken actual, JObject expected, string folder)
+            {
+                if (JToken.DeepEquals(actual, expected)) return true;
+
+                var legacy = (JObject)expected.DeepClone();
+                foreach (var handler in legacy.DescendantsAndSelf().OfType<JObject>())
+                {
+                    if (handler["commandWindows"] == null) continue;
+                    string command = (string)handler["command"];
+                    bool monitoring = command.EndsWith(" mcp-usage", StringComparison.Ordinal);
+                    var digest = (monitoring ? s_CodexUnityMcpAgentDigest : s_CodexAgentDigest).Match(command);
+                    if (!digest.Success) return false;
+                    handler["commandWindows"] = CodexWindowsCommand(CodexAgentPath(folder, digest.Groups[1].Value),
+                        monitoring ? "mcp-usage" : "hook", legacyWindows: true);
+                }
+                return JToken.DeepEquals(actual, legacy);
             }
 
             /// <summary>核对原脚本仍是生成时的字节，避免更新经过本地修改的反馈定义。</summary>
@@ -260,8 +279,10 @@ namespace NovaFramework.Editor
             }
 
             /// <summary>逐项核对当前 Framework 提供的钩子及其本地脚本。无法读取配置时不推测数量。</summary>
-            private static (string State, int? Added, int Expected) ObserveCodexHookStatus(string project, JObject evidence)
+            private static (string State, int? Added, int Expected) ObserveCodexHookStatus(string project, JObject evidence,
+                out string managedFeedbackDigest)
             {
+                managedFeedbackDigest = null;
                 string folder = CodexFeedbackFolder(project);
                 int expected = s_CodexHookLabels.Length + 1;
                 string config = Path.Combine(project, c_CodexHookPath);
@@ -288,6 +309,7 @@ namespace NovaFramework.Editor
                         return ConfigResult("invalid_shape");
                     hooks = entries;
                     description = (document["description"] as JValue)?.Value as string;
+                    managedFeedbackDigest = ReadGeneratedCodexHookDigest(document, folder);
                 }
                 catch (FileNotFoundException) { return ConfigResult("missing_file", true); }
                 catch (DirectoryNotFoundException) { return ConfigResult("missing_file", true); }
@@ -336,7 +358,7 @@ namespace NovaFramework.Editor
                         if (reason == "missing_entry") reason = "definition_mismatch";
                         if (!matchesGroup || !match.Success) continue;
                         string digest = match.Groups[1].Value;
-                        if (!JToken.DeepEquals(handler, CodexHookHandler(folder, digest, command, label))) continue;
+                        if (!MatchesGeneratedCodexHook(handler, CodexHookHandler(folder, digest, command, label), folder)) continue;
                         if (!scripts.TryGetValue(digest, out reason))
                             scripts[digest] = reason = CheckCodexScript(CodexAgentPath(folder, digest), digest);
                         if (reason == "verified")
@@ -422,16 +444,24 @@ namespace NovaFramework.Editor
             {
                 string agent = CodexAgentPath(folder, digest);
                 string shellPath = "'" + agent.Replace("'", "'\"'\"'") + "'";
-                string powershellPath = "'" + agent.Replace("'", "''") + "'";
                 return new JObject
                 {
                     ["type"] = "command",
                     ["command"] = $"python3 -B {shellPath} {command}",
-                    ["commandWindows"] = $"if (Get-Command py -ErrorAction SilentlyContinue) {{ py -3 -B {powershellPath} {command} }} " +
-                                         $"else {{ python -B {powershellPath} {command} }}",
+                    ["commandWindows"] = CodexWindowsCommand(agent, command, legacyWindows: false),
                     ["statusMessage"] = label,
                     ["timeout"] = 3
                 };
+            }
+
+            /// <summary>按指定代际生成完整的 PowerShell 命令，对脚本路径使用单引号转义。</summary>
+            private static string CodexWindowsCommand(string agent, string command, bool legacyWindows)
+            {
+                string powershellPath = "'" + agent.Replace("'", "''") + "'";
+                string launcher = legacyWindows ? "py" : "pyw";
+                string interpreter = legacyWindows ? "python" : "pythonw";
+                return $"if (Get-Command {launcher} -ErrorAction SilentlyContinue) {{ {launcher} -3 -B {powershellPath} {command} }} " +
+                       $"else {{ {interpreter} -B {powershellPath} {command} }}";
             }
 
             /// <summary>优先沿用现有 Git 忽略规则，否则仅在本机的仓库排除文件中添加精确路径。</summary>
@@ -494,8 +524,36 @@ namespace NovaFramework.Editor
             }
 
             /// <summary>通过仓库已有进程工具在目标工程执行固定的 Git 查询。</summary>
-            private static ProcessRunner.ProcessResult CodexGit(string project, string arguments) =>
-                ProcessRunner.RunSync("git", $"--no-optional-locks -C {Quote(project)} {arguments}", 1000);
+            private static ProcessRunner.ProcessResult CodexGit(string project, string arguments)
+            {
+                string command = $"--no-optional-locks -C {Quote(project)} {arguments}";
+                var result = ProcessRunner.RunSync("git", command, 1000);
+                if (result.ExitCode != -1 || result.TimedOut) return result;
+                // 从桌面启动的 Unity 可能未继承终端 PATH。账本检查与署名读取使用同一套 Git。
+                foreach (string path in GitFallbackPaths(Path.DirectorySeparatorChar == '\\', System.Environment.GetEnvironmentVariable))
+                {
+                    if (!File.Exists(path)) continue;
+                    result = ProcessRunner.RunSync(path, command, 1000);
+                    if (result.ExitCode != -1 || result.TimedOut) break;
+                }
+                return result;
+            }
+
+            /// <summary>桌面启动环境中可定位的常见 Git 安装位置。仅使用绝对目录。</summary>
+            internal static IEnumerable<string> GitFallbackPaths(bool windows, Func<string, string> environment)
+            {
+                if (!windows)
+                    return new[] { "/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git" };
+
+                return new[] { "ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA" }
+                    .Select(key =>
+                    {
+                        string root = environment(key);
+                        if (string.IsNullOrEmpty(root) || !Path.IsPathRooted(root)) return null;
+                        return key == "LOCALAPPDATA" ? Path.Combine(root, "Programs", "Git", "cmd", "git.exe")
+                            : Path.Combine(root, "Git", "cmd", "git.exe");
+                    }).Where(path => path != null).Distinct(StringComparer.OrdinalIgnoreCase);
+            }
 
             /// <summary>在忽略的 Library 中完成临时写入后，再原子发布脚本或完整的钩子定义。</summary>
             private static void WriteCodexFile(string folder, string target, byte[] content, bool replace)

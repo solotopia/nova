@@ -107,6 +107,8 @@ IsAdPlaying 反映基类渠道记录的原生展示占用，包括已经发出 S
 
 ## §8 初始化时序
 
+MAX 和独立 AdMob 启动预加载已配置的全屏广告。展示前先查 `IsReady`，已有缓存时可直接调用 `ShowAsync`。需要提前加载或尚未就绪时，仍可调用 `RequestAsync`。Banner 由业务按需加载。 [加载与直接展示](./AdPlugin.md#启动预加载与直接展示)
+
 `IAdPlugin` 由 `SDKManager` 在 `InitializeAsync` 阶段通过 `Activator.CreateInstance` 创建 `AdPlugin` 实例并注入 `AdPluginConfig`。业务先等待目标插件就绪或 `Nova.SDK.InitializeTask`，确保聚合实例和渠道列表已创建。聚合插件就绪不表示所有原厂渠道都初始化成功；`AdPlugin.Events.InitResult` 逐条转发渠道结果，Sticky 仅保存最后一次通知，不能作为全部渠道就绪的汇总门。
 
 正常生命周期中，SDKManager 每轮创建新聚合和新渠道，已释放 AdPlugin 不支持同对象再次初始化，重复 Dispose 等待原清理结果；未释放时也不要直接重复 Initialize。SDKManager 完整释放后再次初始化会创建新实例，业务需重新获取 IAdPlugin / AdPlugin 并重订阅。SDKComponent.InitializeTask 只缓存首次初始化，重复等待旧任务不会重启 SDK。初始化调用方 ct 只作用于尚未退出的渠道准备与初始化；成功结束后不再长期关闭该渠道事件或业务等待。
@@ -223,9 +225,12 @@ async UniTask ShowRewardedAd(CancellationToken ct)
 
     try
     {
-        var requestProps = new Dictionary<string, object> { { "scene", "main_menu" } };
-        var loaded = await m_AdPlugin.RequestAsync(AdFormat.Rewarded, requestProps, ct);
-        if (!loaded.Success || !m_AdPlugin.IsReady(AdFormat.Rewarded)) return;
+        if (!m_AdPlugin.IsReady(AdFormat.Rewarded))
+        {
+            var requestProps = new Dictionary<string, object> { { "scene", "main_menu" } };
+            var loaded = await m_AdPlugin.RequestAsync(AdFormat.Rewarded, requestProps, ct);
+            if (!loaded.Success || !m_AdPlugin.IsReady(AdFormat.Rewarded)) return;
+        }
 
         waitingForThisShow = true;
         var showProps = new Dictionary<string, object> { { "scene", "main_menu" } };

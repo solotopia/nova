@@ -34,7 +34,7 @@ class AgentHookEvidenceTest(unittest.TestCase):
         script.touch()
         result = CompletedProcess([], 0, json.dumps({"status": "unknown", "reason": reason["review"]}).encode())
         with agent.ledger(self.folder) as db:
-            with patch.object(agent, "resolved_framework", return_value=("1.0", package)), patch.object(agent, "run_readonly", return_value=result):
+            with patch.object(agent, "resolved_framework", return_value=("1.0", package)), patch.object(agent.subprocess, "run", return_value=result):
                 sample = agent.snapshot_hook_review(self.root, db)
             agent.editor_event(self.root, db, {"event": "snapshot", "framework": "1.0", "packages": [], "tools": {}},
                                host_sample=sample)

@@ -95,18 +95,22 @@ namespace NovaFramework.Editor
         /// <summary>
         /// 配置面板是否有尚未写回 ConfigMaster 的改动；正常关窗时进入保存选择。
         /// </summary>
-        private bool m_IsDirty;
+        private bool m_IsDirty
+        {
+            get => m_WorkingCopyDirty;
+            set
+            {
+                m_WorkingCopyDirty = value;
+                SyncCloseState();
+            }
+        }
+
+        private bool m_WorkingCopyDirty;
 
         /// <summary>
         /// 顶栏保存按钮的延迟执行标记；右面板先完成当前帧字段提交，帧末再整体落盘。
         /// </summary>
         private bool m_HasPendingSave;
-
-        /// <summary>
-        /// 当前窗口会话中是否已有保存到 ConfigMaster、但尚未成功导出到 ConfigRuntime 的修改。
-        /// </summary>
-        [SerializeField]
-        private bool m_HasSavedChangesPendingExport;
 
         /// <summary>
         /// OSS 目录部署是否正在执行；用于阻止部署按钮重复触发。

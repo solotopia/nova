@@ -84,7 +84,8 @@ class ConsumerHookReviewTest(unittest.TestCase):
                          ("blocked", "disabled", "outdated", 5))
         self.assertIn("reminderToken", disabled)
         self.old.write_text("# modified after native review")
-        self.assertEqual(self.invoke("--snapshot"), {"status": "ready", "scriptStatus": "unknown", "eventStatus": ready})
+        self.assertEqual(self.invoke("--snapshot"), {"status": "ready", "scriptStatus": "unknown",
+                                                     "scriptReason": "script_digest_mismatch", "eventStatus": ready})
         self.old.unlink()
         self.assertEqual(self.invoke("--task-start")["reason"], "feedback_script_missing")
 
@@ -94,6 +95,17 @@ class ConsumerHookReviewTest(unittest.TestCase):
         self.assertEqual((sample["status"], sample["scriptStatus"], sample["reason"]),
                          ("unknown", "current", "probe_timeout"))
         self.assertEqual(set(sample["eventStatus"].values()), {"probe_unavailable"})
+
+    def test_unreadable_definition_and_launch_errors_keep_independent_evidence(self):
+        self.config.write_text("{")
+        sample = review.snapshot_review(self.root)
+        self.assertEqual((sample["reason"], sample["scriptReason"]), ("config_unreadable", "config_unreadable"))
+        self.configure(dict.fromkeys(review.EVENTS, self.current))
+        with (patch.object(review, "codex_binary", return_value="codex"),
+              patch.object(review.subprocess, "Popen", side_effect=PermissionError("private path"))):
+            sample = review.snapshot_review(self.root)
+        self.assertEqual((sample["reason"], sample["scriptStatus"]), ("codex_launch_failed", "current"))
+        self.assertNotIn("private", json.dumps(sample))
 
     def test_partial_host_results_identify_each_event_without_exposing_metadata(self):
         self.configure(dict.fromkeys(review.EVENTS, self.current))
@@ -174,7 +186,7 @@ class ConsumerHookReviewTest(unittest.TestCase):
 
     def test_host_rpc_error_reports_only_a_fixed_reason(self):
         for message, expected in [(b'{"id":2,"error":{"message":"private detail"}}\n', "host_rpc_error"),
-                                  (b'not-json\n', "invalid_host_response")]:
+                                  (b'not-json\n', "invalid_host_response"), (b'', "host_pipe_closed")]:
             process = Mock(stdin=BytesIO(), stdout=BytesIO(message))
             with self.assertRaises(review.HookProbeError) as raised:
                 review.rpc(process, "hooks/list", {}, 2)

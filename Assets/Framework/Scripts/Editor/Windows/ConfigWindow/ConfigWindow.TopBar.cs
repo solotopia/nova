@@ -207,7 +207,6 @@ namespace NovaFramework.Editor
                 return;
             }
             m_Master = newMaster;
-            m_HasSavedChangesPendingExport = false;
             DestroyWorkingCopy();
             if (newMaster != null)
             {
@@ -416,7 +415,6 @@ namespace NovaFramework.Editor
             EditorUtil.Config.SceneDevelopModeWriter.WriteActiveScene(
                 m_Master.CurrentDevelopMode,
                 m_Master.CurrentChannel);
-            m_HasSavedChangesPendingExport = false;
             if (showSuccessDialog)
                 EditorUtility.DisplayDialog("导出成功", $"已成功导出到：\n{assetPath}", "知道了");
             return true;

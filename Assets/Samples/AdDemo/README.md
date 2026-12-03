@@ -10,6 +10,8 @@ Android 和 iOS 共用示例内的 `GoogleMobileAds/Resources/GoogleMobileAdsSet
 
 页面打开时只显示交互区的“登录”按钮，广告渠道、请求、就绪检查、展示及 Banner 控件全部隐藏。点击登录会调用 `Nova.Network.Kit<Login>().Async(string.Empty, string.Empty, false)`；成功后隐藏登录按钮并显示广告控件，失败时保留登录按钮供重试。标题栏与反馈区仍可使用。关闭再打开页面需要重新点击登录；关闭页面不会取消 GameLogin 的身份请求，旧页面的迟到结果不会修改新页面。
 
+登录成功后开放页面广告操作。已启用的 MAX 和独立 AdMob 会在各自初始化成功后后台预加载已配置的全屏广告，预加载可能早于登录按钮出现。 [业务调用与参数](#业务调用与参数)
+
 导入 AdDemo 前，打开 **Nova → Open PlugPals**。按原样使用示例时，在外网仓库的「SDK」分类安装 MAX（`com.solotopia.nova.framework.sdk.max`）、TGA（`com.solotopia.nova.framework.sdk.tga`）、AppsFlyer（`com.solotopia.nova.framework.sdk.appsflyer`）和 Firebase（`com.solotopia.nova.framework.sdk.firebase`），在「业务核心」分类安装 GameLogin（`com.solotopia.nova.framework.kit.network.gamelogin`）。示例的默认配置启用了这四个 SDK，GameLogin 用于页面登录；正式构建还会按示例清单复制 MAX、TGA 和 GameLogin 的 AOT 元数据。`ConfigMaster` / `ConfigRuntime` 的 `LoginKitConfig.LoginCmdName` 使用 `GameAccountLogin`，对应 NetworkCmd 表源、正式 JSON 和生成访问属性中的 `HTTP_POST /v1/user/loginV1`；沿用现有 `GameServer`。Prefab 的 `m_LoginButton` 已绑定 `LoginButton`，广告交互区默认隐藏。广告 SDK 初始化仍由现有预加载流程负责。维护预制体时，登录按钮须正确赋给 `m_LoginButton`，且为 `m_InteractionRoot` 的直接子节点；代码以这个关系互斥显示登录按钮和其他广告控件，不能只新增脚本字段而漏掉 Prefab 绑定。
 
 ## 广告组配置
@@ -33,8 +35,6 @@ iOS 同时测试这两个渠道时，在独立 AdMob 填写 `AppIdIOS`。MAX 如
 在 Android Logcat 或 iOS 控制台筛选 `AD_OBJ_PRICE`，可查看 AdMob 插屏或激励加载时的单次展示价格。例如 `valueMicros=192` 对应 `revenueUSD=0.000192`、`ecpmUSD=0.192`。取不到价格时加载结果填 0。播放后筛选 `原厂收益回调`，用相同的 `format`、`placement`、`loadTicks` 对照 Google 给出的展示收益。两条日志都需要移动端 Player 启用 Nova Debug 日志。[AdMob 加载价与展示收益](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.admob` 包内 `Nova/Doc/AdMobAdPlugin.md#插屏和激励的加载价格`）
 
 MAX Banner 的 `ad_ilrd` 和后台收益协议共用一份累计。当前阈值为 5，前四笔保存，第五笔在 ILRD 派发时用同一批总金额及最后一笔的广告位上报。打点目标全部不可用时保留累计，恢复后随一次 ILRD 派发。派发后清批，网络失败会记录警告。独立 AdMob 收到 Google `OnAdPaid` 后，在本渠道累计 Banner 收益，全屏收益按笔上报。`RevenuePaid` 逐笔通知业务，协议条数按发送批次计算。
-
-全屏广告按钮通过 `RequestChannelAsync` 请求所选渠道，再用 `IsChannelReady` 检查就绪后展示。Banner 的请求按钮会在加载成功后自动显示所选渠道的横幅。
 
 当前 [Editor/ConfigMaster.asset](Editor/ConfigMaster.asset) 的广告全局配置已将 `m_RevenueReportCmdName` 设置为 `AdRevenueReport`。渠道在自己的收益派发入口显式调用基类 `StartRevenueReport`：MAX 为 `TrackMaxAdIlrd`，AdMob 为 `TrackAdMobRevenue`。基类生成稳定的 `report_id`，由 `Services/AdRevenueReportNetService.cs` 发送 `PbNetIAAReportReq`；业务页面无需直接调用网络接口。`RaiseRevenue` / `RaiseRevenueImmediately` 只通知原始收益。
 
@@ -62,14 +62,16 @@ MAX Banner 的 `ad_ilrd` 和后台收益协议共用一份累计。当前阈值�
 
 ## 业务调用与参数
 
+页面登录成功后，选择 MAX 或 AdMob。以插屏为例，点击 `IsReady(Interstitial)` 查询缓存，就绪后可直接点击 `ShowAsync(Interstitial)`。暂未就绪时，可等广告加载事件后再查一次，或点击 `RequestAsync(Interstitial)` 主动加载或等待当前一轮。Banner 首次加载使用 `RequestAsync(Banner)` 按钮。
+
 页面按钮采用以下调用；请求和展示都使用页面本次打开期间的 `m_AdViewCts.Token`：
 
 | 操作 | 当前调用 | 反馈含义 |
 |---|---|---|
 | 打开广告调试器 | `TryOpenChannelDebugger(channel, onError)` | `true` 表示已向所选渠道发出打开请求。AdMob 打开失败时在反馈区显示原厂原因 |
-| 请求激励 / 插屏 / 开屏 | `RequestChannelAsync(channel, format, customProps, token)` | 返回所选渠道本轮的 `AdLoadResult` |
+| 请求激励 / 插屏 / 开屏 | `RequestChannelAsync(channel, format, customProps, token)` | 可复用正在加载的首轮或已就绪的缓存，返回所选渠道的 `AdLoadResult` |
 | 查询激励 / 插屏 / 开屏就绪 | `IsChannelReady(channel, format)` | 查询所选渠道该格式是否可播 |
-| 展示激励 / 插屏 / 开屏 | `ShowChannelAsync(channel, format, customProps, token)` | 调用所选渠道，展示和奖励结果见事件 |
+| 展示激励 / 插屏 / 开屏 | `ShowChannelAsync(channel, format, customProps, token)` | 就绪后直接展示所选渠道的缓存，展示和奖励结果见事件 |
 | 请求 Banner | `RequestBannerAsync(channel, customProps: customProps, ct: token)` | 加载所选渠道的首个 Banner 广告位，成功后自动显示 |
 | 显示 / 隐藏 / 销毁 Banner | `TryShowChannelBanner(channel)` / `HideChannelBanner(channel)` / `DestroyChannelBanner(channel)` | 显示、隐藏或销毁所选渠道的 Banner |
 
@@ -100,7 +102,7 @@ MAX Banner 的 `ad_ilrd` 和后台收益协议共用一份累计。当前阈值�
 | 事件 | payload | 页面观察的实际语义 |
 |---|---|---|
 | `InitResult` | `bool` | 渠道初始化结果的全局通知；Sticky 补发最近结果 |
-| `AdLoaded` | `AdLoadResult` | 一个真实 ID 已加载且可播；Sticky 补发最近成功 |
+| `AdLoaded` | `AdLoadResult` | 启动预加载和业务请求的单广告位加载成功都会进入该事件，Sticky 补发最近结果 |
 | `AdLoadFailed` | `AdLoadResult` | 一个真实 ID 尝试失败；Sticky 补发最近失败 |
 | `ShowCompleted` | `AdResult` | 原厂 displayed 成功；不表示广告已关闭或激励已完成 |
 | `ShowFailed` | `AdResult` | 展示失败，包括全屏 Busy |
@@ -120,6 +122,8 @@ MAX Banner 的 `ad_ilrd` 和后台收益协议共用一份累计。当前阈值�
 ## 验证边界与相关文档
 
 真实填充、展示、收益和奖励结果需要用有效的后台配置在 Android 或 iOS 设备上验证。测试开屏时，启用 AdMob 并填写有效开屏广告位，再在页面选择 AdMob。MAX 的开屏列表为空。[示例 Runtime 配置](Configs/ConfigRuntime.asset)
+
+验证启动预加载时，在启用 Nova Debug 日志的 Player 上冷启动，查看所选渠道是否有 `reason=StartupPreload` 的全屏请求。登录并执行就绪查询，就绪后直接播放，整个过程可跳过全屏广告的 `RequestAsync` 按钮。检查启动时没有 Banner 请求，再点击 `RequestAsync(Banner)` 核对该次加载和显示。
 
 - [广告聚合文档索引](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/INDEX.md`）
 - [广告聚合配置与统一间隔](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/AdPluginConfig.md`）

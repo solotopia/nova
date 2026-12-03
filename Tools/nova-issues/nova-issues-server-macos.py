@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import syslog
 
 
 SERVICE_DIR = Path(__file__).resolve().parent
@@ -77,10 +78,17 @@ def main():
         """确认占用端口的是当前仓库启动的 Nova Issues。"""
         return matches_issues_process(pid, process, script)
 
+    def log_action(message):
+        # 独立于服务的日志文件；可用目标 PID 和版本核对是否由部署触发。
+        try:
+            syslog.syslog(syslog.LOG_NOTICE, f"{ISSUES_LABEL} 部署请求：{message}。目标版本={revision[:12]}。")
+        except (OSError, ValueError):
+            pass
+
     # 旧版安装沿用其 PATH，其他配置逐项核对。
     macos_launchd.install_service(
         config, "0.0.0.0", ISSUES_PORT, matches_process,
-        check_version=lambda: check_revision(revision), keep_installed_path=True,
+        check_version=lambda: check_revision(revision), keep_installed_path=True, on_action=log_action,
     )
     print(f"nova-issues-server 运行版本 {revision[:12]}。", flush=True)
 

@@ -26,7 +26,7 @@ namespace NovaFramework.Editor
             ConfigMasterSO expectedMaster = m_Master;
             EditorApplication.delayCall += () =>
             {
-                if (!ReferenceEquals(expectedMaster, m_Master)) return;
+                if (this == null || IsClosePromptSuspended || !m_IsDirty || !ReferenceEquals(expectedMaster, m_Master)) return;
                 EditorUtility.DisplayDialog(
                     writeStarted ? "配置保存未完成" : "配置未保存",
                     writeStarted
@@ -36,86 +36,27 @@ namespace NovaFramework.Editor
             };
         }
 
-        /// <summary>
-        /// 窗口关闭时提醒保存或导出的统一入口。
-        /// 未保存时提供“取消 / 仅保存 / 保存并导出”；取消恢复窗口及草稿，不写配置或导出，
-        /// 选择“仅保存”后本次关闭不再追问导出。
-        /// 已手动保存但尚未导出时，仅询问是否立即导出。
-        /// </summary>
-        private void HandleCloseReminder()
+        /// <summary>原生关窗只保存设计态配置；提交失败时宿主会复查脏标并保留当前窗口。</summary>
+        public override void SaveChanges()
         {
-            if (m_Master == null) return;
-            if (m_IsDirty)
+            if (m_IsDirty && !CommitWorkingCopyToAsset(false))
             {
-                int choice = EditorUtility.DisplayDialogComplex(
-                    "配置修改尚未完成",
-                    "你修改了配置，但还没有保存。\n\n" +
-                    "仅保存：保存本次修改，暂不更新游戏运行配置。\n" +
-                    "保存并导出：保存修改，并立即更新游戏运行配置。\n" +
-                    "取消：不保存、不导出，返回配置页面继续编辑。",
-                    "保存并导出",
-                    "取消",
-                    "仅保存");
-                if (choice == 1)
-                {
-                    ReopenAfterFailedCloseExport(true);
-                    return;
-                }
-                bool saveAndExport = choice == 0;
-                if (!CommitWorkingCopyToAsset(false))
-                {
-                    ReopenAfterFailedCloseExport(true);
-                    return;
-                }
-                if (saveAndExport && !TryExport(false)) ReopenAfterFailedCloseExport();
+                // 宿主在回调返回后立即读取脏标，即使保存期间发生资源刷新也要阻止本次关闭。
+                if (!hasUnsavedChanges) hasUnsavedChanges = true;
                 return;
             }
-
-            if (!m_HasSavedChangesPendingExport) return;
-            bool export = EditorUtility.DisplayDialog(
-                "配置尚未导出",
-                "修改已经保存，但还没有更新到游戏运行配置。是否现在导出？",
-                "导出",
-                "暂不导出");
-            if (export && !TryExport(false)) ReopenAfterFailedCloseExport();
+            base.SaveChanges();
         }
 
-        /// <summary>
-        /// 关窗取消或联动保存、导出未完成时，在销毁流程结束后的下一次 Editor 更新恢复配置窗口。
-        /// preserveWorkingCopy 为 true 时保留未保存草稿，不写入真实配置资产。
-        /// </summary>
-        private void ReopenAfterFailedCloseExport(bool preserveWorkingCopy = false)
+        /// <summary>丢弃草稿；若其它窗口取消整体关闭，本窗口仍可继续编辑真实资产的副本。</summary>
+        public override void DiscardChanges()
         {
-            ConfigMasterSO master = m_Master;
-            PlatformType platform = m_EditingPlatform;
-            ChannelType channel = m_Master.CurrentChannel;
-            DevelopMode developMode = m_Master.CurrentDevelopMode;
-            LeftTreeItem selectedItem = m_SelectedItem;
-            System.Type selectedPluginType = m_SelectedPluginType;
-            bool hadPendingExport = m_HasSavedChangesPendingExport;
-            ConfigMasterSO workingCopySnapshot = preserveWorkingCopy && m_WorkingCopy != null
-                ? Instantiate(m_WorkingCopy)
-                : null;
-            EditorApplication.delayCall += () =>
-            {
-                ConfigWindow window = OpenConfigSection(
-                    master, platform, channel, developMode, selectedItem, selectedPluginType);
-                if (workingCopySnapshot != null)
-                {
-                    if (window.m_WorkingCopy != null)
-                    {
-                        EditorUtility.CopySerialized(workingCopySnapshot, window.m_WorkingCopy);
-                        window.m_MasterSO?.Update();
-                        window.m_IsDirty = true;
-                        window.m_HasSavedChangesPendingExport = hadPendingExport;
-                    }
-                    DestroyImmediate(workingCopySnapshot);
-                }
-                else
-                {
-                    window.m_HasSavedChangesPendingExport = true;
-                }
-            };
+            m_HasPendingSave = false;
+            m_HasPendingCoordSwitch = false;
+            DestroyWorkingCopy();
+            if (m_Master != null) RebuildWorkingCopy();
+            m_IsDirty = false;
+            base.DiscardChanges();
         }
 
         /// <summary>

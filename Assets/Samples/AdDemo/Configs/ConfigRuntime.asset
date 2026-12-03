@@ -29,12 +29,12 @@ MonoBehaviour:
   Platform: 1
   Channel: 2
   EnabledSDKConfigs:
-  - rid: 4910429508207378946
-  - rid: 4910429508207378947
-  - rid: 4910429508207378948
-  - rid: 4910429508207378949
+  - rid: 4801413394870304967
+  - rid: 4801413394870304968
+  - rid: 4801413394870304969
+  - rid: 4801413394870304970
   EnabledKitConfigs:
-  - rid: 4910429508207378950
+  - rid: 4801413394870304971
   HybridConfigs:
     GameEntranceProcedureName: ProcedurePreload
     AotMetadataDlls:
@@ -67,7 +67,7 @@ MonoBehaviour:
   references:
     version: 2
     RefIds:
-    - rid: 4910429508207378946
+    - rid: 4801413394870304967
       type: {class: AppsFlyerPluginConfig, ns: NovaFramework.SDK.AppsFlyerPlugin.Runtime, asm: NovaFramework.SDK.AppsFlyerPlugin.Runtime}
       data:
         m_DevKey: YOUR_APPSFLYER_DEV_KEY
@@ -77,7 +77,7 @@ MonoBehaviour:
         m_OneLinkFallbackName: YOUR_ONELINK_SUBDOMAIN
         m_OneLinkPathPrefix: /YOUR_ONELINK_PATH
         m_ReportCmdName: AppsFlyerReport
-    - rid: 4910429508207378947
+    - rid: 4801413394870304968
       type: {class: TGAPluginConfig, ns: NovaFramework.SDK.TGAPlugin.Runtime, asm: NovaFramework.SDK.TGAPlugin.Runtime}
       data:
         m_AppID: YOUR_TGA_APP_ID
@@ -88,13 +88,13 @@ MonoBehaviour:
         m_ReportCmdName: TGAReport
         m_IsTestUser: 1
         m_AssignDeviceIdToDistinctId: 0
-    - rid: 4910429508207378948
+    - rid: 4801413394870304969
       type: {class: AdPluginConfig, ns: NovaFramework.SDK.AdPlugin.Runtime, asm: NovaFramework.SDK.AdPlugin.Runtime}
       data:
         m_ChannelConfigs:
           m_Items:
-          - rid: 4910429508207378951
-          - rid: 4910429508207378952
+          - rid: 4801413394870304972
+          - rid: 4801413394870304973
           m_EnableBidding: 1
           m_BannerIlrdInterval: 5
           m_MuteAd: 0
@@ -106,7 +106,7 @@ MonoBehaviour:
           - 32
         m_CountryCodeWaitTimeoutSeconds: 5
         m_RevenueReportCmdName: AdRevenueReport
-    - rid: 4910429508207378949
+    - rid: 4801413394870304970
       type: {class: FirebasePluginConfig, ns: NovaFramework.SDK.FirebasePlugin.Runtime, asm: NovaFramework.SDK.FirebasePlugin.Runtime}
       data:
         m_ReportCmdName: FirebaseReport
@@ -114,12 +114,12 @@ MonoBehaviour:
         m_PushFlushIntervalSeconds: 100
         m_PushFlushBatchSize: 5
         m_AutoRequestNotificationPermission: 1
-    - rid: 4910429508207378950
+    - rid: 4801413394870304971
       type: {class: LoginKitConfig, ns: NovaFramework.Kit.Network.GameLogin.Runtime, asm: NovaFramework.Kit.Network.GameLogin.Runtime}
       data:
         m_LoginCmdName: GameAccountLogin
         m_DeleteCmdName: 
-    - rid: 4910429508207378951
+    - rid: 4801413394870304972
       type: {class: MaxAdChannelConfig, ns: NovaFramework.SDK.MaxAdPlugin.Runtime, asm: NovaFramework.SDK.MaxAdPlugin.Runtime}
       data:
         m_Enabled: 1
@@ -137,7 +137,7 @@ MonoBehaviour:
         m_LogEnable: 1
         m_CreativeDebuggerEnabled: 1
         m_MediationDebuggerEnabled: 0
-    - rid: 4910429508207378952
+    - rid: 4801413394870304973
       type: {class: AdMobAdChannelConfig, ns: NovaFramework.SDK.AdMobAdPlugin.Runtime, asm: NovaFramework.SDK.AdMobAdPlugin.Runtime}
       data:
         m_Enabled: 0

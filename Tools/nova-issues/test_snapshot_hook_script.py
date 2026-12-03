@@ -32,10 +32,28 @@ class SnapshotHookScriptTest(unittest.TestCase):
              {"codex_hook_review": "disabled", "codex_hook_script": "current"}),
             ({"status": "unknown", "scriptStatus": "missing"},
              {"codex_hook_review": "unknown", "codex_hook_script": "missing"}),
+            ({"status": "ready", "scriptStatus": "unknown", "scriptReason": "script_digest_mismatch"},
+             {"codex_hook_review": "ready", "codex_hook_script": "unknown",
+              "codex_hook_evidence": {"script": "script_digest_mismatch"}}),
         ]:
             with self.subTest(response=response), agent.ledger(self.folder) as db:
                 script.write_text(f"print({json.dumps(response)!r})\n", encoding="utf-8")
                 self.assertEqual(agent.snapshot_hook_review(self.root, db), expected)
+
+    def test_early_probe_exit_shares_only_classified_failure_or_exit_code(self):
+        agent = fixtures.agent
+        script = self.root / "Packages" / agent.FRAMEWORK / "Agents/Tools/nova_hook_review.py"
+        script.parent.mkdir()
+        for text, expected in [
+            ("raise ModuleNotFoundError(\"No module named '_sqlite3'\")", {"review": "python_sqlite_unavailable"}),
+            ("raise SystemExit(23)", {"review": "probe_exit_nonzero", "exit": "23"}),
+            ("print('private output')", {"review": "invalid_response"}),
+        ]:
+            with self.subTest(text=text), agent.ledger(self.folder) as db:
+                script.write_text(text, encoding="utf-8")
+                sample = agent.snapshot_hook_review(self.root, db)
+                self.assertEqual(sample["codex_hook_evidence"], dict(expected, script="probe_unavailable"))
+                self.assertTrue(agent.valid_hook_evidence(sample["codex_hook_evidence"], sample))
 
     def test_script_change_queues_once_and_retries_original_snapshot_after_upgrade(self):
         """同状态复查去重，旧服务只留队，新服务接收原编号、正文和采样时间。"""

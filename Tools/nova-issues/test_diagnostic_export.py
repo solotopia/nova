@@ -190,6 +190,52 @@ class DiagnosticExportTest(unittest.TestCase):
             self.assertNotIn(previous, summary)
         self.assertTrue(any(row["data"].get("provider_code") == 19024 for row in sections["reports"]))
 
+    def test_snapshot_reasons_match_detail_and_download_without_disclosing_names(self):
+        snapshot = {"unity": "6000.4", "point_in_time": True, "packages": [], "coverage": {}, "tools": {}}
+        self.report("snapshot", snapshot | {"codex_hook_review": "unknown", "codex_hook_evidence": {"review": "not_discovered"},
+                    "codex_hook_events": dict.fromkeys(HOST_EVENTS, "project_untrusted"), "codex_hook_script": "current"})
+        older_workspace = self.workspace
+        self.workspace = uuid.uuid4().hex
+        new = self.report("snapshot", snapshot | {"gitlab_identity": {"primary_system": "publickey_denied"},
+                    "codex_hook_script": "unknown", "codex_hook_review": "unknown", "codex_hook_evidence": {
+                        "review": "probe_exit_nonzero", "exit": "23", "script": "script_digest_mismatch"}})
+        self.workspace = uuid.uuid4().hex
+        self.report("snapshot", snapshot | {"git_user_name": "Private Git Name", "gitlab_username": "verified.private.account",
+                    "gitlab_identity": {"primary_system": "verified"}})
+        _, page, _ = self.service.http(self.route.replace("/diagnostics.md", "/snapshots"), headers=self.session)
+        details = {s["workspace"]: s["diagnosis"] for s in page["snapshots"]}
+        self.assertNotIn("reporter", details[self.workspace])
+        self.assertIn("未信任该工程", details[older_workspace]["review"])
+        self.assertNotIn("未返回足够", details[older_workspace]["review"])
+        self.assertIn("退出码 23", details[new["workspace"]]["review"])
+        self.assertIn("摘要不符", details[new["workspace"]]["script"])
+        body, sections, _ = self.download()
+        self.assertNotIn("verified.private.account", body)
+        self.assertNotIn("Private Git Name", body)
+        self.assertIn("本次快照未上报工程的 Git 名称", body)
+        self.assertEqual([r["workspace"] for r in sections["reports"] if r["data"].get("git_user_name_reported")],
+                         [self.workspace])
+        for row in sections["workspaces"]:
+            self.assertEqual(row["last_snapshot"]["diagnosis"], details[row["workspace"]])
+
+    def test_rejects_raw_or_contradictory_snapshot_diagnostics(self):
+        base = {"framework": "0.7.23", "unity": "6000.4", "point_in_time": True,
+                "packages": [], "tools": {}, "coverage": {}}
+        for fields in (
+            {"gitlab_identity": {"check": "unknown raw message"}},
+            {"gitlab_identity": {"primary_system": "verified"}},
+            {"gitlab_username": "borrowed", "gitlab_identity": {"check": "health_unavailable"}},
+            {"gitlab_username": "someone", "gitlab_identity": {"primary_system": "verified", "alternate_system": "timeout"}},
+            {"gitlab_identity": {"primary_system": "publickey_denied", "alternate_git": "timeout"}},
+            {"codex_hook_review": "unknown", "codex_hook_evidence": {"review": "probe_failed", "exit": "1"}},
+            {"codex_hook_review": "unknown", "codex_hook_evidence": {"review": "probe_exit_nonzero", "exit": "9999999999"}},
+            {"codex_hook_script": "current", "codex_hook_evidence": {"script": "script_unreadable"}},
+        ):
+            event = {"version": 1, "id": uuid.uuid4().hex, "workspace": self.workspace,
+                     "observed_at": self.stamp, "kind": "snapshot", "data": base | fields}
+            with self.subTest(fields=fields):
+                self.assertEqual(self.service.ingest(event)[0], 400)
+
     def test_old_unknown_and_empty_measured_ledger_stay_distinct_across_workspaces(self):
         base = {"unity": "6000.4", "point_in_time": True, "packages": [], "tools": {}, "coverage": {}}
         self.report("snapshot", base | {"codex_hook_review": "unknown", "codex_hooks": "pending",

@@ -3,15 +3,18 @@
 import concurrent.futures
 from contextlib import closing, contextmanager
 from datetime import datetime
+import errno
 import gzip
 import http.client
 import importlib.util
 import hashlib
+import io
 import json
 import shutil
 import os
 from pathlib import Path
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -20,7 +23,7 @@ import threading
 import time
 import unittest
 from urllib.parse import urlencode
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 from build_usage_descriptions import FRAMEWORK_ROOT, build_descriptions, build_module_names
@@ -98,7 +101,7 @@ class HookReviewTest(unittest.TestCase):
                 self.assertEqual(probe.call_count, 2)
                 probe.side_effect = ValueError("Codex timed out")
                 self.assertEqual(hook_review.snapshot_review(root), {"status": "unknown", "scriptStatus": "missing",
-                                 "reason": "probe_failed", "eventStatus": dict.fromkeys(hook_review.EVENT_KEYS.values(), "probe_unavailable")})
+                                 "reason": "invalid_host_response", "eventStatus": dict.fromkeys(hook_review.EVENT_KEYS.values(), "probe_unavailable")})
 
     def test_feedback_reminder_blocks_until_decision_and_repeats_on_later_days_or_upgrade(self):
         """暂缓只放行当日的当前版本，未收到决定、跨天和升级都继续阻塞。"""
@@ -605,6 +608,117 @@ class IssuesTest(unittest.TestCase):
             modules = {row["module"]: row for row in self.database.project_detail("project-a")["project_module_evidence"]}
             self.assertEqual(modules["table"]["last_success"], expired_batch["observed_at"])
 
+    @unittest.skipUnless(os.name == "posix", "验证服务收到 POSIX 停止信号后的日志")
+    def test_lifecycle_logs_cover_database_startup_failure_and_graceful_exit(self):
+        directory = self.base / "child"
+        directory.mkdir()
+        accounts = directory / "accounts.json"
+        accounts.write_text(json.dumps({user: {"salt": salt.hex(), "hash": hashed.hex()}
+                                        for user, (salt, hashed) in self.accounts.items()}))
+        args = [sys.executable, "-B", str(Path(__file__).with_name("serve.py")), "--port", "0",
+                "--accounts", str(accounts), "--data-dir", str(directory), "--gitlab-ssh-host", ""]
+        db = directory / "nova-issues.sqlite3"
+        db.write_bytes(b"test invalid sqlite" * 128)
+        failed = subprocess.run(args, capture_output=True, text=True, timeout=10)
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("打开并初始化数据库", failed.stderr)
+        self.assertIn("主库", failed.stderr)
+        self.assertIn("出错位置", failed.stderr)
+        self.assertNotIn("listening on", failed.stdout)
+        db.unlink()
+        stdout = directory / "child.out.log"
+        with stdout.open("w") as output, subprocess.Popen(args, stdout=output, stderr=subprocess.PIPE, text=True) as child:
+            try:
+                deadline = time.monotonic() + 5
+                while "listening on" not in stdout.read_text():
+                    self.assertIsNone(child.poll(), "测试服务启动失败")
+                    self.assertLess(time.monotonic(), deadline, "测试服务没有就绪")
+                    time.sleep(.02)
+                child.send_signal(signal.SIGTERM)
+                _, errors = child.communicate(timeout=5)
+                self.assertEqual(child.returncode, 0, errors)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        log = stdout.read_text()
+        for expected in (str(db), "Python=", "SQLite=", "revision=", "收到停止请求（SIGTERM）", "服务已退出，原因=SIGTERM"):
+            self.assertIn(expected, log)
+
+    def test_maintenance_retries_when_both_backup_and_error_log_fail(self):
+        worker = self.server.maintenance
+        full_log = Mock()
+        full_log.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        output = io.StringIO()
+        os_log = Mock()
+        os_log.syslog.side_effect = OSError(errno.ENOSPC, "system log also full")
+        intervals = []
+
+        def skip_interval(seconds):
+            intervals.append(seconds)
+            if len(intervals) == 2:
+                worker.stop.set()
+
+        with patch("maintenance.check_backup", side_effect=[sqlite3.OperationalError("disk I/O error"), None]), \
+                patch("maintenance.sys.stderr", full_log), patch("maintenance.sys.stdout", output), \
+                patch.dict(sys.modules, {"syslog": os_log}), patch.object(worker.stop, "wait", side_effect=skip_interval):
+            worker.start()
+            worker.thread.join(timeout=5)
+            self.assertFalse(worker.thread.is_alive())
+        full_log.flush.assert_called_once()
+        self.assertEqual(len(intervals), 2)
+        status = self.http("/health")[1]["database_maintenance"]
+        self.assertGreater(status["last_success"], 0)
+        self.assertEqual(status["failures"], 0)
+        self.assertEqual((status["last_error"]["stage"], status["last_error"]["code"]), ("校验新备份", "SQLITE_IOERR"))
+        self.assertFalse(status["last_error"]["error_log_written"])
+        self.assertGreaterEqual(status["last_error"]["recovered_at"], status["last_error"]["at"])
+        self.assertIn("本次重试已恢复", output.getvalue())
+        self.assertIn("补记曾未能写入错误日志的故障", output.getvalue())
+        self.assertIn("主库", output.getvalue())
+        self.assertIn("WAL", output.getvalue())
+        self.assertIn("maintenance.py:", output.getvalue())
+        if sys.platform == "darwin":
+            os_log.syslog.assert_called_once()
+            self.assertIn("ENOSPC", os_log.syslog.call_args.args[1])
+
+    def test_database_request_errors_are_logged_without_query_or_credentials_and_rate_limited(self):
+        output = io.StringIO()
+        example = self.sample_issue()
+        with patch("serve.sys.stderr", output), patch.object(self.database, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
+            for _ in range(2):
+                self.assertEqual(self.ingest(example)[0], 503)
+            self.assertEqual(self.http("/health?private-parameter")[0], 503)
+        written = output.getvalue()
+        self.assertEqual(written.count("项目上报返回 HTTP 503"), 1)
+        self.assertIn("健康检查返回 HTTP 503", written)
+        self.assertIn("SQLITE_IOERR", written)
+        for private in ("private-parameter", self.project_token, example["id"], example["data"]["summary"]):
+            self.assertNotIn(private, written)
+
+    def test_health_keeps_first_disk_failure_even_if_maintenance_state_cannot_be_written_or_read(self):
+        worker = self.server.maintenance
+        with self.database.connect() as db:
+            db.execute("""CREATE TRIGGER refuse_failure_counter BEFORE UPDATE OF failures ON database_maintenance
+                          BEGIN SELECT RAISE(FAIL,'simulated status write failure'); END""")
+        log = io.StringIO()
+        with patch("maintenance.shutil.disk_usage", return_value=Mock(free=0)), patch("maintenance.sys.stderr", log), \
+                patch.object(worker.stop, "wait", side_effect=lambda _: worker.stop.set()):
+            worker.run()
+        self.assertIn("新备份预计需要", log.getvalue())
+        self.assertIn("保存维护结果也失败", log.getvalue())
+        self.assertIn("pid=", log.getvalue())
+        with patch.object(self.database, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
+            code, health, _ = self.http("/health")
+        self.assertEqual((code, health["status"]), (503, "degraded"))
+        status = health["database_maintenance"]
+        self.assertIsNone(status["failures"])
+        self.assertEqual(status["status_read_error"], "SQLITE_IOERR")
+        self.assertEqual(status["last_error"]["code"], "ENOSPC")
+        self.assertTrue(status["last_error"]["data_volume_full"])
+        self.assertGreater(status["last_error"]["at"], 0)
+        self.assertIn("status_write_error", status["last_error"])
+        self.assertNotIn(str(self.base), str(health))
+
     def test_daily_maintenance_retries_without_archiving_after_backup_failure(self):
         stamp = int(time.time())
         age = stamp - 45 * 86400
@@ -655,8 +769,8 @@ class IssuesTest(unittest.TestCase):
             return event
 
         snap = {"packages": [], "tools": {}, "coverage": {}, "unity": "6000.4.2f1"}
-        report("snapshot", stamp - 500, **snap, gitlab_username="alpha", operating_system="windows")
-        report("snapshot", stamp - 10, **snap, gitlab_username="beta", operating_system="linux")
+        report("snapshot", stamp - 500, **snap, git_user_name="@alpha", gitlab_username="different", operating_system="windows")
+        report("snapshot", stamp - 10, **snap, git_user_name="beta", operating_system="linux")
         play = {"stage": "editor-module", "step": "table", "outcome": "success", "unity": "unknown"}
         event = report("implementation", stamp, **play, calls=4,
                        call_times=[stamp - 86405, stamp - 20, stamp, stamp])
@@ -687,11 +801,12 @@ class IssuesTest(unittest.TestCase):
         self.assertEqual(len(timeline()), 4)
         status, choices, _ = self.http(f"{route}-options?days=1&through={receipt}", headers=session)
         self.assertEqual(status, 200, choices)
-        self.assertCountEqual(choices["options"]["reporter"], ["alpha", "beta"])
+        self.assertCountEqual(choices["options"]["reporter"], ["@alpha", "beta"])
         self.assertCountEqual(choices["options"]["os"], ["windows", "linux"])
         analysis = f"/api/maintainer/usage-analysis?through={receipt}&operation=editor-module"
         for conditions, counts in (
-                ("days=1&reporter=alpha&reporter=beta", (1, 3)),
+                ("days=1&reporter=@alpha&reporter=beta", (1, 3)),
+                ("days=1&reporter=alpha", (0, 0)),
                 ("days=1&reporter=beta&os=windows", (0, 0)),
                 ("days=1&exclude_reporter=@ALPHA&unity=6000.4.2f1&os=linux", (1, 2)),
                 ("days=7&reporter=&os=&unity=", (1, 1)),
@@ -703,7 +818,7 @@ class IssuesTest(unittest.TestCase):
                 self.assertEqual((filtered["total"], filtered["play_calls"]), counts)
                 self.assertEqual([(row["count"], row["play_calls"]) for row in filtered["project_modules"]],
                                  [counts] if counts[0] else [])
-        report("snapshot", stamp - 1, **snap, gitlab_username="late", operating_system="windows")
+        report("snapshot", stamp - 1, **snap, git_user_name="late", operating_system="windows")
         self.assertEqual(self.http(analysis + "&reporter=late", headers=session)[1]["total"], 0)
         for outcome in ("failed", "cancelled"):
             report("implementation", stamp, stage="config-load", outcome=outcome, unity="unknown")
@@ -733,10 +848,10 @@ class IssuesTest(unittest.TestCase):
             status, body, _ = self.ingest(event, project, tokens[project])
             self.assertEqual(status, 201, body)
 
-        for project, user, system, unity in (("project-a", "alice", "windows", "6000.4.2f1"),
+        for project, user, system, unity in (("project-a", "小林 Alice", "windows", "6000.4.2f1"),
                                              ("project-b", "bob", "linux", "6000.4.3f1")):
             report(project, "snapshot", stamp - 100, packages=[], coverage={}, tools={}, framework="0.7.20",
-                   gitlab_username=user, operating_system=system, unity=unity)
+                   git_user_name=user, operating_system=system, unity=unity)
         report("project-a", "implementation", stamp, stage="editor-module", step="table", outcome="success",
                framework="0.7.20", unity="unknown", calls=12)
         skill = {"module": "router", "source": "codex", "entry": "skill", "framework": "0.7.2",
@@ -752,7 +867,7 @@ class IssuesTest(unittest.TestCase):
             "project": ["project-a", "project-b", "project-a"], "module": ["router", "table"],
             "operation": ["editor-module", "nova-project-router"], "source": ["codex", "editor"],
             "entry": ["skill", "play"], "outcome": ["success", "executed"], "framework": ["0.7.2", "0.7.20"],
-            "unity": ["6000.4.2f1", "6000.4.3f1"], "reporter": ["alice", "bob"], "os": ["linux", "windows"],
+            "unity": ["6000.4.2f1", "6000.4.3f1"], "reporter": ["小林 Alice", "bob"], "os": ["linux", "windows"],
         }
         scope = {"days": 1, "through": baseline}
         status, data, _ = self.http(f"{route}-options?" + urlencode(scope), headers=session)
@@ -773,8 +888,8 @@ class IssuesTest(unittest.TestCase):
         self.assertEqual([row["project_id"] for row in first + second], ["project-a"] * 12 + ["project-b"])
         self.assertEqual(len({(row["activity_id"], row["call_index"]) for row in first + second}), 13)
         self.assertEqual(timeline(1, framework=["0.7.2"])[1], 1)
-        self.assertEqual(timeline(1, reporter=["alice"], os=["linux"]), ([], 0))
-        self.assertEqual(timeline(1, exclude_reporter=["@ALICE"], exclude_operation=["nova-project-router-extra"]),
+        self.assertEqual(timeline(1, reporter=["小林 Alice"], os=["linux"]), ([], 0))
+        self.assertEqual(timeline(1, exclude_reporter=["小林 ALICE"], exclude_operation=["nova-project-router-extra"]),
                          ([second[-1]], 1))
         self.assertEqual(timeline(1, exclude_module=["router", "table"]), ([], 0))
         self.assertEqual(timeline(1, exclude_os=["linux"], exclude_source=["editor"]), ([], 0))
@@ -945,11 +1060,11 @@ class IssuesTest(unittest.TestCase):
         route = "/api/maintainer/usage-timeline"
         status, choices, _ = self.http(route + "-options", headers=session)
         self.assertEqual(status, 200, choices)
-        self.assertCountEqual(choices["options"]["reporter"], ["", "at-the-time"])
+        self.assertCountEqual(choices["options"]["reporter"], ["", "Older Git signature"])
         status, result, _ = self.http(route + "?match=exact&entry=inspector&reporter=", headers=session)
         self.assertEqual(status, 200, result)
         self.assertEqual([r["observed_at"] for r in result["usage-timeline"]],
-                         [no_snapshot["observed_at"], legacy["observed_at"]])
+                         [no_snapshot["observed_at"], matched["observed_at"]])
         self.assertEqual(occurrences("play"), [matched | {
             "observed_at": stamp - 30, "play_calls": 9, "unity": "6000.4.3f1",
         }])
@@ -3123,10 +3238,10 @@ class IssuesTest(unittest.TestCase):
                     with agent.ledger(folder) as db:
                         for _ in range(2):
                             agent.handle_hook(root, db, self.event("SessionStart"))
-                return "dev"
+                return "工程 Git 名称"
             with (patch.object(sys, "stdin") as stdin, patch.object(agent, "now", return_value=start + offset),
                   patch.object(sys, "argv", ["nova_issues_agent.py", "--project", str(root), "editor"]),
-                  patch.object(agent, "gitlab_username", side_effect=lookup) as username, patch.object(agent, "wake"),
+                  patch.object(agent, "git_user_name", side_effect=lookup) as username, patch.object(agent, "wake"),
                   patch.object(agent, "snapshot_hook_review", wraps=agent.snapshot_hook_review) as review):
                 stdin.buffer.read.return_value = json.dumps(payload).encode()
                 self.assertEqual(agent.main(), 0)
@@ -3143,7 +3258,7 @@ class IssuesTest(unittest.TestCase):
             capture(10800, sample)
         capture(14400, sample | {"point_in_time": True, "observed_at": start + 14400,
                                  "capture_started_at": start + 14399, "coverage": {"codex": "observed"},
-                                 "codex_hook_review": "disabled", "gitlab_username": "captured"})
+                                 "codex_hook_review": "disabled", "git_user_name": "原现场名称"})
         with agent.ledger(folder) as db:
             self.assertEqual(agent.state(db, "codex_hook_runs"), 3)
             snaps = [json.loads(row[0]) for row in db.execute(
@@ -3153,7 +3268,7 @@ class IssuesTest(unittest.TestCase):
             self.assertEqual([row["data"]["codex_hook_review"] for row in snaps], ["ready"] * 4 + ["disabled"])
             self.assertEqual([row["data"]["capture_started_at"] for row in snaps],
                              [start, start + 3600, start + 7200, start + 10800, start + 14399])
-            self.assertEqual(snaps[-1]["data"]["gitlab_username"], "captured")
+            self.assertEqual(snaps[-1]["data"]["git_user_name"], "原现场名称")
             self.assertTrue(all(not row["data"]["tools"] for row in snaps[:-1]))
 
     def test_delayed_editor_snapshot_keeps_its_original_time_and_only_its_own_values(self):
@@ -3164,7 +3279,7 @@ class IssuesTest(unittest.TestCase):
                    "codex_hook_review": "ready"}
         with agent.ledger(folder) as db:
             agent.save(db, "editor", {"at": sampled + 5, "enabled": ["Later"], "tools": {"codex": {"state": "observed"}}})
-            agent.editor_event(root, db, payload, gitlab_name="later-user")
+            agent.editor_event(root, db, payload, host_sample={"git_user_name": "后来的名字"})
             saved = json.loads(db.execute("SELECT payload FROM outbox").fetchone()[0])
             self.assertEqual(saved["observed_at"], sampled)
             self.assertEqual(saved["data"], {"framework": "unknown", "unity": "unknown", "packages": [], "tools": {},
@@ -3203,101 +3318,93 @@ class IssuesTest(unittest.TestCase):
                          {row["id"]: json.loads(row["payload"])["data"] for row in queued})
         self.assertEqual(snapshots[0]["data"]["application_identifiers"], {"Android": "com.fixture.newgame", "iOS": "com.fixture.ios"})
 
-    def test_gitlab_ssh_lookup_uses_company_host_even_when_project_is_hosted_elsewhere(self):
-        self.server.gitlab_ssh_host = "gitlab.example.test"
-        with (patch.object(agent, "REPORT_SERVER", self.url), patch.object(agent.shutil, "which", return_value="ssh"),
-              patch.object(agent, "run_readonly") as run):
-            for origin, ssh_code, greeting, expected, port in (
-                (b"git@gitlab.example.test:group/game.git", 0, b"Welcome to GitLab, @dev.one!\r\n", "dev.one", None),
-                (b"ssh://git@gitlab.example.test:2222/group/game.git", 0, b"Welcome to GitLab, @dev-two!\n", "dev-two", "2222"),
-                (b"https://gitlab.example.test/group/game.git", 0, b"Welcome to GitLab, @dev3!\n", "dev3", None),
-                (b"ssh://git@other.example.test:2222/group/game.git", 0, b"Welcome to GitLab, @dev4!\n", "dev4", None),
-                (None, 0, b"Welcome to GitLab, @dev5!\n", "dev5", None),
-                (b"git@gitlab.example.test:group/game.git", 255, b"Welcome to GitLab, @dev.one!\n", "", None),
-                (b"git@gitlab.example.test:group/game.git", 0, b"Welcome to GitLab, deploy key!\n", "", None),
-            ):
-                with self.subTest(origin=origin, ssh_code=ssh_code, greeting=greeting):
-                    run.side_effect = [subprocess.CompletedProcess([], 0 if origin else 2, origin or b"", b""),
-                                       subprocess.CompletedProcess([], ssh_code, greeting, b"")]
-                    self.assertEqual(agent.gitlab_username(self.base), expected)
-                    (command, _), options = run.call_args
-                    self.assertEqual(command[-1], "git@gitlab.example.test")
-                    self.assertIn("BatchMode=yes", command)
-                    self.assertIn("StrictHostKeyChecking=yes", command)
-                    self.assertEqual(options["timeout"], 4)
-                    self.assertEqual(command[command.index("-p") + 1] if "-p" in command else None, port)
-            with patch.object(agent, "automatic_report_health", return_value={"gitlab_username_reporting": True}):
-                run.reset_mock()
-                self.assertEqual(agent.gitlab_username(self.base), "")
-                run.assert_not_called()
+    def test_git_user_name_reads_effective_config_without_remote_or_email(self):
+        root, _ = self.fixture_project()
+        global_config = self.base / "global.gitconfig"
+        global_config.write_text("[user]\n    name = 全局 Alice\n", encoding="utf-8")
+        with (patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config), "GIT_CONFIG_NOSYSTEM": "1"}),
+              patch.object(agent, "automatic_report_health") as health):
+            self.assertEqual(agent.git_user_name(root), "全局 Alice")
+            git(root, "config", "--local", "user.name", "项目 Bob")
+            git(root, "config", "--local", "user.email", "fixture@example.test")
+            self.assertEqual(agent.git_user_name(root), "项目 Bob")
+            git(root, "config", "--local", "--unset", "user.name")
+            global_config.write_text("", encoding="utf-8")
+            self.assertEqual(agent.git_user_name(root), "")
+            health.assert_not_called()
+        for unsafe in ("line\nsecond", "blocked\ttext", "/Users/private/file", "secret=example"):
+            with self.subTest(unsafe=unsafe):
+                self.assertEqual(agent.safe_git_user_name(unsafe), "")
 
-    def test_company_gitlab_uses_primary_before_alternate_regardless_of_origin(self):
-        primary, alternate = "git.solotopia.net", "gitlab.int.nbt.ren"
-        personal = subprocess.CompletedProcess([], 0, b"Welcome to GitLab, @dev.one!\n", b"")
-        denied = subprocess.CompletedProcess([], 255, b"", b"Permission denied (publickey).")
-        deploy_key = subprocess.CompletedProcess([], 0, b"Welcome to GitLab, deploy key!", b"")
-        with (patch.object(agent, "automatic_report_health", return_value={
-                  "gitlab_username_reporting": True, "gitlab_ssh_host": alternate}),
-              patch.object(agent.sys, "platform", "darwin"), patch.object(agent.shutil, "which", return_value="ssh"),
-              patch.object(agent, "run_readonly") as run):
-            for origin, replies, expected_targets, expected_name in (
-                (f"git@{alternate}:g/game.git", [personal], [(primary, None)], "dev.one"),
-                (f"https://{alternate}/g/game.git", [denied, personal], [(primary, None), (alternate, None)], "dev.one"),
-                (f"ssh://git@{primary}:2222/g/game.git", [denied, personal], [(primary, "2222"), (alternate, None)], "dev.one"),
-                (f"ssh://git@{alternate.upper()}:2222/g/game.git", [deploy_key, personal], [(primary, None), (alternate, "2222")], "dev.one"),
-                ("ssh://git@external.example:2222/g/game.git", [personal], [(primary, None)], "dev.one"),
-                (None, [denied, denied], [(primary, None), (alternate, None)], ""),
-            ):
-                with self.subTest(origin=origin):
-                    run.reset_mock()
-                    run.side_effect = [subprocess.CompletedProcess([], 0 if origin else 2, (origin or "").encode(), b""), *replies]
-                    self.assertEqual(agent.gitlab_username(self.base), expected_name)
-                    commands = [call.args[0] for call in run.call_args_list[1:]]
-                    self.assertEqual([(cmd[-1], cmd[cmd.index("-p") + 1] if "-p" in cmd else None) for cmd in commands],
-                                     [("git@" + host, port) for host, port in expected_targets])
+    @unittest.skipUnless(sys.platform == "darwin", "验证 macOS GUI 的 Git 查找")
+    def test_macos_reads_git_config_with_empty_gui_path(self):
+        root, _ = self.fixture_project()
+        git(root, "config", "--local", "user.name", "本地开发者 星")
+        with patch.dict(os.environ, {"PATH": ""}):
+            self.assertTrue(agent.git_safe(root))
+            self.assertEqual(agent.git_user_name(root), "本地开发者 星")
 
-    def test_windows_gitlab_lookup_retries_git_ssh_on_public_key_denial(self):
-        """系统 SSH 与 Git 自带 SSH 的认证可以不同，主机校验失败仍须停止。"""
-        git_exec = self.base / "Git" / "mingw64" / "libexec" / "git-core"
-        bundled = self.base / "Git" / "usr" / "bin" / "ssh.exe"
-        bundled.parent.mkdir(parents=True)
-        bundled.touch()
-        origin = subprocess.CompletedProcess([], 0, b"git@gitlab.example.test:group/game.git", b"")
-        location = subprocess.CompletedProcess([], 0, str(git_exec).encode(), b"")
-        personal = subprocess.CompletedProcess([], 0, b"Welcome to GitLab, @dev.one!\r\n", b"")
-        with (patch.object(agent, "automatic_report_health", return_value={
-                  "gitlab_username_reporting": True, "gitlab_ssh_host": "gitlab.example.test"}),
-              patch.object(agent.sys, "platform", "win32"), patch.object(agent.shutil, "which", return_value="ssh"),
-              patch.object(agent, "run_readonly") as run):
-            for error, retry in ((b"git@gitlab.example.test: Permission denied (publickey).", True),
-                                 (b"Host key verification failed.", False)):
-                with self.subTest(error=error):
-                    run.reset_mock()
-                    failed = subprocess.CompletedProcess([], 255, b"", error)
-                    run.side_effect = [origin, failed, location, personal] if retry else [origin, failed]
-                    self.assertEqual(agent.gitlab_username(self.base), "dev.one" if retry else "")
-                    self.assertEqual(run.call_count, 4 if retry else 2)
-                    if retry:
-                        first = run.call_args_list[1].args[0]
-                        self.assertEqual(run.call_args.args[0], [str(bundled), *first[1:]])
+    def test_windows_reads_utf8_git_name_from_standard_install_when_path_is_empty(self):
+        root = self.base / "项目 A"
+        root.mkdir()
+        install = self.base / "Program Files"
+        executable = install / "Git/cmd/git.exe"
+        executable.parent.mkdir(parents=True)
+        executable.touch(mode=0o755)
+        with (patch.object(agent.sys, "platform", "win32"),
+              patch.dict(os.environ, {"PATH": "", "ProgramFiles": str(install)}, clear=True),
+              patch.object(agent, "run_readonly", return_value=subprocess.CompletedProcess(
+                  [], 0, "项目 Bob\r\n".encode("utf-8"), b"")) as run):
+            self.assertEqual(agent.git_user_name(root), "项目 Bob")
+            run.assert_called_once_with([str(executable), "--no-optional-locks", "config", "--get", "user.name"], root)
 
-    def test_gitlab_account_changes_refresh_snapshot_and_wait_for_support(self):
+    def test_identity_reason_changes_and_late_retries_keep_original_evidence(self):
         root, folder = self.fixture_project()
-        git(root, "config", "--local", "user.name", "DESKTOP-FIXTURE\\admin")
+        stamp = int(time.time()) - 6 * 3600
+        sample = {"event": "snapshot", "framework": "0.7.23", "packages": [], "tools": {}, "point_in_time": True}
+        reasons = [{"check": "reporting_disabled"}, {"primary_system": "dns_failed", "alternate_system": "timeout"},
+                   {"primary_system": "publickey_denied", "primary_git": "same_client", "alternate_system": "verified"}]
+        with agent.ledger(folder) as db:
+            for offset, reason in enumerate([reasons[0], reasons[0], reasons[1], reasons[2]]):
+                captured = sample | {"observed_at": stamp + offset * 3600, "gitlab_identity": reason}
+                if offset == 3:
+                    captured["gitlab_username"] = "dev"
+                agent.editor_event(root, db, captured, host_sample={"git_user_name": "后来的名字"})
+            queued = db.execute("SELECT id,payload FROM outbox ORDER BY rowid").fetchall()
+        self.assertEqual([json.loads(row["payload"])["data"]["gitlab_identity"] for row in queued], reasons)
+        self.assertEqual([json.loads(row["payload"])["data"].get("gitlab_username") for row in queued], [None, None, "dev"])
+        health = self.http("/health")[1]
+        self.assertTrue(health.pop("snapshot_gitlab_identity"))
+        with patch.object(agent, "REPORT_SERVER", self.url), patch.object(agent, "automatic_report_health", return_value=health):
+            agent.work(root, folder, "", single=True)
+        with agent.ledger(folder) as db:
+            self.assertEqual(db.execute("SELECT id,payload FROM outbox WHERE error='server-upgrade-required' ORDER BY rowid").fetchall(),
+                             queued)
+            db.execute("UPDATE outbox SET ready_at=0")
+        with patch.object(agent, "REPORT_SERVER", self.url), patch.object(agent, "git_user_name") as probe:
+            agent.work(root, folder, "", single=True)
+            probe.assert_not_called()
+        project = self.database.overview(14)["workspaces"][0]["project_id"]
+        snapshots = self.database.project_detail(project)["snapshots"]
+        self.assertEqual({item["id"]: item["data"]["gitlab_identity"] for item in snapshots},
+                         {row["id"]: reason for row, reason in zip(queued, reasons)})
+
+    def test_git_user_name_changes_refresh_snapshot_and_wait_for_support(self):
+        root, folder = self.fixture_project()
         snapshot = {"event": "snapshot", "packages": [], "tools": {}}
         started = int(time.time()) - 5 * 3600
 
         with agent.ledger(folder) as db:
-            for offset, name in enumerate(("dev.one", "dev.two", "dev.two", "dev.three", "")):
+            for offset, name in enumerate(("全局 Alice", "项目 Bob", "项目 Bob", "陈 三", "")):
                 with patch.object(agent, "now", return_value=started + offset * 3600):
-                    agent.editor_event(root, db, snapshot, gitlab_name=name)
+                    agent.editor_event(root, db, snapshot, host_sample={"git_user_name": name})
             queued = db.execute("SELECT id,payload FROM outbox ORDER BY rowid").fetchall()
         payloads = [json.loads(row["payload"])["data"] for row in queued]
-        self.assertEqual([data.get("gitlab_username") for data in payloads], ["dev.one", "dev.two", "dev.three", None])
-        self.assertTrue(all("git_user_name" not in data for data in payloads))
+        self.assertEqual([data.get("git_user_name") for data in payloads], ["全局 Alice", "项目 Bob", "陈 三", None])
+        self.assertTrue(all("gitlab_username" not in data and "gitlab_identity" not in data for data in payloads))
 
         health = self.http("/health")[1]
-        self.assertIs(health.pop("gitlab_username_reporting"), True)
+        self.assertIs(health.pop("git_user_name_reporting"), True)
         with patch.object(agent, "REPORT_SERVER", self.url), patch.object(agent, "automatic_report_health", return_value=health):
             agent.work(root, folder, "", single=True)
         with agent.ledger(folder) as db:
@@ -3310,7 +3417,7 @@ class IssuesTest(unittest.TestCase):
 
         project = self.database.overview(14)["workspaces"][0]["project_id"]
         snapshots = self.http(f"/api/maintainer/projects/{project}", headers=self.login())[1]["snapshots"]
-        self.assertEqual([item["data"].get("gitlab_username") for item in snapshots], [None, "dev.three", "dev.two", "dev.one"])
+        self.assertEqual([item["data"].get("git_user_name") for item in snapshots], [None, "陈 三", "项目 Bob", "全局 Alice"])
         self.assertEqual([item["id"] for item in snapshots], [row["id"] for row in reversed(queued)])
         self.assertTrue(all("reporter" in item["changed_fields"] for item in snapshots[:-1]))
 
@@ -3396,18 +3503,18 @@ class IssuesTest(unittest.TestCase):
             agent.work(root, folder, "", single=True)
         with agent.ledger(folder) as db:
             self.assertIs(agent.state(db, agent.COMPACT_REPORTS_KEY), True)
-            agent.editor_event(root, db, snapshot | {"codex_hooks": "complete"}, gitlab_name="snapshot-reporter")
+            agent.editor_event(root, db, snapshot | {"codex_hooks": "complete"}, host_sample={"git_user_name": "快照上报人"})
             issue = self.sample_issue("compact-report")["data"]
             agent.enqueue(db, "issue", issue)
             waiting = db.execute("SELECT id,payload FROM outbox ORDER BY rowid").fetchall()
         current = json.loads(waiting[0]["payload"])["data"]
         self.assertEqual(set(current), {"framework", "unity", "packages", "tools", "coverage", "enabled", "point_in_time",
-                                       "application_identifiers", "codex_hooks", "gitlab_username", "operating_system"})
+                                       "application_identifiers", "codex_hooks", "git_user_name", "operating_system"})
         self.assertEqual(current["packages"], snapshot["packages"])
         self.assertEqual(set(current["tools"]), {"unity-cli"})
         self.assertEqual(current["application_identifiers"], snapshot["application_identifiers"])
         self.assertEqual(current["enabled"], snapshot["enabled"])
-        self.assertEqual(current["gitlab_username"], "snapshot-reporter")
+        self.assertEqual(current["git_user_name"], "快照上报人")
         self.assertEqual(json.loads(waiting[1]["payload"])["data"],
                          {key: value for key, value in issue.items() if key != "priority"})
 

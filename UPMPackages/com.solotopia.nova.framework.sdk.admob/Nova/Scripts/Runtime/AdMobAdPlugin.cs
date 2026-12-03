@@ -94,7 +94,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
             }
         }
 
-        /// <summary>直接初始化官方 SDK；暂不发起 UMP 流程，取消后旧回调不能注册广告位。</summary>
+        /// <summary>直接初始化官方 SDK，成功后安排全屏广告预加载。取消后旧回调不能注册广告位。</summary>
         /// <param name="config">由聚合传入的 AdMob 内嵌配置。</param>
         /// <param name="ct">聚合生命周期与初始化调用方的取消令牌。</param>
         /// <returns>真实渠道初始化任务。</returns>
@@ -129,12 +129,7 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
                 ct.ThrowIfCancellationRequested();
                 // Android 原厂要求先完成 MobileAds.Initialize，再设置应用静音状态。
                 MobileAds.SetApplicationMuted(MuteAd);
-                RegisterPlacements(AdFormat.Rewarded, cfg.RVPlacementIds);
-                RegisterPlacements(AdFormat.Interstitial, cfg.InterPlacementIds);
-                RegisterPlacements(AdFormat.Banner, cfg.BannerPlacementIds);
-                RegisterPlacements(AdFormat.AppOpen, cfg.AppOpenPlacementIds);
-                Log.Debug(c_AdMobLogTag, "渠道初始化成功；广告仍需显式请求，初始化完成不代表广告已加载。");
-                RaiseInitResult(true);
+                CompleteInitialization(cfg, ct);
             }
             catch (Exception ex)
             {
@@ -143,6 +138,20 @@ namespace NovaFramework.SDK.AdMobAdPlugin.Runtime
                 if (ReferenceEquals(m_Lifetime, lifetime)) m_Lifetime = null;
                 throw;
             }
+        }
+
+        /// <summary>在原厂初始化成功后注册广告位、通知业务并安排全屏广告预加载。</summary>
+        /// <param name="config">当前渠道广告位配置。</param>
+        /// <param name="ct">本次初始化令牌，取消后不注册广告位。</param>
+        private void CompleteInitialization(AdMobAdChannelConfig config, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            RegisterPlacements(AdFormat.Rewarded, config.RVPlacementIds);
+            RegisterPlacements(AdFormat.Interstitial, config.InterPlacementIds);
+            RegisterPlacements(AdFormat.Banner, config.BannerPlacementIds);
+            RegisterPlacements(AdFormat.AppOpen, config.AppOpenPlacementIds);
+            Log.Debug(c_AdMobLogTag, "渠道初始化成功，安排已配置的全屏广告预加载。");
+            RaiseInitResultAndPreloadFullscreen(ct);
         }
 
         /// <summary>将初始化回调切回主线程并再次核对身份和取消，防止旧初始化恢复渠道。</summary>

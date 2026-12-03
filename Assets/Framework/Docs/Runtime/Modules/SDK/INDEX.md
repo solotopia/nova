@@ -66,7 +66,7 @@ Agent 遇到厂商名、能力名、包名或类型名等关键字时，按以�
 
 | 文档 | 说明 |
 |---|---|
-| [Plugins/Ad/IAdPlugin.md](./Plugins/Ad/IAdPlugin.md) | 广告主接口 |
+| [Plugins/Ad/IAdPlugin.md](./Plugins/Ad/IAdPlugin.md) | 全屏广告启动预加载、就绪查询和展示 |
 | [Plugins/Ad/IBannerControl.md](./Plugins/Ad/IBannerControl.md) | Banner 专属控制接口 |
 | [Plugins/Ad/AdLoadEvent.md](./Plugins/Ad/AdLoadEvent.md) | 广告加载统一结果载荷 |
 

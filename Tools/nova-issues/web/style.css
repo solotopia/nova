@@ -284,6 +284,10 @@ input, select, textarea { font-weight: 400; }
 .metric strong { display: block; font-size: 2.2rem; margin-bottom: .1rem; font-weight: 730; font-variant-numeric: tabular-nums; }
 .panel { padding: 1.12rem; margin-bottom: 1.05rem; min-width: 0; }
 .panel > :last-child, .occurrence > :last-child { margin-bottom: 0; }
+.disk-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: 1rem; }
+.disk-choices .panel { display: flex; flex-direction: column; align-items: flex-start; }
+.disk-choices button { margin-top: auto; }
+.disk-confirm { margin-top: 1rem; }
 .scroll { overflow-x: auto; }
 .pagination {
   display: flex;

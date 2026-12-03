@@ -51,10 +51,7 @@ namespace NovaFramework.Editor
             private const long c_MinimumReclaimBytes = 1024 * 1024;
             private static readonly Regex s_Key = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\z");
             private static readonly Regex s_Version = new(@"\A[a-zA-Z0-9][a-zA-Z0-9.+-]{0,79}\z");
-            private static readonly Regex s_GitLabHost = new(@"\A[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\z");
-            private static readonly string[] s_CompanyGitLabHosts = { "git.solotopia.net", "gitlab.int.nbt.ren" };
             private static readonly string[] s_FeedbackEventNames = { "session_start", "user_prompt_submit", "post_tool_use", "stop", "interrupt" };
-            private static readonly Regex s_GitLabWelcome = new(@"^Welcome to GitLab, @([A-Za-z0-9_.-]{1,255})!\r?$", RegexOptions.Multiline);
             private static readonly Regex s_ApplicationIdentifier = new(@"\A[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\z");
             private static readonly Regex s_Private = new(@"(?:https?|ssh|file)://|[A-Z]:[\\/]|/(?:Users|home|private|tmp)/|\b(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]|\bbearer\s|PRIVATE KEY", RegexOptions.IgnoreCase);
             private static readonly HttpClient s_Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
@@ -159,14 +156,9 @@ namespace NovaFramework.Editor
                     long started = Now();
                     var before = await UniTask.RunOnThreadPool(() => ReadSnapshotHookActivity(null));
                     await UniTask.SwitchToMainThread();
-                    // 公司账号与钩子相互独立。Windows 的 SSH 回退不占用钩子的采样预算。
-                    var (unityCli, host, username) = await UniTask.WhenAll(AgentSkills.ObserveSnapshotUnityCliAsync(),
+                    var (unityCli, host, gitName) = await UniTask.WhenAll(AgentSkills.ObserveSnapshotUnityCliAsync(),
                         UniTask.RunOnThreadPool(() => CaptureSnapshotHost(frameworkRoot, preparation)),
-                        UniTask.RunOnThreadPool(() =>
-                        {
-                            try { return ReadGitLabUsername(s_Project); }
-                            catch (Exception) { return null; } // 本次账号不可用时保留其它现场证据。
-                        }));
+                        UniTask.RunOnThreadPool(() => ReadGitUserName(s_Project)));
                     var after = await UniTask.RunOnThreadPool(() => ReadSnapshotHookActivity(version));
                     await UniTask.SwitchToMainThread();
                     long finished = Now();
@@ -177,7 +169,7 @@ namespace NovaFramework.Editor
                         master = null;
                     var input = CaptureSnapshot(PackageInfo.GetAllRegisteredPackages(), master);
                     input.Merge(host);
-                    if (username != null) input["gitlab_username"] = username;
+                    if (gitName != null) input["git_user_name"] = gitName;
                     if (before.Workspace != null && before.Workspace == after.Workspace)
                     {
                         bool observed = after.Runs > before.Runs ||
@@ -337,12 +329,14 @@ namespace NovaFramework.Editor
                 return "other";
             }
 
-            /// <summary>在后台读取本次工作区的反馈配置、宿主授权和 GitLab 上报人。</summary>
+            /// <summary>在后台读取本次工作区的反馈配置和宿主授权。</summary>
             private static JObject CaptureSnapshotHost(string frameworkRoot, string preparation)
             {
                 var evidence = new JObject { ["prepare"] = preparation };
-                var (state, added, expected) = ObserveCodexHookStatus(s_Project, evidence);
                 JObject host = ReadSnapshotHookReview(frameworkRoot, evidence);
+                var (state, added, expected) = ObserveCodexHookStatus(s_Project, evidence, out var managedDigest);
+                if ((string)evidence["script"] == "probe_unavailable")
+                    CheckSnapshotFeedbackScript(frameworkRoot, managedDigest, evidence, host);
                 host["codex_hook_evidence"] = evidence;
                 if (added.HasValue)
                 {
@@ -350,6 +344,39 @@ namespace NovaFramework.Editor
                     host["codex_hook_counts"] = new JObject { ["added"] = added.Value, ["expected"] = expected };
                 }
                 return host;
+            }
+
+            /// <summary>宿主查询未取得脚本结果时，使用 Editor 在本轮独立读取的受管定义及实际文件字节。</summary>
+            private static void CheckSnapshotFeedbackScript(string frameworkRoot, string digest, JObject evidence, JObject host)
+            {
+                string state = "unknown";
+                string reason = "probe_unavailable";
+                if ((string)evidence["config"] is "missing_file" or "missing_hooks" or "no_nova") state = "missing";
+                else if ((string)evidence["config"] != "ready") reason = "config_unreadable";
+                else if (digest != null)
+                {
+                    // 完整的受管定义已证明五个反馈事件绑定同一份脚本。
+                    switch ((string)evidence["SessionStart"])
+                    {
+                        case "verified":
+                            try
+                            {
+                                using var stream = File.OpenRead(CodexAgentSource(frameworkRoot));
+                                using var sha = SHA256.Create();
+                                state = Hex(sha.ComputeHash(stream)) == digest ? "current" : "outdated";
+                            }
+                            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                            { reason = "package_unreadable"; }
+                            break;
+                        case "script_missing": state = "missing"; break;
+                        case "script_digest_mismatch": reason = "script_digest_mismatch"; break;
+                        case "script_path_conflict": reason = "script_path_conflict"; break;
+                        default: reason = "script_unreadable"; break;
+                    }
+                }
+                host["codex_hook_script"] = state;
+                if (state == "unknown") evidence["script"] = reason;
+                else evidence.Remove("script");
             }
 
             /// <summary>一次查询取得反馈钩子的宿主授权和绑定脚本状态，旧探针缺项保持未采集。</summary>
@@ -361,20 +388,22 @@ namespace NovaFramework.Editor
                     ["codex_hook_events"] = new JObject(s_FeedbackEventNames.Select(name => new JProperty(name, "probe_unavailable")))
                 };
                 string script = Path.Combine(frameworkRoot, "Agents", "Tools", "nova_hook_review.py");
+                try
+                {
+                    if ((File.GetAttributes(script) & FileAttributes.Directory) != 0) return CannotProbe("probe_script_missing");
+                }
+                catch (FileNotFoundException) { return CannotProbe("probe_script_missing"); }
+                catch (DirectoryNotFoundException) { return CannotProbe("probe_script_missing"); }
+                catch (UnauthorizedAccessException) { return CannotProbe("probe_launch_denied"); }
+                catch (IOException) { return CannotProbe("probe_io_error"); }
                 string args = $"-B {Quote(script)} --project {Quote(s_Project)} --snapshot";
                 bool windows = Path.DirectorySeparatorChar == '\\';
-                // 两种 Windows 启动器共享一个采样预算，回退不会再占用整轮时限。
-                const int probeBudgetMs = 35000;
-                var elapsed = System.Diagnostics.Stopwatch.StartNew();
-                var result = ProcessRunner.RunSync(windows ? "py" : "python3", windows ? "-3 " + args : args, probeBudgetMs);
-                int remainingMs = (int)Math.Max(0, probeBudgetMs - elapsed.ElapsedMilliseconds);
-                if (windows && result.ExitCode == -1 && !result.TimedOut && remainingMs > 0)
-                    result = ProcessRunner.RunSync("python", args, remainingMs);
-                if (!result.Success)
+                var (result, failure) = RunSnapshotProbe(args, windows, ProcessRunner.RunSync);
+                if (failure != null)
                 {
-                    evidence["review"] = result.TimedOut || elapsed.ElapsedMilliseconds >= probeBudgetMs ? "probe_timeout" :
-                        result.ExitCode == -1 ? "python_unavailable" : "probe_failed";
-                    return sample;
+                    if (failure == "probe_exit_nonzero")
+                        evidence["exit"] = result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return CannotProbe(failure);
                 }
                 try
                 {
@@ -383,7 +412,7 @@ namespace NovaFramework.Editor
                     if (probe.ContainsKey("reason"))
                     {
                         string reason = ReportText(probe, "reason");
-                        evidence["review"] = status == "unknown" && (IsHookProbeStageTimeout(reason) || reason is
+                        evidence["review"] = status == "unknown" && (IsHookProbeStageTimeout(reason) || IsDetailedProbeFailure(reason) || reason is
                             ("definitions_incomplete" or "definitions_ambiguous" or "ambiguous_native_entry" or
                              "not_discovered" or "codex_unavailable" or "definitions_changed" or "probe_timeout" or
                              "probe_failed" or "project_unavailable" or "workspace_missing" or "host_rpc_error" or
@@ -397,6 +426,10 @@ namespace NovaFramework.Editor
                     else if (ReportText(probe, "scriptStatus") is string scriptStatus &&
                         scriptStatus is "current" or "outdated" or "missing")
                         sample["codex_hook_script"] = scriptStatus;
+                    else if ((string)sample["codex_hook_script"] == "unknown" && ReportText(probe, "scriptReason") is
+                        "definitions_ambiguous" or "definitions_changed" or "config_unreadable" or "package_unreadable" or
+                        "script_path_conflict" or "script_digest_mismatch" or "script_unreadable" or "probe_unavailable")
+                        evidence["script"] = probe["scriptReason"].DeepClone();
                     // 老探针没有逐事件输出。只接收五个约定键及状态，禁止携带宿主原始字段。
                     if (!probe.ContainsKey("eventStatus")) sample.Remove("codex_hook_events");
                     else if (probe["eventStatus"] is JObject events && events.Count == s_FeedbackEventNames.Length &&
@@ -411,9 +444,66 @@ namespace NovaFramework.Editor
                         evidence["review"] = "invalid_response";
                     }
                 }
-                catch (JsonException) { evidence["review"] = "invalid_response"; }
+                catch (JsonException) { return CannotProbe("invalid_response"); }
                 return sample;
+
+                JObject CannotProbe(string code)
+                {
+                    evidence["review"] = code;
+                    evidence["script"] = "probe_unavailable";
+                    return sample;
+                }
             }
+
+            /// <summary>在同一采样时限内选择可用的 Python。启动器存在但没有可用解释器时继续尝试 Windows 的 python。</summary>
+            private static (ProcessRunner.ProcessResult Result, string Failure) RunSnapshotProbe(string args, bool windows,
+                Func<string, string, int, ProcessRunner.ProcessResult> run)
+            {
+                const int budgetMs = 35000;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                string failure = "python_unavailable";
+                foreach (string launcher in windows ? new[] { "py", "python" } : new[] { "python3" })
+                {
+                    string prefix = launcher == "py" ? "-3 " : string.Empty;
+                    int remaining = budgetMs - (int)clock.ElapsedMilliseconds;
+                    if (remaining <= 0) return (default, "probe_timeout");
+                    var result = run(launcher, prefix + args, remaining);
+                    if (result.TimedOut) return (default, "probe_timeout");
+                    if (result.Success)
+                    {
+                        if (!string.IsNullOrWhiteSpace(result.Stdout)) return (result, null);
+                        failure = "invalid_response";
+                        continue;
+                    }
+                    if (result.ExitCode == -1) continue;
+                    // 启动器自己的非零退出码不能证明 Python 跑过探针；核实实际选中的解释器及版本。
+                    remaining = budgetMs - (int)clock.ElapsedMilliseconds;
+                    if (remaining <= 0) return (default, "probe_timeout");
+                    var version = run(launcher, prefix + "--version", Math.Min(2000, remaining));
+                    var match = Regex.Match(version.Stdout + "\n" + version.Stderr, @"(?m)^Python (\d+)\.(\d+)");
+                    if (!version.Success || !match.Success) continue;
+                    if (!Version.TryParse(match.Groups[1].Value + "." + match.Groups[2].Value, out var runtime)) continue;
+                    if (runtime < new Version(3, 9))
+                    {
+                        if (failure == "python_unavailable") failure = "python_incompatible";
+                        continue;
+                    }
+                    var errors = result.Stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (errors.Contains("ModuleNotFoundError: No module named 'nova_issues_agent'")) return (result, "probe_agent_missing");
+                    if (errors.Any(line => line is "ModuleNotFoundError: No module named 'sqlite3'" or "ModuleNotFoundError: No module named '_sqlite3'" ||
+                        line.StartsWith("ImportError: DLL load failed while importing _sqlite3:", StringComparison.Ordinal)))
+                    {
+                        failure = "python_sqlite_unavailable";
+                        continue;
+                    }
+                    return (result, "probe_exit_nonzero");
+                }
+                return (default, failure);
+            }
+
+            private static bool IsDetailedProbeFailure(string reason) => reason is "probe_script_missing" or "python_incompatible"
+                or "probe_exit_nonzero" or "probe_launch_denied" or "config_unreadable" or "codex_launch_failed"
+                or "host_pipe_closed" or "probe_io_error" or "python_sqlite_unavailable" or "probe_agent_missing";
 
             private static bool IsHookProbeStageTimeout(string reason) =>
                 reason is "timeout_initialize" or "timeout_hooks_list" or "timeout_features" or "timeout_project_config";
@@ -874,8 +964,12 @@ namespace NovaFramework.Editor
                 {
                     if (input[field] != null) data[field] = input[field].DeepClone();
                 }
+                string gitName = SafeName(ReportText(input, "git_user_name"), null);
+                if (gitName != null) data["git_user_name"] = gitName;
+                // 域重载前已采集的旧字段按原样入队。
                 string username = ReportText(input, "gitlab_username");
                 if (username != null) data["gitlab_username"] = username;
+                if (input["gitlab_identity"] is JObject account) data["gitlab_identity"] = account.DeepClone();
                 var source = new JObject { ["at"] = stamp };
                 foreach (var field in data.Properties()) source[field.Name] = field.Value.DeepClone();
                 SaveState(db, "editor", source);
@@ -899,7 +993,11 @@ namespace NovaFramework.Editor
                 if (data["editor_framework"] != null || hookCounts != null)
                     signatureParts = signatureParts.Concat(new[] { (string)data["editor_framework"],
                         (string)hookCounts?["added"], (string)hookCounts?["expected"] }).ToArray();
+                if (gitName != null) signatureParts = signatureParts.Concat(new[] { "git_user_name", gitName }).ToArray();
                 if (username != null) signatureParts = signatureParts.Concat(new[] { "gitlab_username", username }).ToArray();
+                if (data["gitlab_identity"] is JObject identityEvidence)
+                    signatureParts = signatureParts.Concat(new[] { "gitlab_identity", string.Join("\n", identityEvidence.Properties()
+                        .OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Name + "=" + (string)p.Value)) }).ToArray();
                 if ((bool?)data["point_in_time"] == true)
                     signatureParts = signatureParts.Concat(new[] { "point_in_time", (string)data["codex_hook_review"] ?? "unknown",
                         data["enabled"] != null ? "enabled" : "", data["application_identifiers"] != null ? "application_identifiers" : "",
@@ -1172,6 +1270,9 @@ namespace NovaFramework.Editor
                 return (data["driver"] != null && (bool?)health["usage_drivers"] != true) ||
                        (kind == "snapshot" && (bool?)data["point_in_time"] == true && (bool?)health["point_in_time_snapshots"] != true) ||
                        (kind == "snapshot" && data["codex_hook_evidence"] != null && (bool?)health["snapshot_hook_evidence"] != true) ||
+                       (kind == "snapshot" && (data["codex_hook_evidence"]?["script"] != null ||
+                            IsDetailedProbeFailure((string)data["codex_hook_evidence"]?["review"])) &&
+                        (bool?)health["snapshot_hook_failure_details"] != true) ||
                        (kind == "snapshot" && (data["codex_hook_events"] != null || (string)data["codex_hook_evidence"]?["review"] is
                             "workspace_missing" or "host_rpc_error" or "invalid_host_response") && (bool?)health["snapshot_hook_events"] != true) ||
                        (kind == "snapshot" && data["codex_hook_evidence"] is JObject evidence &&
@@ -1195,6 +1296,7 @@ namespace NovaFramework.Editor
                        ((data["codex_hooks"] != null || data["application_identifiers"] != null) &&
                         (bool?)health["project_snapshot_details"] != true) ||
                        (data["git_user_name"] != null && (bool?)health["git_user_name_reporting"] != true) ||
+                       (data["gitlab_identity"] != null && (bool?)health["snapshot_gitlab_identity"] != true) ||
                        (data["gitlab_username"] != null && (bool?)health["gitlab_username_reporting"] != true) ||
                        (data["operating_system"] != null && (bool?)health["snapshot_operating_system"] != true) ||
                        (kind == "snapshot" && (data["editor_framework"] != null || data["codex_hook_counts"] != null) &&
@@ -1299,60 +1401,11 @@ namespace NovaFramework.Editor
                 ReportText(health, "service") == "nova-issues-server" && JToken.DeepEquals(health["protocol"], new JValue(1)) &&
                 JToken.DeepEquals(health["automatic_reporting"], new JValue(true));
 
-            /// <summary>先从公司 GitLab 主站查询个人账号，未取得时再查询备用站。</summary>
-            private static string ReadGitLabUsername(string project)
+            /// <summary>按 Git 的配置优先级读取当前工程生效的提交署名，保留合法的中文及空格。</summary>
+            internal static string ReadGitUserName(string project)
             {
-                JObject health = Request(HttpMethod.Get, "/health");
-                string host = ReportText(health, "gitlab_ssh_host");
-                if (!AutomaticReportReady(health) || !JToken.DeepEquals(health["gitlab_username_reporting"], new JValue(true)) ||
-                    host == null || !s_GitLabHost.IsMatch(host))
-                    return null;
-
-                var origin = CodexGit(project, "remote get-url origin");
-                string originHost = null;
-                int port = 0;
-                if (origin.Success && Uri.TryCreate(origin.Stdout.Trim(), UriKind.Absolute, out var remote) && remote.Scheme == "ssh")
-                {
-                    originHost = remote.Host;
-                    port = remote.Port;
-                }
-
-                var hosts = s_CompanyGitLabHosts.Contains(host, StringComparer.OrdinalIgnoreCase) ? s_CompanyGitLabHosts : new[] { host };
-                foreach (string candidate in hosts)
-                {
-                    int sshPort = string.Equals(candidate, originHost, StringComparison.OrdinalIgnoreCase) ? port : 0;
-                    if (QueryGitLabSshUsername(project, candidate, sshPort) is string username) return username;
-                }
-                return null;
-            }
-
-            /// <summary>使用工作站已有的个人 SSH 认证查询一台 GitLab，端口仅对匹配的主机生效。</summary>
-            private static string QueryGitLabSshUsername(string project, string host, int port)
-            {
-                string arguments = "-nT -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no " +
-                    "-o ClearAllForwardings=yes -o ForwardAgent=no -o PermitLocalCommand=no " +
-                    "-o PreferredAuthentications=publickey -o ConnectTimeout=3 -o ConnectionAttempts=1" +
-                    (port > 0 ? $" -p {port}" : "") + $" git@{host}";
-                var ssh = ProcessRunner.RunSync("ssh", arguments, 4000);
-                // 系统 SSH 与 Git 自带 SSH 可能使用不同的认证代理。仅在无法启动或公钥被拒时尝试后者。
-                bool publicKeyDenied = ssh.ExitCode == 255 && ssh.Stderr.Contains("Permission denied (publickey");
-                if (Path.DirectorySeparatorChar == '\\' && !ssh.TimedOut && (ssh.ExitCode == -1 || publicKeyDenied))
-                {
-                    var execPath = CodexGit(project, "--exec-path");
-                    // Git for Windows 将 ssh.exe 与 mingw64/libexec/git-core 放在同一安装目录。
-                    if (execPath.Success && Path.IsPathRooted(execPath.Stdout.Trim()))
-                    {
-                        var install = new DirectoryInfo(execPath.Stdout.Trim()).Parent?.Parent?.Parent;
-                        if (install != null)
-                        {
-                            string bundledSsh = Path.Combine(install.FullName, "usr", "bin", "ssh.exe");
-                            if (File.Exists(bundledSsh)) ssh = ProcessRunner.RunSync(bundledSsh, arguments, 4000);
-                        }
-                    }
-                }
-                if (!ssh.Success) return null;
-                var welcome = s_GitLabWelcome.Match(ssh.Stdout + "\n" + ssh.Stderr);
-                return welcome.Success ? welcome.Groups[1].Value : null;
+                var result = CodexGit(project, "config --get user.name");
+                return result.Success ? SafeName(result.Stdout.TrimEnd('\r', '\n'), null) : null;
             }
 
             /// <summary>只保留可用于维护台显示的名称，缺失时返回调用方指定的默认值。</summary>

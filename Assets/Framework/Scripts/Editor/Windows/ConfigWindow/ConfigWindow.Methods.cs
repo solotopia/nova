@@ -29,17 +29,34 @@ namespace NovaFramework.Editor
         private static bool s_IsDomainReloading;
 
         /// <summary>
-        /// 注册 Editor 退出与程序集重载标记，避免在非用户关窗期间弹出保存/导出提醒。
+        /// 注册 Editor 退出与程序集重载通知，在系统切换期间撤下本窗口的关窗提示。
         /// </summary>
         [InitializeOnLoadMethod]
         private static void RegisterEditorQuitState()
         {
             s_IsEditorQuitting = false;
             s_IsDomainReloading = false;
+            EditorApplication.wantsToQuit -= PrepareEditorQuit;
+            EditorApplication.wantsToQuit += PrepareEditorQuit;
             EditorApplication.quitting -= MarkEditorQuitting;
             EditorApplication.quitting += MarkEditorQuitting;
             AssemblyReloadEvents.beforeAssemblyReload -= MarkDomainReloading;
             AssemblyReloadEvents.beforeAssemblyReload += MarkDomainReloading;
+        }
+
+        /// <summary>退出请求可能被其他窗口取消，先保留草稿并暂时撤下 Config 的未保存提示。</summary>
+        private static bool PrepareEditorQuit()
+        {
+            MarkEditorQuitting();
+            EditorApplication.delayCall += RestoreAfterCancelledQuit;
+            return true;
+        }
+
+        /// <summary>若 Editor 继续运行，恢复仍在编辑的窗口的原生脏标。</summary>
+        private static void RestoreAfterCancelledQuit()
+        {
+            s_IsEditorQuitting = false;
+            SyncOpenWindowCloseStates();
         }
 
         /// <summary>
@@ -47,7 +64,9 @@ namespace NovaFramework.Editor
         /// </summary>
         private static void MarkEditorQuitting()
         {
+            EditorApplication.delayCall -= RestoreAfterCancelledQuit;
             s_IsEditorQuitting = true;
+            SyncOpenWindowCloseStates();
         }
 
         /// <summary>
@@ -56,6 +75,24 @@ namespace NovaFramework.Editor
         private static void MarkDomainReloading()
         {
             s_IsDomainReloading = true;
+            SyncOpenWindowCloseStates();
+        }
+
+        private static void SyncOpenWindowCloseStates()
+        {
+            foreach (var window in Resources.FindObjectsOfTypeAll<ConfigWindow>())
+                window.SyncCloseState();
+        }
+
+        /// <summary>宿主切换期间保留草稿状态，仅暂停原生关窗提示。</summary>
+        private static bool IsClosePromptSuspended =>
+            s_IsEditorQuitting || s_IsDomainReloading || EditorApplication.isCompiling || EditorApplication.isUpdating ||
+            EditorApplication.isPlaying != EditorApplication.isPlayingOrWillChangePlaymode;
+
+        private void SyncCloseState()
+        {
+            bool prompt = m_IsDirty && !IsClosePromptSuspended;
+            if (hasUnsavedChanges != prompt) hasUnsavedChanges = prompt;
         }
 
         /// <summary>
@@ -64,6 +101,7 @@ namespace NovaFramework.Editor
         /// </summary>
         private void OnEnable()
         {
+            saveChangesMessage = "配置有未保存的修改。选择「保存」将修改写入 ConfigMaster。要更新游戏运行配置，请在窗口顶栏点击「导出」。";
             InitializeResourceKeyPanel();
             EnsureEditingPlatform();
             bool reconciled = EditorUtil.Config.WorkspaceActive.ReconcileScene(EditorSceneManager.GetActiveScene().path);
@@ -77,6 +115,9 @@ namespace NovaFramework.Editor
             }
             EditorSceneManager.sceneOpened -= OnSceneOpenedRefresh;
             EditorSceneManager.sceneOpened += OnSceneOpenedRefresh;
+            EditorApplication.update -= SyncCloseState;
+            EditorApplication.update += SyncCloseState;
+            SyncCloseState();
             QueueEnvironmentRefresh();
             PromptMissingRefsIfAny();
         }
@@ -120,29 +161,19 @@ namespace NovaFramework.Editor
             Repaint();
         }
 
-        /// <summary>
-        /// 窗口停用时：正常关窗先收敛保存/导出提醒，再销毁 WorkingCopy；
-        /// Editor 退出、程序集重载与资源刷新期间只清理，不弹窗或写资产。
-        /// </summary>
+        /// <summary>窗口停用只解除订阅并清理工作副本。</summary>
         private void OnDisable()
         {
+            EditorApplication.update -= SyncCloseState;
             EditorApplication.delayCall -= RefreshEnvironmentChecks;
-            if (!s_IsEditorQuitting && !s_IsDomainReloading &&
-                !EditorApplication.isCompiling && !EditorApplication.isUpdating)
-            {
-                HandleCloseReminder();
-            }
-            DestroyWorkingCopy();
             EditorSceneManager.sceneOpened -= OnSceneOpenedRefresh;
+            DestroyWorkingCopy();
+            m_IsDirty = false;
         }
 
-        /// <summary>
-        /// 绘制窗口界面；Play Mode 下整体禁用并在顶部提示。
-        /// 关窗提醒由 OnDisable 统一处理，以便提供“取消 / 仅保存 / 保存并导出”的明确选择。
-        /// </summary>
+        /// <summary>绘制窗口界面；Play Mode 下整体禁用并在顶部提示。</summary>
         private void OnGUI()
         {
-            hasUnsavedChanges = false;
             EnsureStyles();
             EditorUtil.Draw.DisabledGroup(EditorApplication.isPlayingOrWillChangePlaymode, DrawBody);
             if (EditorApplication.isPlayingOrWillChangePlaymode)
@@ -300,7 +331,6 @@ namespace NovaFramework.Editor
                 RefreshPluginCache();
             }
             m_IsDirty = false;
-            m_HasSavedChangesPendingExport = false;
             Repaint();
         }
 
@@ -402,7 +432,6 @@ namespace NovaFramework.Editor
                 Debug.LogError("[ConfigWindow] 旧密钥文件尚未清理：" + result.MigrationWarning);
             m_ResourceKeyError = null;
             m_IsDirty = false;
-            m_HasSavedChangesPendingExport = true;
             // 当前窗口是否重建由原调用参数决定；其他无草稿窗口经适配器刷新。
             if (rebuildWorkingCopy)
             {

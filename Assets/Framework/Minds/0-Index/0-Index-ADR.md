@@ -116,7 +116,8 @@ auto_generated: true
 - [ADR-031 每个 UPM 包必须自带 CHANGELOG、LICENSE、README](../2-Areas/ADR/ADR-031-upm-three-piece-mandatory.md) — Nova 自维护 UPM 包缺少三件套时，发版应直接中止
 - [ADR-066 EDM 公共依赖与 OpenUPM 工程固定策略](../2-Areas/ADR/ADR-066-edm-openupm-registry-strategy.md) — OpenUPM 工程固定，registry 链须覆盖传递依赖
 - [ADR-093 消费端问题在项目本地归因和上报](../2-Areas/ADR/ADR-093-project-local-issue-attribution.md) — 当前工程负责确认证据，局域网服务汇总已确认问题
+- [ADR-094 Windows 上的 Codex 自动反馈钩子使用无窗口解释器](../2-Areas/ADR/ADR-094-codex-hooks-windows-no-console-window.md) — 无窗口运行反馈脚本并保留宿主的标准输出管道
 
 
 ---
-_共 78 条，分布于 10 个 category。_
+_共 79 条，分布于 10 个 category。_

@@ -41,6 +41,8 @@ App ID 含 `~`，构建时按平台写入 Google Settings。广告位 ID 含 `/`
 
 当前 AdMob 初始化读取兼容 `RVPlacementIds`、`InterPlacementIds`、`AppOpenPlacementIds` 快照，再调用 `RegisterAdUnits`；每个展开后的真实 ID 注册为独立单 ID 组。因此请求时各 ID 可以并行加载，各自失败后循环使用上述共享间隔，成功后各自归零；原表达式的组内顺序只保留在展开快照中，不形成组内串行 waterfall。例如 `A1,A2` 当前会成为两个独立单 ID 组，不能理解为 A1 失败后才加载 A2。某格式表达式无效时，兼容快照为空，该格式不会注册广告位。
 
+AdMob 成功初始化后只预加载已注册的全屏格式。预加载沿用这些单 ID 组，多个广告位可以并行请求。Banner 列表用于页面按需加载。 [运行时行为](./AdMobAdPlugin.md#3-运行时行为)
+
 ## 4. 当前限制
 
 `AdMobAdPlugin` 已实现原厂 SDK 初始化与四格式加载/展示/真实 Ready 查询，暂不主动执行 UMP 流程；其运行前提是 Android / iOS Player、有效目标 App ID、已安装匹配官方 SDK。`TagForUnderAgeOfConsent` 为兼容保留字段，当前暂不生效；本渠道不主动执行 UMP 流程，也不声明已取得用户授权。本包 [package.json](../../package.json) 强制依赖官方 `com.google.ads.mobile` `11.7.0`，由 UPM 自动安装，Runtime / Editor 不再使用 SDK 存在宏。配置可序列化、扫描和解析，不代表这些平台条件或设备广告链已通过验证。

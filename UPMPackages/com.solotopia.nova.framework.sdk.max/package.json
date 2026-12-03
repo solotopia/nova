@@ -1,6 +1,6 @@
 {
   "name": "com.solotopia.nova.framework.sdk.max",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "license": "SEE LICENSE IN LICENSE.md",
   "coreVersion": "8.6.6",
   "displayName": "Nova Framework - SDK - MAX",
@@ -19,7 +19,7 @@
     "name": "Solotopia"
   },
   "dependencies": {
-    "com.solotopia.nova.framework.sdk.ad": "1.2.5",
+    "com.solotopia.nova.framework.sdk.ad": "1.2.6",
     "com.solotopia.nova.framework": "0.7.3",
     "com.applovin.mediation.ads": "8.6.6",
     "com.applovin.mediation.adapters.bidmachine.android": "3080001.0.0",
@@ -64,6 +64,6 @@
         ]
       }
     ],
-    "releaseTime": "2026-11-30T11:18:22Z"
+    "releaseTime": "2026-12-03T08:50:23Z"
   }
 }

@@ -3,6 +3,8 @@
 import re
 import time
 
+from snapshot_reasons import REVIEW_CAUSES, SCRIPT_CAUSES
+
 
 class InvalidInput(ValueError):
     pass
@@ -79,12 +81,7 @@ HOOK_PREPARATION = (
     "script_modified", "package_script_missing", "config_changed", "explicit_include", "exclude_unverified",
     "exclude_link", "not_ignored", "ledger_unavailable",
 )
-HOOK_REVIEW_REASONS = (
-    "definitions_incomplete", "definitions_ambiguous", "ambiguous_native_entry", "not_discovered", "codex_unavailable",
-    "definitions_changed", "probe_timeout", "probe_failed", "python_unavailable", "invalid_response", "project_unavailable",
-    "workspace_missing", "host_rpc_error", "invalid_host_response",
-    "timeout_initialize", "timeout_hooks_list", "timeout_features", "timeout_project_config",
-)
+HOOK_REVIEW_REASONS = tuple(REVIEW_CAUSES)
 HOST_EVENTS = ("session_start", "user_prompt_submit", "post_tool_use", "stop", "interrupt")
 CODEX_OPPORTUNITIES = ("action_request", "unity_mcp_receipt")
 RETRY_ERRORS = ("service-unavailable", "server-upgrade-required", "transport", "invalid-receipt",
@@ -118,18 +115,25 @@ def validate_hook_evidence(data):
     if data.get("point_in_time") is not True:
         raise InvalidInput("钩子核对依据需要现场采集标记。")
     evidence = data["codex_hook_evidence"]
-    if isinstance(evidence, dict) and evidence.keys() == {"review"}:
-        enum(evidence["review"], HOOK_REVIEW_REASONS)
-        if data.get("codex_hook_review") != "unknown":
-            raise InvalidInput("授权查询失败时应上报未能核实。")
-        return
-    obj(evidence, ("config", "prepare"), ("review", *HOOK_EVENTS))
-    config = enum(evidence["config"], ("ready", *HOOK_CONFIG_ABSENT, *HOOK_CONFIG_UNREADABLE))
-    enum(evidence["prepare"], HOOK_PREPARATION)
+    obj(evidence, (), ("config", "prepare", "review", "script", "exit", *HOOK_EVENTS))
     if "review" in evidence:
         enum(evidence["review"], HOOK_REVIEW_REASONS)
         if data.get("codex_hook_review") != "unknown":
             raise InvalidInput("授权查询失败时应上报未能核实。")
+    if "script" in evidence:
+        enum(evidence["script"], tuple(SCRIPT_CAUSES))
+        if data.get("codex_hook_script") != "unknown":
+            raise InvalidInput("脚本检查失败原因与脚本状态不符。")
+    if "exit" in evidence:
+        code = evidence["exit"]
+        if (evidence.get("review") != "probe_exit_nonzero" or not isinstance(code, str)
+                or not re.fullmatch(r"-?[1-9][0-9]{0,9}", code) or not -(2**31) <= int(code) < 2**31):
+            raise InvalidInput("授权检查进程退出码无效。")
+    if evidence and evidence.keys() <= {"review", "script", "exit"}:
+        return
+    obj(evidence, ("config", "prepare"), ("review", "script", "exit", *HOOK_EVENTS))
+    config = enum(evidence["config"], ("ready", *HOOK_CONFIG_ABSENT, *HOOK_CONFIG_UNREADABLE))
+    enum(evidence["prepare"], HOOK_PREPARATION)
     status, counts = data.get("codex_hooks"), data.get("codex_hook_counts")
     if config == "ready":
         if not all(event in evidence for event in HOOK_EVENTS):
@@ -148,13 +152,45 @@ def validate_hook_evidence(data):
         raise InvalidInput("钩子状态或数量与本次核对依据不符。")
 
 
+# 兼容队列中此前已经采集的 SSH 诊断。当前上报人只读取 git_user_name。
+IDENTITY_STEPS = ("primary_system", "primary_git", "alternate_system", "alternate_git")
+IDENTITY_CHECKS = ("health_unavailable", "reporting_unsupported", "reporting_disabled", "host_invalid", "probe_error")
+IDENTITY_ATTEMPTS = ("verified", "client_unavailable", "same_client", "start_failed", "timeout", "host_key_changed",
+                     "host_key_untrusted", "dns_failed", "connection_refused", "connection_unreachable",
+                     "publickey_denied", "no_personal_greeting", "ssh_failed")
+
+
+def validate_gitlab_identity(data):
+    identity = data["gitlab_identity"]
+    if data.get("point_in_time") is not True:
+        raise InvalidInput("公司账号查询经过需要现场采样标记。")
+    if isinstance(identity, dict) and identity.keys() == {"check"}:
+        enum(identity["check"], IDENTITY_CHECKS)
+        if "gitlab_username" in data:
+            raise InvalidInput("查询未完成却附带了账号。")
+        return
+    obj(identity, ("primary_system",), IDENTITY_STEPS[1:])
+    verified = False
+    for step in IDENTITY_STEPS:
+        if step not in identity:
+            continue
+        code = enum(identity[step], IDENTITY_ATTEMPTS)
+        if verified or (step.endswith("_system") and code == "same_client"):
+            raise InvalidInput("账号查询经过与 SSH 检查顺序不符。")
+        if step.endswith("_git") and step.replace("_git", "_system") not in identity:
+            raise InvalidInput("缺少对应站点的首选 SSH 检查。")
+        verified = code == "verified"
+    if verified != ("gitlab_username" in data):
+        raise InvalidInput("账号查询结果与上报人不符。")
+
+
 def validate_snapshot(data):
     """接收环境快照，历史包来源证据标签仍可随旧客户端提交。"""
     obj(data, ("framework", "unity", "packages", "tools", "coverage"),
         ("platform", "channel", "mode", "enabled", "coordinate_source", "application_identifiers", "codex_hooks",
          "git_user_name", "gitlab_username", "operating_system", "editor_framework", "codex_hook_counts",
          "point_in_time", "codex_hook_review", "codex_hook_script", "capture_started_at", "codex_hook_evidence",
-         "codex_hook_events", "codex_runtime"))
+         "codex_hook_events", "codex_runtime", "gitlab_identity"))
     captured = data.get("point_in_time") is True
     if "point_in_time" in data and not captured:
         raise InvalidInput("现场采集标记无效。")
@@ -222,6 +258,8 @@ def validate_snapshot(data):
         label(data["git_user_name"], 100)
         if re.search(r"[\x00-\x1f\x7f-\x9f]", data["git_user_name"]):
             raise InvalidInput("Git 名称必须是单行文本。")
+    if "gitlab_identity" in data:
+        validate_gitlab_identity(data)
     if "gitlab_username" in data:
         key(data["gitlab_username"], GITLAB_USERNAME)
     if "application_identifiers" in data:

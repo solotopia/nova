@@ -88,11 +88,12 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
 
         /// <summary>
         /// 在初始化主流程中缓存 MAX 结果、授权状态和调试设置，并通知上层。
-        /// 广告事件注册完成后才开放加载和结束隐私等待。
+        /// 广告事件注册完成后才开放加载，通知初始化结果后异步发起全屏广告预加载。
         /// </summary>
         /// <param name="sdkConfig">MAX 返回的初始化结果，包含国家代码和真实成功状态。</param>
         /// <param name="cfg">当前渠道配置，包含 CreativeDebugger 与 MediationDebugger 开关。</param>
-        private void OnSdkInitializedCallback(MaxSdkBase.SdkConfiguration sdkConfig, MaxAdChannelConfig cfg)
+        /// <param name="ct">初始化令牌，用于取消尚未发出的预加载。</param>
+        private void OnSdkInitializedCallback(MaxSdkBase.SdkConfiguration sdkConfig, MaxAdChannelConfig cfg, CancellationToken ct)
         {
             bool succeeded = sdkConfig != null && sdkConfig.IsSuccessfullyInitialized;
 
@@ -120,7 +121,8 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
             // 初始化步骤全部完成后再开放加载，隐私等待者可立即发起广告请求。
             m_IsSdkInitialized = succeeded;
             m_PrivacyFlowCompletionSource.TrySetResult();
-            RaiseInitResult(succeeded);
+            if (succeeded) RaiseInitResultAndPreloadFullscreen(ct);
+            else RaiseInitResult(false);
         }
 
         /// <summary>

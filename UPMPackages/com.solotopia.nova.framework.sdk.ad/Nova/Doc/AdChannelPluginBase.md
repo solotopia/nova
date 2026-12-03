@@ -127,7 +127,7 @@ protected CancellationToken ChannelLifetimeToken { get; }
 - 支持原厂调试器的渠道可重写 `TryOpenDebugger`。聚合收到该渠道成功的初始化结果后才会派发。已向原厂发出打开请求时返回 `true`，基类默认返回 `false`。原厂异步错误应在 Unity 主线程传给可选的 `onError`。
 - 聚合层在构造成功后先登记释放所有权，再应用全局配置、桥接七类事件、登记业务渠道，最后启动一次渠道初始化。
 - InitializeAsync 在 Unity 主线程缓存存储接口与打点插件，将调用方令牌和渠道生命周期链接后传给 InitChannelSDKAsync。该局部链接在方法退出时释放，不把成功初始化后的原调用方令牌长期绑定到渠道；聚合准备流程在返回后还会检查初始化取消。
-- 派生类负责注册槽位、原厂事件和 SDK 初始化。初始化成功应根据真实原厂结果开放 `IsChannelInitialized`，并调用 `RaiseInitResult`；该通知本身不会替派生类设置成功门，也不会自动预载。
+- 派生类负责注册槽位、原厂事件和 SDK 初始化。按真实原厂结果开放 `IsChannelInitialized`，并调用 `RaiseInitResult`。需要启动预加载的渠道在初始化成功后调用 `RaiseInitResultAndPreloadFullscreen(ct)`，依次将成功通知和全屏首轮请求加入主线程队列。请求使用已注册且有效的格式，填充不阻塞初始化，渠道释放会取消排队动作和加载等待。当前 MAX 和独立 AdMob 使用该入口。
 - `DisposeAsync` 首次调用先保存共享完成源，再关闭入口、失效回调队列、取消渠道生命周期及组等待与业务批次，以 `CancellationToken.None` 调用原厂清理，最后在主线程清除状态、引用和事件。原厂清理不因调用方令牌已取消而跳过；重复调用等待同一次清理，清理失败时观察到同一异常。单阶段取消或原厂清理失败仍继续后续必要清理。
 - 基类实现可选接口 IAdChannelLifecycle，MAX、AdMob 等派生类自动具备该契约，原有模板方法签名保持不变。聚合层先等待准备与初始化方法退出，再调用渠道释放；派生初始化必须响应取消，且不能反向等待所属聚合插件的释放任务。
 - 已释放的基类渠道不可再次 Initialize，聚合本身也不支持释放后同对象再初始化。SDKManager 新一轮创建新聚合和新渠道，每个新渠道仍只初始化一次；业务重新获取聚合并建立订阅。直接重复初始化一个尚未释放的实例没有统一幂等门，不应绕过聚合所有权调用。
@@ -282,6 +282,7 @@ MAX 的静态加载事件随渠道订阅。AdMob 的加载事件随 Google 的 `
 
 ~~~csharp
 protected void RaiseInitResult(bool success);
+protected void RaiseInitResultAndPreloadFullscreen(CancellationToken ct);
 protected void RaiseAdLoaded(AdLoadResult e);
 protected void RaiseAdLoadFailed(AdLoadResult e);
 protected void RaiseRevenue(AdEvent e);
@@ -390,7 +391,7 @@ Ready
 2. 聚合层先桥接事件并登记渠道，再启动 `InitializeAsync`，避免同步原厂回调早于事件订阅。
 3. 基类缓存 IFileFragmentManager 和 SDKComponent.GetAll<ITrackPlugin>()，仅在初始化方法内链接初始化令牌与渠道生命周期。
 4. 派生渠道校验并注册真实广告位，完成原厂初始化，以实际成功结果驱动 `IsChannelInitialized`，调用 `RaiseInitResult`。
-5. 聚合层转发初始化结果及国家码；业务随后主动请求广告，基类没有初始化自动预载。
+5. 聚合层转发初始化结果及国家码。业务可以主动请求广告，采用启动预加载的渠道也复用同一请求入口。
 
 状态查询、请求、展示、配置和注册入口由 Unity 主线程调用，这些基类入口在后台线程会明确抛错。DisposeAsync 自行切回主线程。派生渠道的 Banner 控制和身份 / 国家码 / 隐私方法也应从主线程调用。SDK 回调通过 `Raise*` 或 `PostAdCallbackToMainThread` 串行进入主线程 FIFO，原厂 Load / Ready / Show、组与槽位、业务批次、完成源以及通用打点均在该流程推进。
 

@@ -1,7 +1,7 @@
 # Nova Framework - SDK - MAX
 
 > 包名：`com.solotopia.nova.framework.sdk.max`
-> 当前版本：`0.2.5`
+> 当前版本：`0.2.6`
 
 MAX 广告聚合插件，提供广告展示服务。
 
@@ -20,12 +20,12 @@ Android 构建不再由 Nova 额外改写 SafeDK launcher manifest；Quality Ser
 ```json
 {
   "dependencies": {
-    "com.solotopia.nova.framework.sdk.max": "0.2.5"
+    "com.solotopia.nova.framework.sdk.max": "0.2.6"
   }
 }
 ```
 
-当前源码声明 Ad `1.2.5`、Framework `0.7.3` 和 MAX `8.6.6`，最低 Unity 为 `6000.4.2f1`。本包包含 14 组双平台 adapter 和 Yandex Android adapter。安装时需要能访问 Nova 外网仓库、AppLovin 官方仓库和提供 EDM4U 的 OpenUPM。[包清单](package.json)
+当前源码声明 Ad `1.2.6`、Framework `0.7.3` 和 MAX `8.6.6`，最低 Unity 为 `6000.4.2f1`。本包包含 14 组双平台 adapter 和 Yandex Android adapter。安装时需要能访问 Nova 外网仓库、AppLovin 官方仓库和提供 EDM4U 的 OpenUPM。[包清单](package.json)
 
 Nova PlugPals 会把本包 `nova.scopedRegistries` 写到工程顶层 manifest；通过 Unity 原生 Package Manager 或直接改 manifest 安装时，需要合并以下 registry，保留项目已有条目：
 
@@ -50,12 +50,13 @@ Nova PlugPals 会把本包 `nova.scopedRegistries` 写到工程顶层 manifest�
 }
 ```
 
-实际原生广告支持 Android/iOS；Editor 和其他平台使用 MAX 的 Editor 门面，不能视为真机广告验证。由于 Editor 门面不提供真实 ILRD 收益，Nova 会把 MAX 返回的未知/负收益占位值统一暴露为 `0`；Android/iOS Player 的正常正收益保持原值。配置 `AdPluginConfig.ChannelConfigs.Items` 中的 MAX 项并导出 `ConfigRuntimeSO` 后，由当前 `AdPlugin` 聚合层为新建的每个 MAX 渠道实例初始化一次，初始化完成不自动预载。AppKey 与 AdMob 平台 App ID 在构建期写入官方 `AppLovinSettings.asset`；当前构建处理器不校验广告组语法，运行时会跳过无效格式。完整构建链见 [构建文档](./Nova/Doc/MaxAdPluginBuildProcessor.md)。
+实际原生广告支持 Android 和 iOS。Editor 和其他平台使用 MAX 的 Editor 门面，真实填充与收益需在真机确认。Nova 将 MAX 返回的未知或负收益占位值记为 `0`，保留 Android 和 iOS Player 的正常正收益。配置 `AdPluginConfig.ChannelConfigs.Items` 中的 MAX 项并导出 `ConfigRuntimeSO` 后，`AdPlugin` 为每个新渠道实例初始化一次。AppKey 与 AdMob 平台 App ID 在构建期写入官方 `AppLovinSettings.asset`，广告组语法由运行时校验并跳过无效格式。 [构建文档](./Nova/Doc/MaxAdPluginBuildProcessor.md)
 
 MAX 的收益协议通过父包 `AdChannelPluginBase.StartRevenueReport` 发送。配置 `AdPluginConfig.RevenueReportCmdName=AdRevenueReport` 后，在 `TrackMaxAdIlrd` 已派发分支调用；Banner 直接共享原 ILRD 累计金额和存档，无可用打点目标时协议同步等待。原始收益业务通知仍逐次触发，不重复发送协议。非 Banner 无可用 ILRD 目标时不发后台协议，也不保留补发队列。协议由 `AdRevenueReportNetService` 构造 `PbNetIAAReportReq`；`RevenuePaid` 不表示网络成功，详见 [Ad 基础包收益上报文档](README.md#跨包文档定位)（`com.solotopia.nova.framework.sdk.ad` 包内 `Nova/Doc/INDEX.md#广告收益上报-proto-协议层`）。
 
 ## 当前行为
 
+- MAX 初始化成功后默认预加载有效配置的激励视频、插屏和开屏。广告就绪后可以直接播放，Banner 仍由页面按需请求。 [启动预加载与就绪查询](./Nova/Doc/MaxAdPlugin.md#6-初始化状态机)
 - RV、Inter、AppOpen默认组间并行、组内串行。三种PlacementGroups仍为字符串List，每项一组、项内`,`或`|`分隔；`["A1,A2,A3", "B1"]`先请求A1和B1。成功停止本组并归零间隔下标，末项失败按ad统一GroupRetryIntervalsSeconds（默认2、4、8、16、32秒）等待后从组首继续；仅整组失败推进一次下标，末尾循环。Banner仍为真实单ID列表。展示选本地和原厂都Ready且收益最高的缓存。
 - 插屏和开屏在展示成功与正常关闭时都返回 `RewardGranted=true`。激励视频展示时为 `false`，关闭时按 MAX 的奖励回调返回。实际发奖由业务处理。
 - 激励、插屏和开屏的展示、关闭与收益事件通过 `nova_ad_impression_id` 关联。每个广告位分别保留最近一次曝光，其他广告位晚到的收益仍能接回对应展示。

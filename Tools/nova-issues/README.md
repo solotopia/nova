@@ -12,7 +12,7 @@ python3 -B serve.py --host 0.0.0.0 --port 8787
 
 Windows 可用 `py -3 -B serve.py --host 0.0.0.0 --port 8787`。用服务机的局域网 IP 和端口打开浏览器。默认监听 `127.0.0.1`，适合本机验证。服务支持 `--tls-cert` 和 `--tls-key`。使用 HTTPS 时，把对应证书信任链下发给工作站。
 
-从内部 Nova 源码仓库启动时，默认从仓库的 Git `origin` 确定公司 GitLab 主机。复制目录单独部署时，通过 `--gitlab-ssh-host` 指定公司 GitLab 的 SSH 主机名。项目组继续使用各自已配置的个人 SSH 认证。
+新版客户端在本机工程目录读取 Git 名称，上报人无需配置 GitLab。仍需兼容使用 SSH 查询的旧版客户端时，服务使用 Nova 源码仓库的 Git 远端确定主机，独立部署可通过 `--gitlab-ssh-host` 指定。
 
 网页只有 `taoye` 和 `yingzheng` 两个内置账号。新部署可用 `--init-accounts` 在服务机本地交互生成摘要。Web 提供项目登记，项目凭据与维护账号各自独立。
 
@@ -26,7 +26,24 @@ Windows 可用 `py -3 -B serve.py --host 0.0.0.0 --port 8787`。用服务机的�
 
 使用、Play 调用和协作明细在线查询最近 30 天，按发生时间筛选。明细按接收和发生两者较晚的时间计算，满 30 天后按项目、月份压缩到同一数据库的归档表。每批归档以其中最新的记录为起点，满 365 天自动清理。问题及处理记录、环境快照、配置验证和构建结果保留，模块的历史上报和最近成功时间也继续可用。工作区保留最近一次钩子活动和 Unity MCP 心跳。环境快照单独保存采样时的观察结果。
 
-`/health` 下的 `database_maintenance` 显示最近成功时间、连续失败次数和保留天数。释放的数据库空间供后续上报复用，空闲量较大时服务会尝试在低峰回收。
+`/health` 下的 `database_maintenance` 显示维护线程是否运行、最近成功时间和连续失败次数。`last_error` 保留本次服务启动后最近一次维护失败的时间、步骤和错误码，后续重试成功仍可查到。数据盘能读取剩余空间时，`data_volume_full` 表示出错时可用字节数是否为零。如果 SQLite 连维护状态都读不出来，接口返回 HTTP 503，`status_read_error` 说明读取失败，已有的进程内故障记录仍可查看。
+
+排查一次磁盘报错时，按时间和进程号对照 `.out.log` 和 `.err.log`。
+
+- 启动时记录实际数据库路径、监听地址以及 Python 和 SQLite 版本。成功监听时记录服务版本。收到 SIGTERM 或 SIGINT 后记录停止请求、退出原因和运行时长。
+- 每轮实际开始的自动维护记录开始和完成时间。失败记录具体步骤、错误码、调用位置、当时数据盘可用字节数、主库和 WAL 文件大小。空间不足以制作备份时还记录预计所需字节数。下一次成功完成时记录恢复和失败次数。
+- 登录、上报和维护台请求遇到 SQLite 错误返回 503 时，记录受影响的操作和错误码。同类操作的相同错误每分钟最多写一条。管理员执行磁盘清理后会留下维护账号、操作范围、结果和释放量。
+
+服务日志无法写入时，macOS 会尝试把这条消息送到系统日志。维护线程继续定时重试。`last_error.error_log_written` 标明错误日志是否写入成功；同一进程随后维护成功时，`recovered_at` 记录恢复时间，输出日志补记本轮连续故障中第一条未写入的错误。SQLite 释放的空间供后续上报复用，空闲量较大时服务会尝试在低峰回收。
+
+### 从维护台清理磁盘
+
+使用维护账号登录，打开侧栏「磁盘清理」。页面显示服务数据所在磁盘的剩余空间，以及业务数据库、数据库辅助文件、自动备份和服务日志的占用。操作前可预览范围，结束后可查看本次释放量和磁盘剩余空间。
+
+- **日常清理**保留项目历史和最近一份可用的自动备份，删除较早的自动备份及遗留的临时备份，清理当前 Nova Issues 服务的日志。
+- **清空全部历史数据**会永久清除所有项目的问题、上报、快照、使用与协作记录、统计、归档、自动备份和服务日志。项目登记、团队、上报凭据和维护会话会保留，项目之后仍能上报。确认时需输入「清空全部历史数据」。
+
+如果磁盘已满到服务无法启动或登录，先在服务机上将一份较早的自动备份移到另一块磁盘，保留最近的备份，再进入维护台。自动备份位于实际数据目录下的 `maintenance-backups/`。清理结果会说明哪些操作已完成、哪些需要重试。
 
 ### macOS 开机自启与更新
 
@@ -43,6 +60,13 @@ python3 Tools/nova-issues/nova-issues-server-macos.py
 端口由无法确认归属的进程占用时，脚本会报告端口和 PID。
 
 重启后由 macOS 自动启动，无需登录桌面。服务日志在 `~/Library/Logs/nova-services/`。如果后台服务无法读取位于桌面或文稿中的项目，请将 Nova 放在普通目录，例如 `~/Nova`。
+
+若只看到下一次启动，缺少上次退出记录，可在服务 Mac 上运行以下只读命令。第一条查看 launchd 当前掌握的进程状态和最近退出信息；第二条查最近两小时系统保留的相关消息。部署脚本会将启动、接管和版本更新请求送到系统日志。更新请求中的旧 PID、目标版本可以和服务日志对照。断电、强制终止和磁盘完全不可写都可能使退出原因缺失。
+
+```sh
+sudo launchctl print system/com.solotopia.nova-issues-server
+/usr/bin/log show --last 2h --style compact --predicate 'eventMessage CONTAINS[c] "nova-issues-server"'
+```
 
 ## 接入项目
 
@@ -100,17 +124,17 @@ python3 -B provision.py --output /absolute/managed/nova-issues
 
 将鼠标移到新版快照标题可查看采样起止时间。Editor 在这段时间检查 Unity CLI 与当前工程的连接，读取 Unity MCP 桥接状态，并保存各自结果。后续心跳、离线补发和重新打开页面都不会改变这些值。旧快照缺少当次依据的工具和采集状态显示「本次未采集」。
 
-「钩子追加」显示该份快照的配置状态和数量，例如「已加全（6/6）」「待追加（0/6）」或「不完整（5/6）」。总数按该次 Framework 提供的钩子核对，已加数量按匹配的定义和校验通过的绑定脚本计数。「Codex 钩子授权」取采样时 Codex 对该工程五个反馈钩子的审查结果。「Codex 钩子执行」只有在本次采样期间观测到同一工作区实际处理新事件时才显示「本次已观测到执行」。已核对且没有新执行证据时显示「本次未观测到执行」。缺少当次观察时显示「本次未采集」。「任务反馈脚本」单列五个基础反馈钩子实际绑定的脚本与当时安装包是否一致。旧脚本可能缺少部分任务收尾记录；缺少定义或脚本显示缺失，未能完成核对显示「本次未能核实」。旧快照未采集的字段保留原状。
+「钩子追加」显示该份快照的配置状态和数量，例如「已加全（6/6）」「待追加（0/6）」或「不完整（5/6）」。总数按该次 Framework 提供的钩子核对，已加数量按匹配的定义和校验通过的绑定脚本计数。「Codex 钩子授权」取采样时 Codex 对该工程五个反馈钩子的审查结果。「Codex 钩子执行」只有在本次采样期间观测到同一工作区实际处理新事件时才显示「本次已观测到执行」。已核对且没有新执行证据时显示「本次未观测到执行」。缺少当次观察时显示「本次未采集」。「任务反馈脚本」单列五个基础反馈钩子实际绑定的脚本与当时安装包是否一致。旧脚本可能缺少部分任务收尾记录；缺少定义或脚本时显示缺失，检查失败时显示本次已采到的原因。旧快照未采集的字段保留原状。
 
 排查 0/6 时，先核对工作区和采样时间。带诊断证据的快照给出文件检查结果与 Editor 最近一次准备结果。读到 Nova 定义时，可查看每项是否匹配、绑定脚本是否存在且通过校验；宿主审查失败时可查看已采集的原因。修复后对照同一工作区的下一份快照。其他数据的证据覆盖、告警与恢复验收见[异常取证与处理方案](ANOMALY_DIAGNOSIS.md)。
 
 自动登记的「标识」通常由 `auto-` 和 Unity 工程的 `productGUID` 组成，用于把同一工程的多份上报归到同一项目。工作区编号由 Nova 在当前本地工程首次初始化上报时随机生成，用于识别各工程副本。两者保存在工程的 `Library/Nova/Issues/agent.sqlite3`。
 
-维护台指定 `git.solotopia.net` 或 `gitlab.int.nbt.ren` 时，所有项目都先查 `git.solotopia.net`。只有主站未返回个人账号时，才查共用 LDAP 的 `gitlab.int.nbt.ren`。「上报人」显示首次成功返回的 `@用户名`。独立部署指定其他 GitLab 时，只查询指定主机。
-
-Framework 0.7.21 和 0.7.22 只在工程 `origin` 与维护台指定的主机相同时才查询。缺少用户名的快照显示「本次未取得公司账号」。旧快照里的 Git 签名仍可在「上报人」的悬停提示中查看。工作站核对方法见[项目组使用说明](../../Assets/Framework/Docs/Onboarding/NOVA_ISSUES.md)。
+Windows 和 macOS 的「上报人」均取自上报工程目录的 `git config --get user.name`。Git 优先使用工程配置，再使用该账号的全局配置。名称按原文显示，支持中文和空格。使用记录和使用分析按相同名称筛选。早期快照已保存 Git 名称的可以直接显示，仅有 GitLab 登录名的旧快照显示「未上报 Git 名称」。
 
 「操作系统」显示上报机器运行 Unity Editor 所用的 macOS、Windows 或 Linux。旧快照缺少该字段时显示「本次未采集」。
+
+「Codex 钩子授权」优先显示同次快照中宿主返回的实际限制，例如工程未受信任、事件待授权。如果检查程序提前退出，会显示已采到的失败环节。「任务反馈脚本」独立显示五个绑定脚本与安装包的比对结果。项目的「下载诊断」使用相同的原因说明，附件中的账号仍只表示是否取得。
 
 环境快照的「已启用」以多列展示 SDK 和 Kit 的模块名称，例如 TGA、Ad 和 GameLogin。
 
@@ -120,7 +144,7 @@ Framework 0.7.21 和 0.7.22 只在工程 `origin` 与维护台指定的主机相
 
 「模块接入与使用」的「状态」列同时展示工具配置、连接和模块使用情况。一般模块收到实际成功上报时显示绿色「有成功记录」，只有尝试上报时显示「待验证」，没有记录时显示「暂无上报」。表只收到注册上报时显示「已注册」。维护台用「PlugPals」显示仓库查询及其包操作。
 
-SDK 行显示最近工作区已启用的 SDK 项数。展开可查看各工作区的采集时间、包数和配置。只有包清单或无法区分 SDK 与 Kit 的旧记录显示「启用情况未确认」。安装和启用均不增加调用次数。
+SDK 行只显示「有成功记录」或「暂无成功记录」，依据是项目已上报的 SDK 模块使用结果。仅安装或启用 SDK 时显示「暂无成功记录」。
 
 Tracks 行按近 30 天的汇总表生成操作显示验证结果。同一项目、工作区、Framework 版本和操作编号的最后一次验证通过后显示「已验证」。只有执行回执时显示「缺少验证记录」。失败、受阻及同秒结果冲突分别标明，重复验证仍只计一次开发调用。
 
@@ -164,12 +188,15 @@ Tracks 行按近 30 天的汇总表生成操作显示验证结果。同一项目
 
 | 接口 | 用途 |
 |---|---|
-| `GET /health` | 查看服务、协议版本、自动上报能力和当前运行版本 `revision`。`gitlab_username_reporting` 表示可接收公司 GitLab 账号。`gitlab_ssh_host` 指定部署使用的 GitLab，填入任一公司主机即可启用新版客户端的双主机查询。`git_user_name_reporting` 用于接收旧快照的 Git 签名。 |
+| `GET /health` | 查看服务、协议版本、自动上报能力和当前运行版本 `revision`。`git_user_name_reporting` 表示可接收本机工程的 Git 名称。`gitlab_username_reporting` 与 `gitlab_ssh_host` 供旧版客户端使用。 |
 | `POST /api/v1/auto-reports` | 接收工作区上报。请求包含项目名和 `report` 信封，首次成功时自动登记项目和工作区。 |
 | `POST /api/v1/reports` | 接收旧版客户端或接入方凭项目令牌提交的报告。 |
 | `GET /api/v1/issues/<id>` | 用项目令牌查询该项目已上报问题的处理状态及修复版本。 |
 | `POST /api/session` | 浏览器登录。维护接口使用会话 Cookie，变更请求校验来源和 CSRF。 |
 | `GET /api/session` | 恢复维护台登录并续期新版会话的 Cookie。 |
+| `GET /api/maintainer/disk-cleanup` | 查看服务数据盘和各类服务文件的占用。 |
+| `POST /api/maintainer/disk-cleanup/preview` | 传 `scope`（`routine` 或 `all`）获取当前范围和五分钟内有效的一次性确认凭据。 |
+| `POST /api/maintainer/disk-cleanup` | 同一维护会话传相同的 `scope`、预览返回的 `token` 和 `confirmation`。日常清理传空字符串，全部清理传「清空全部历史数据」。返回完成情况、清理前后占用及未完成原因。 |
 | `GET /api/maintainer/page` | 用 `view` 指定 `overview`、`projects`、`issues`、`analysis` 或 `usage`，读取该页所需数据和未读变化。原 `/api/maintainer/overview` 继续提供完整汇总。 |
 | `GET /api/maintainer/changes` | 返回数据库的 `revision`、各栏目的 `versions` 和变化栏目的未读明细。页面请求和轮询都可回传各栏目的 `<section>_version` 与 `<section>_after`。 |
 | `GET /api/maintainer/issues` | 登录后按 `project`、`status` 和 `q` 筛选问题。`sort=latest` 按最近发生时间排序，`sort=count` 按发生次数排序。 |
@@ -195,7 +222,7 @@ Tracks 行按近 30 天的汇总表生成操作显示验证结果。同一项目
 
 上报信封包含 `version=1`、`id`、`workspace`、`observed_at`、`kind` 和 `data`。两项 ID 为 32 位小写十六进制，时间为 Unix 秒。接收成功返回 `accepted`、原 `id` 和接收时间，Issue 同时返回编号。同一项目同一上报 ID 重试返回原回执。相同 ID 内容不同返回 409。
 
-`project_snapshot_details` 表示可接收 `application_identifiers` 和 `codex_hooks`。环境快照也可携带 `gitlab_username` 和 `operating_system`，后者由 `snapshot_operating_system` 声明支持。`snapshot_version_and_hook_counts` 表示可接收 `editor_framework` 和 `codex_hook_counts`，分别为 Editor 实际载入的 Framework 版本和匹配脚本的已加、应加数量。`point_in_time_snapshots` 表示支持当前采样结果，包括采样起点、Codex 授权、当次工具连接和注册包的兼容版本。`snapshot_hook_script` 表示支持按采样时的绑定脚本保存 `codex_hook_script`。服务声明支持后，本机按原编号、原时间和原内容补发待传快照。
+`project_snapshot_details` 表示可接收 `application_identifiers` 和 `codex_hooks`。环境快照也可携带 `git_user_name` 和 `operating_system`，后者由 `snapshot_operating_system` 声明支持。`snapshot_version_and_hook_counts` 表示可接收 `editor_framework` 和 `codex_hook_counts`，分别为 Editor 实际载入的 Framework 版本和匹配脚本的已加、应加数量。`point_in_time_snapshots` 表示支持当前采样结果，包括采样起点、Codex 授权、当次工具连接和注册包的兼容版本。`snapshot_hook_script` 表示支持按采样时的绑定脚本保存 `codex_hook_script`。服务声明支持后，本机按原编号、原时间和原内容补发待传快照。
 
 `workflow_monitoring` 表示支持协作回执、批处理与桌面端构建结果，以及新接入的 Editor Play 模块。旧服务运行期间，这些报告在本地等待服务升级。
 

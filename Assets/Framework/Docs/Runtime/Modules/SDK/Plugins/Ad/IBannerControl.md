@@ -3,7 +3,7 @@
 **类签名**：`public interface IBannerControl`  
 **命名空间**：`NovaFramework.Runtime`
 
-Banner 广告专属控制接口，供 `IAdPlugin` 聚合使用。
+Banner 广告专属控制接口，供 `IAdPlugin` 聚合使用。MAX 与独立 AdMob 的启动预加载只处理全屏广告，Banner 由页面按需请求。
 
 ## 当前公开 API
 

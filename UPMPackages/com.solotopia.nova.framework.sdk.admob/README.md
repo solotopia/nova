@@ -29,7 +29,7 @@ Google 报告展示收益时，Nova 保存当次金额、币种和广告位，�
 
 接入时在 ConfigWindow 的广告聚合渠道列表中保留一项启用的 `AdMobAdChannelConfig`，填写目标平台 App ID、所需格式的真实广告位 ID ，保存 ConfigMaster 并正式导出当前坐标的 ConfigRuntime。App ID 使用 `~`，广告位 ID 使用 `/`，两者不可混填；配置保存或导出成功不等于原厂初始化或广告可播。
 
-业务通常通过 `IAdPlugin` 请求广告并由聚合选择渠道。需要单独验证 AdMob 时，通过具体的 `AdPlugin` 调用 `RequestChannelAsync`、`IsChannelReady` 和 `ShowChannelAsync`，三步都传 `AdChannelType.AdMob`。AdDemo 的渠道下拉框使用这组入口。[定向播放示例](Nova/Doc/AdMobAdPlugin.md#5-使用示例)
+AdMob 初始化成功后默认预加载已配置的激励视频、插屏和开屏。需要单独播放 AdMob 时，传入 `AdChannelType.AdMob` 查询 `IsChannelReady`，就绪后调用 `ShowChannelAsync`。业务也可以用 `RequestChannelAsync` 主动请求，AdDemo 的渠道下拉框使用这组入口。 [定向播放示例](Nova/Doc/AdMobAdPlugin.md#5-使用示例)
 
 通过 `await Nova.SDK.Get<AdPlugin>().RequestBannerAsync(AdChannelType.AdMob, ct: ct)` 加载并显示配置中的首个 Banner。加载期间隐藏会保留缓存，销毁会结束请求。需要仅预加载时传 `autoShow: false`。[AdMob 渠道行为](Nova/Doc/AdMobAdPlugin.md)
 

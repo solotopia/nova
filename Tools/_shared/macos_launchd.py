@@ -158,7 +158,7 @@ def read_process(pid):
     return None
 
 
-def stop_manual_service(label, host, port, matches_process):
+def stop_manual_service(label, host, port, matches_process, *, on_action=None):
     """用服务自己的进程检查核实端口占用者，再等待其正常退出。"""
     listeners = listening_processes(port)
     managed = service_pid(label)
@@ -196,6 +196,8 @@ def stop_manual_service(label, host, port, matches_process):
         raise RuntimeError(f"PID {pid} 的进程身份已变化，请重新运行注册脚本。")
 
     print(f"正在结束 {label} 的手动实例（PID {pid}）。", flush=True)
+    if on_action:
+        on_action(f"接管手动实例，向 PID {pid} 请求 SIGTERM")
     if process.uid == os.geteuid():
         try:
             os.kill(pid, signal.SIGTERM)
@@ -212,7 +214,7 @@ def stop_manual_service(label, host, port, matches_process):
     raise RuntimeError(f"{label} 的手动实例（PID {pid}）尚未退出，请检查该进程后重试。")
 
 
-def wait_ready(config, port, check_version, *, update):
+def wait_ready(config, port, check_version, *, update, on_action=None):
     """确认受管进程已监听目标端口，需要时重启仍运行旧版本的服务。"""
     label = config["Label"]
     previous_pid = None
@@ -234,6 +236,8 @@ def wait_ready(config, port, check_version, *, update):
                         return
                     if update and previous_pid is None:
                         print(f"正在重启 {label} 以加载当前版本。", flush=True)
+                        if on_action:
+                            on_action(f"检测到运行版本与部署版本不一致，向 PID {pid} 请求 SIGTERM 以加载更新")
                         command(LAUNCHCTL, "kill", "SIGTERM", f"system/{label}", admin=True)
                         previous_pid = pid
                         deadline = time.monotonic() + 25
@@ -241,7 +245,7 @@ def wait_ready(config, port, check_version, *, update):
     raise RuntimeError(f"{label} 未达到就绪状态。请查看 {config['StandardErrorPath']} 和输出日志。")
 
 
-def install_service(config, host, port, matches_process, *, check_version=None, keep_installed_path=False):
+def install_service(config, host, port, matches_process, *, check_version=None, keep_installed_path=False, on_action=None):
     """注册单个服务、接管已确认的手动实例并等待启动。
 
     check_version 返回 True 表示已就绪，False 表示旧版本，None 表示暂未就绪。
@@ -270,19 +274,25 @@ def install_service(config, host, port, matches_process, *, check_version=None, 
                 command("/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "644",
                         staged, destination, admin=True)
                 installed = True
-            stop_manual_service(label, host, port, matches_process)
+            stop_manual_service(label, host, port, matches_process, on_action=on_action)
             command(LAUNCHCTL, "enable", target, admin=True)
             if not loaded:
+                if on_action:
+                    on_action("向 launchd 请求注册并启动服务")
                 command(LAUNCHCTL, "bootstrap", "system", destination, admin=True)
                 started = True
             elif service_pid(label) is None:
+                if on_action:
+                    on_action("服务已注册但没有运行进程，向 launchd 请求启动")
                 command(LAUNCHCTL, "kickstart", target, admin=True)
 
-            wait_ready(config, port, check_version, update=loaded)
+            wait_ready(config, port, check_version, update=loaded, on_action=on_action)
             if not verify_existing(config, destination, keep_installed_path=keep_installed_path):
                 raise RuntimeError(f"未能核对 {target} 的开机自启配置。")
         except (OSError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt):
             if started:
+                if on_action:
+                    on_action("本次注册未通过就绪检查，请求撤销本次启动")
                 command(LAUNCHCTL, "bootout", target, admin=True)
             if installed:
                 command("/bin/rm", "-f", destination, admin=True)

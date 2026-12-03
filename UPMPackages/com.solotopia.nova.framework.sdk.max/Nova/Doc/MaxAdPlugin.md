@@ -48,7 +48,7 @@ AppLovin MAX 广告渠道插件，负责 MAX SDK 初始化、激励视频/插屏
 
 iOS 依赖归属处理器不再要求固定 adapter 版本，按当前已安装包的官方 XML 读取 Pod/SPM 版本；仍检查依赖身份、结构及工程引用，详见[iOS 原生依赖归属](./MaxAdPluginBuildProcessor.md#ios-原生依赖归属)。
 
-当前源码声明 Ad 基础包 `1.2.5`、Framework `0.7.3` 和 MAX SDK `8.6.6`，最低 Unity 为 `6000.4.2f1`。官方 SDK 还传递依赖 EDM4U。通过 Nova PlugPals 安装时会处理 `nova.scopedRegistries`。使用 Unity 原生 Package Manager 时，按安装说明将 AppLovin 和 EDM4U registry 配入项目 manifest。[安装说明](../../README.md#安装)
+当前源码声明 Ad 基础包 `1.2.6`、Framework `0.7.3` 和 MAX SDK `8.6.6`，最低 Unity 为 `6000.4.2f1`。官方 SDK 还传递依赖 EDM4U。通过 Nova PlugPals 安装时会处理 `nova.scopedRegistries`。使用 Unity 原生 Package Manager 时，按安装说明将 AppLovin 和 EDM4U registry 配入项目 manifest。[安装说明](../../README.md#安装)
 
 两个 asmdef 均通过官方包版本定义生成 `NOVA_APPLOVIN_MAX`（表达式 `8.5.0`）；Runtime 不限制平台，MAX 门面在 Android/iOS 使用 native SDK，在 Editor 和其他平台使用原厂 Editor 实现，不能据此视为桌面或 WebGL 真广告支持。Editor 门面不提供真实 ILRD 收益，MAX 返回的未知/负收益占位值在 Nova MAX 边界统一转换为 `0`；Player 收到的正常正收益不改写。Editor 程序集仅在 Editor 且非 `UNITY_WEBGL` 时参与编译。宏缺失时渠道初始化报告失败，广告能力不可用。
 
@@ -197,7 +197,7 @@ public UniTask InitializeAsync(IAdChannelConfig config, CancellationToken ct)
 public UniTask DisposeAsync(CancellationToken ct)
 
 // 异步初始化 MAX SDK：先校验全部格式、注册全屏组/Banner 单 ID 并缓存真实 ID，
-// 订阅初始化事件并调用 MaxSdk.InitializeSdk()；成功回调注册格式事件并开放加载，不自动预载
+// 订阅初始化事件并调用 MaxSdk.InitializeSdk()；成功后注册广告事件并安排全屏广告预加载
 protected override async UniTask InitChannelSDKAsync(IAdChannelConfig config, CancellationToken ct)
 
 // 释放：结束隐私与原生展示等待，解绑格式事件并销毁本渠道创建的全部 Banner
@@ -304,10 +304,13 @@ InitChannelSDKAsync（聚合层创建渠道后只调用一次）
   → OnSdkInitializedCallback 缓存国家与授权，检查实际 IsSuccessfullyInitialized
   → 成功时设置调试器并注册格式事件，全部完成后开放加载
   → 结束隐私等待，通过基类队列派发 RaiseInitResult
+  → 初始化成功后，通过同一队列发起已配置的激励视频、插屏和开屏广告预加载
   → finally 解绑本次初始化委托；取消或异常时也结束隐私等待
 ~~~
 
-初始化一次指每个新建的 `MaxAdPlugin` 渠道实例只调用一次，由所属 `AdPlugin` 聚合层保证。SDKManager 完整释放后开启新的初始化周期，创建新 `IAdPlugin` 聚合及新 MAX 渠道；已释放实例不可复用，不能再次 `InitializeAsync`。MAX 不额外维护重复初始化等待身份、广告位注册标记或格式事件防重标记，也不提供并发或重复初始化结果缓存。状态结果仍由 `m_IsSdkInitialized` 表示，启动中或失败时基类请求返回 `-11`，不自动预载。
+初始化一次指每个新建的 `MaxAdPlugin` 渠道实例只调用一次，由所属 `AdPlugin` 聚合层保证。SDKManager 完整释放后开启新的初始化周期，创建新 `IAdPlugin` 聚合及新 MAX 渠道；已释放实例不可复用，不能再次 `InitializeAsync`。MAX 不额外维护重复初始化等待身份、广告位注册标记或格式事件防重标记，也不提供并发或重复初始化结果缓存。状态结果仍由 `m_IsSdkInitialized` 表示，启动中或失败时基类请求返回 `-11`。
+
+初始化成功后，MAX 默认在后台请求已配置且有效的激励视频、插屏和开屏广告。Banner 由业务按需请求。初始化和隐私等待按原有时机完成，广告填充在后台继续。游戏想展示时，先用 `IsChannelReady(AdChannelType.MAX, format)` 检查，返回 `true` 后可直接调用 `ShowChannelAsync(AdChannelType.MAX, format)`。已有手动请求可继续保留，重叠请求共用现有加载轮。可在实际渠道请求日志中筛选 `reason=StartupPreload`，再查加载结果和是否就绪。 [本地调用与回调日志](#本地调用与回调日志)
 
 **注册说明：** 初始化先运行 MaxAdGroupConfigValidator，再从 RV/Inter/AppOpenPlacementGroups 注册拓扑，缓存 GetRegisteredPlacementIds 的真实 ID；原厂成功后只订阅有效且非空格式。相同渠道跨格式冲突双方无效；当前构建 processor 不调用此校验器，不会因广告组语法错误自动阻止 AppLovinSettings 注入，见 [构建处理器边界](./MaxAdPluginBuildProcessor.md#构建前广告配置边界)。
 
@@ -630,7 +633,7 @@ finally
 
 三种全屏 `*PlacementGroups` 字段仍为 `List<string>`，每项一组，项内用英文 `,` 或 `|` 分隔真实 ID。组间并行、组内按顺序尝试；当前项失败立即推进下一项，成功停止本组后续项。末项失败后按 `AdPluginConfig.ChannelConfigs.GroupRetryIntervalsSeconds` 中本组当前下标等待，再从本组首项开始新轮；默认整组失败依次等待 2、4、8、16、32、2 秒并持续循环，没有最大轮数。该数组由所有渠道与格式共用，但每组下标独立；空数组或任意非有限正数会使整个数组回退默认值。仅整组失败推进一次下标，任意项成功后本组下标归零。旧 `*PlacementIds` 属性每次解析当前配置并返回真实 ID 快照，无效表达式返回空列表；Unity 旧私有字段通过 `FormerlySerializedAs` 迁移。旧单 ID 列表成为多个单 ID 组，旧逐广告重试字段与配置访问器已删除。
 
-初始化回调的实际 `IsSuccessfullyInitialized` 驱动加载门；启动中或失败时请求返回 `-11`，无自动预载。渠道初始化由聚合层对每个新实例调用一次，不额外提供重复初始化结果缓存；旧实例释放后不可复用，下一轮在 SDKManager 的新初始化周期使用新聚合及新渠道并重建业务订阅。`OnIsReady` 对接 MAX 三种全屏真实查询，缓存复用、收益比较与展示候选都只接收仍可播放的缓存。全屏 `Show` 互斥，第二次调用返回 Busy 且不覆盖原生完成源；单个业务等待取消不取消原生展示，占用保留到匹配 `hidden`、`displayFailed` 或 `Dispose`。基类不创建未 `displayed` 的诊断等待，也不以超时合成关闭、补载或解锁；MAX 原厂 `void Show` 内部静默拒绝仍无法保证自动恢复，业务仅能用自己的令牌结束等待。
+初始化回调的实际 `IsSuccessfullyInitialized` 驱动加载门；启动中或失败时请求返回 `-11`。成功后按[初始化状态机](#6-初始化状态机)安排全屏广告首轮加载，取消尚未执行的初始化预加载或释放渠道后，排队的预加载停止。渠道初始化由聚合层对每个新实例调用一次，不额外提供重复初始化结果缓存；旧实例释放后不可复用，下一轮在 SDKManager 的新初始化周期使用新聚合及新渠道并重建业务订阅。`OnIsReady` 对接 MAX 三种全屏真实查询，缓存复用、收益比较与展示候选都只接收仍可播放的缓存。全屏 `Show` 互斥，第二次调用返回 Busy 且不覆盖原生完成源；单个业务等待取消不取消原生展示，占用保留到匹配 `hidden`、`displayFailed` 或 `Dispose`。基类不创建未 `displayed` 的诊断等待，也不以超时合成关闭、补载或解锁；MAX 原厂 `void Show` 内部静默拒绝仍无法保证自动恢复，业务仅能用自己的令牌结束等待。
 
 Rewarded、Interstitial、AppOpen 的 expiry 重载事件只在无活动加载的 Idle / Waiting，或同一 Ready 缓存时采纳，并复查原厂 Ready；采纳后更新为新广告的网络、USD 报价与加载属性，并取消旧 timer、归零间隔下标；旧业务请求批次不因此结算。Loading / Showing 不作为主动加载终态，另一 Ready ID 也不会被替换。当前适配回调没有 Load 请求 token，Nova 也没有撤销原厂加载的入口；原厂自主 reload 不属于 Nova 主动组内串行保证。
 

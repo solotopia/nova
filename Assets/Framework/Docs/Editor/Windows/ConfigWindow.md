@@ -28,7 +28,7 @@ Nova 全局配置窗口，三段式布局（顶栏 + 左树 + 右面板），集
 | [Editor/Windows/ConfigWindow/ConfigWindow.Visitors.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.Visitors.cs) | `ConfigWindow` | 字段：常量 + 运行时状态字段 + `LeftTreeGroup` + `LeftTreeItem` 枚举；窗口本地编辑平台 `m_EditingPlatform`；延迟切坐标守卫字段：`m_HasPendingCoordSwitch`、`m_PendingPlatform`、`m_PendingChannel`、`m_PendingDevelopMode` |
 | [Editor/Windows/ConfigWindow/ConfigWindow.Methods.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.Methods.cs) | `ConfigWindow` | 总调度：`OnEnable`、`OnFocus`、`OnDisable`、`QueueEnvironmentRefresh`、`RefreshEnvironmentChecks`（通过统一入口重检全部环境）、`OnGUI`、`DrawBody`、`DrawMainTitle`、`ApplyPendingCoordSwitch`、`PollChannelChangeForRepaint`、`RefreshPluginCache`、`RunLubanCheck`、`RunPython3Check`、`RunHybridCLRCheck`、`CommitWorkingCopyToAsset`（保存后广播 `EditorUtil.Config.Events.ActiveConfigMasterSaved`）；`EnsureStyles`（GUIStyle 懒初始化） |
 | [Editor/Windows/ConfigWindow/ConfigWindow.AgentEditing.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.AgentEditing.cs) | `ConfigWindow` | 注册共享保存的草稿检测和保存后刷新；检查实际窗口的 dirty、未提交属性与待执行请求，不覆盖草稿，当前保存窗口保留是否重建副本的原调用参数。 |
-| [Editor/Windows/ConfigWindow/ConfigWindow.TopBar.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.TopBar.cs) | `ConfigWindow` | 顶栏：`DrawTopBar`、`OnClickSelectExportAsset`、`OnClickSave`、`RebindMaster`、`CreateMasterInteractive`、`PickMasterInteractive`、`RevealMasterInFinder`、`TryApplyPlatform` / `TryApplyChannel` / `TryApplyDevelopMode`（延迟切换坐标，见 PAT-22 升级）、`OnClickExport` / `TryExport`（先校验编辑平台与 Active BuildTarget 一致；Error 阻断；纯 Warning 要求显式确认后可继续；导出成功后清除待导出状态并追加场景 `DevelopMode` 快照回写） |
+| [Editor/Windows/ConfigWindow/ConfigWindow.TopBar.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.TopBar.cs) | `ConfigWindow` | 顶栏：`DrawTopBar`、`OnClickSelectExportAsset`、`OnClickSave`、`RebindMaster`、`CreateMasterInteractive`、`PickMasterInteractive`、`RevealMasterInFinder`、`TryApplyPlatform` / `TryApplyChannel` / `TryApplyDevelopMode`（延迟切换坐标，见 PAT-22 升级）、`OnClickExport` / `TryExport`（先校验编辑平台与 Active BuildTarget 一致；Error 阻断；纯 Warning 要求显式确认后可继续；导出成功后追加场景 `DevelopMode` 快照回写） |
 | [Editor/Windows/ConfigWindow/ConfigWindow.LeftTree.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.LeftTree.cs) | `ConfigWindow` | 左树：`DrawLeftTree`、`DrawLeftTreeItem`、`DrawSDKTreeItem`、`DrawKitGroupItems`、`DrawKitTreeItem`；SDK/Kit 勾选写 WorkingCopy（`workingSrc.EnabledSDKs/EnabledKits`）+ `m_IsDirty=true`，不直写 `m_Master`，延迟保存机制对齐；`TryChangeSelection` 清除键盘焦点（`GUI.FocusControl(null)` + `EditorGUIUtility.editingTextField=false`）后更新选中状态 |
 | [Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.cs) | `ConfigWindow` | 右面板：`DrawRightPanel`、`DrawVerticalSeparator`、`DrawNamespacePanel`、`DrawAppConfigsPanel`、`DrawCustomConfigRows`、`DrawSDKPanel`、`DrawKitPanel`；应用配置面板同时编辑 `CustomConfigCmdName / CustomName` 与直接展开的本地 JSONPath key-value 行；标题+掩码内联行由 `DrawPanelTitleWithMask` 统一绘制 |
 | [Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.Luban.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.Luban.cs) | `ConfigWindow` | Luban 面板：`DrawLubanSection`、`DrawLubanStatusAndButtons`、`DrawLubanWindowsExportWarning`、`DrawLubanInstallGuide`、`ResolveDotnetStatusText`、`ResolveLubanDllStatusText`、`IsDotnetReady`、`GetLubanWindowsExportWarningText` |
@@ -39,7 +39,7 @@ Nova 全局配置窗口，三段式布局（顶栏 + 左树 + 右面板），集
 | [Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.ResourceEncryption.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.ResourceEncryption.cs) | `ConfigWindow` | 资源加解密配置：统一三维头部、已有 PackageName 的密钥与当前编号、源码导出目录；编辑 WorkingCopy 并使用顶部全局保存，导出才生成客户端源码。 |
 | [Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.Privacy.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.Privacy.cs) | `ConfigWindow` | 绘制 AES 与 iOS 隐私字段，并通过通用 `PrivacyPanelExtensions` 绘制已安装独立包的扩展区；不直接依赖内存防护类型。 |
 | [Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.BindGuide.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.RightPanel.BindGuide.cs) | `ConfigWindow` | 绑定引导面板（m_Master 为 null 时显示）：`DrawBindGuide`、`BrowseAndBindConfigMaster`、`CreateAndBindConfigMaster`、`BindMaster`；绑定后重建 WorkingCopy，不直接将 SerializedObject 绑到真实资产 |
-| [Editor/Windows/ConfigWindow/ConfigWindow.Dialogs.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.Dialogs.cs) | `ConfigWindow` | 弹框：`HandleCloseReminder`（关窗保存/导出单次提醒）、`ConfirmDiscardDirty`、维度切换确认、校验提示与缺失引用清理；清理 SDK / Kit 失效引用也只修改 WorkingCopy，等待统一保存。 |
+| [Editor/Windows/ConfigWindow/ConfigWindow.Dialogs.cs](../../../Scripts/Editor/Windows/ConfigWindow/ConfigWindow.Dialogs.cs) | `ConfigWindow` | 原生关窗回调 `SaveChanges`、`DiscardChanges`，以及 `ConfirmDiscardDirty`、维度切换确认、校验提示与缺失引用清理；清理 SDK / Kit 失效引用也只修改 WorkingCopy，等待统一保存。 |
 
 ---
 
@@ -78,8 +78,7 @@ UnityEditor.EditorWindow
 | `m_ExportTargetAsset` | `ConfigRuntimeSO` | `null` | （已废弃字段，原用于跨会话 EditorPrefs 恢复；现导出目标改由 `m_Master.ExportTarget` 持久化，此字段不再使用） |
 | `m_GroupExpandedEnvironment` | `bool` | `true` | 左侧一级组"环境检测"折叠状态 |
 | `m_GroupExpandedCommon` | `bool` | `true` | 左侧一级组"通用配置"折叠状态 |
-| `m_IsDirty` | `bool` | `false` | 右侧配置面板是否有未保存改动；`DrawRightPanel` 的 `EditorGUI.ChangeCheck` 置 `true`；以下 2 处重置为 `false`：`OnClickSave`、`RebindMaster`；保存成功后会广播 `EditorUtil.Config.Events.ActiveConfigMasterSaved`；**切换导出目标（ObjectField 变更回调 / `OnClickSelectExportAsset`）不清零** |
-| `m_HasSavedChangesPendingExport` | `bool` | `false` | 当前窗口会话中是否存在“已保存到 ConfigMaster、尚未成功导出到 ConfigRuntime”的修改；`[SerializeField]` 使打开窗口时的程序集重载不丢状态，保存成功置 `true`，导出成功置 `false`，用于关窗提醒 |
+| `m_IsDirty` | `bool` | `false` | WorkingCopy 有未保存修改时启用顶栏保存，并向 Unity 登记原生关窗提示。保存成功或丢弃草稿后清除。 |
 | `m_GroupExpandedSDK` | `bool` | `true` | 左侧一级组"SDK 配置"折叠状态 |
 | `m_GroupExpandedKit` | `bool` | `true` | 左侧一级组"Kit 配置"折叠状态 |
 | `m_LubanCheckResult` | `EnvironmentCheckResult` | `default` | Luban 环境检查结果缓存 |
@@ -188,9 +187,7 @@ OnFocus()
        └─ Repaint()
 
 OnDisable()
-  ├─ 取消排队的 RefreshEnvironmentChecks
-  ├─ 正常关窗：HandleCloseReminder() → 按未保存 / 已保存未导出状态提醒
-  ├─ Editor 退出 / 程序集重载 / 资源刷新：跳过交互与写入
+  ├─ 取消排队的 RefreshEnvironmentChecks，解除原生脏标同步回调
   ├─ DestroyWorkingCopy()
   └─ EditorSceneManager.sceneOpened -= OnSceneOpenedRefresh
 
@@ -264,7 +261,6 @@ CommitWorkingCopyToAsset()
   ├─ EditorUtility.SetDirty(m_Master)
   ├─ AssetDatabase.SaveAssets()
   ├─ m_IsDirty = false
-  ├─ m_HasSavedChangesPendingExport = true
   ├─ DestroyWorkingCopy() → RebuildWorkingCopy()（关窗保存时跳过）
   └─ EditorUtil.Config.Events.NotifyActiveConfigMasterSaved(m_Master)
 ```
@@ -399,16 +395,18 @@ OnClickExport()
   7. Exporter.Export(master, m_EditingPlatform, master.CurrentChannel, master.CurrentDevelopMode, assetPath)
   8. master.ExportTarget 原为空时用新建导出结果写回 Master 与 WorkingCopy
   9. SceneDevelopModeWriter.WriteActiveScene(...) 回写场景启动快照
-  10. m_HasSavedChangesPendingExport = false
-  11. 顶栏手动导出时 DisplayDialog("导出成功")；关窗联动导出不重复弹成功提示
+  10. 顶栏导出成功后显示结果
 ```
 
-### 关窗提醒流
+### 关闭配置窗口
 
-- 有未保存修改：只弹一次，提供“取消”“仅保存”和“保存并导出”。选择“取消”不保存、不导出，下一帧恢复配置页并保留未保存草稿；选择“仅保存”后直接结束，不再出现第二次导出询问。
-- 已手动保存、但本次修改尚未成功导出：询问“导出 / 暂不导出”。
-- 关窗联动导出校验失败、导出失败或取消选择导出文件：下一帧恢复原 Master、编辑坐标和面板，并继续保留待导出状态。
-- 已成功导出或本次没有修改：直接关闭。
+有未保存的修改时，Unity 在关闭窗口前询问如何处理。
+
+- **保存**将草稿写入当前 ConfigMaster，成功后关闭窗口。保存失败时原窗口保持打开，草稿可继续编辑。如果 Console 提示资产写入已经开始，请核对配置资产后再重试。
+- **丢弃**放弃本次未保存的修改。下次打开时，从已保存的 ConfigMaster 加载配置。
+- **取消**停留在当前窗口，保留工作副本、编辑坐标和已选面板。
+
+已保存的配置可以直接关窗。需要更新运行配置和客户端密钥源码时，使用顶栏「导出」。窗口停用时只清理工作副本和回调。
 
 > **注意**：导出目标不再通过 `EditorPrefs` GUID 存储，改由 `ConfigMasterSO.ExportTarget`（`[SerializeField]`）直接持久化到 SO 资产中；`RestoreExportTargetFromPrefs` / `SaveExportTargetToPrefs` / `OnDisable` 中的 GUID 持久化链路已删除。
 
@@ -426,8 +424,8 @@ OnClickExport()
 | "保存"按钮灰色点不了 | `m_IsDirty == false` 时 DisabledScope 禁用按钮；在右侧面板编辑任意字段后 ChangeCheck 自动置 `true` |
 | 切换导出目标后需要保存 | ObjectField 回调和选择文件都写 WorkingCopy 并置 `m_IsDirty=true`，统一保存后才持久化到 Master；不能把未保存选择当作下一次导出的真实目标。 |
 | 编辑其他平台必须切换 Unity BuildTarget | 不需要。顶栏可直接切换编辑平台并保存；只有导出和 YooAsset 生效要求编辑平台与 Active BuildTarget 一致。 |
-| 改完字段直接关窗口 | 关闭时会一次性询问“取消 / 仅保存 / 保存并导出”；取消不保存、不导出，选择“仅保存”不会再追问导出 |
-| 手动保存后忘记导出 | 当前窗口会话记录“已保存但未导出”状态，关闭时询问是否导出；成功导出后不再提示 |
+| 改完字段直接关窗口 | 在 Unity 原生提示中选择保存、丢弃或取消；取消后在原窗口继续编辑 |
+| 手动保存后忘记导出 | ConfigMaster 已保存，可直接关闭。要让游戏使用新配置，请在顶栏点击「导出」 |
 
 ---
 
@@ -492,7 +490,7 @@ if (!envResult.IsReady)
 
 ## 草稿、帧末提交与跨窗口边界
 
-窗口的 SerializedObject 绑定独立 WorkingCopy。保存请求在右面板结束后先执行，再应用待切坐标；保存 false 不自动阻止坐标切换，平台只改窗口编辑态，渠道/模式以后保存才落 Master。关闭/重载/退出状态各有不同提醒链；保存失败返回时副本保留不等于整个切场景链保留，已切到新场景后仍可能销毁旧草稿，关窗依赖快照重开成功。创建资产发生在部分绑定确认之前，取消切换或 Globals 失败可留下已创建资产。
+窗口的 SerializedObject 绑定独立 WorkingCopy。保存请求在右面板结束后先执行，再应用待切坐标；保存 false 不自动阻止坐标切换，平台只改窗口编辑态，渠道/模式以后保存才落 Master。原生关窗保存失败时保留原窗口和草稿。场景已切换时沿用另一条处理流程，切到新 Master 后会清理旧草稿。创建资产发生在部分绑定确认之前，取消切换或 Globals 失败可留下已创建资产。
 
 共享保存先归一和资源校验，Copy 开始后的异常不能说“没有保存”，无真实资产回滚。窗口兼容选项全局 SaveAssets，可顺带保存其他 dirty 资产；Action 默认仅目标。保存通知只刷新干净匹配窗口，监听异常只告警；保存后展示重建失败也不撤销已保存事实。导出完成再写当前活动场景的模式/渠道/默认包并标脏，不自动保存场景，Writer 的异常在 Exporter catch 之外。
 

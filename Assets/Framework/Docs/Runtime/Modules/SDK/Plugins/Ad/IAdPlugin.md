@@ -3,7 +3,7 @@
 **类签名**：`public interface IAdPlugin : ISDKPlugin, IBannerControl`  
 **命名空间**：`NovaFramework.Runtime`
 
-IAA 广告主接口。当前框架不再使用旧的 `Supports / LoadAsync / Hide` 契约，而是采用 `RequestAsync + IsReady + ShowAsync` 三段式，并通过 `IBannerControl` 控制 Banner。需要一次调用完成 Banner 加载和显示时，使用广告聚合包具体类的 `RequestBannerAsync`。[Banner 控制](IBannerControl.md)
+IAA 广告主接口。用 `IsReady` 查询全屏广告是否就绪，已有缓存时可直接调用 `ShowAsync`。需要按需加载时调用 `RequestAsync`。Banner 通过 `IBannerControl` 控制，也可以用广告聚合包具体类的 `RequestBannerAsync` 一次加载并显示。 [Banner 控制](IBannerControl.md)
 
 ## 当前公开 API
 
@@ -41,6 +41,7 @@ if (Nova.SDK.TryGet<IAdPlugin>(out var ad) && ad.TryGetCountryCode(out string co
 
 ## 关键语义
 
+- Nova 广告聚合接入 MAX 和独立 AdMob 时，各渠道初始化成功后会预加载已配置的激励视频、插屏和开屏。业务展示前查询就绪，Banner 由页面按需请求。其他广告渠道的启动策略由各自实现决定。 [定位广告聚合包](../../INDEX.md#sdk--kit-包文档发现)（`com.solotopia.nova.framework.sdk.ad` 的 `Nova/Doc/AdPlugin.md#启动预加载与直接展示`）
 - `RequestAsync()` 的具体调度由实现负责；当前广告聚合实现并行请求已注册渠道，不支持该格式的渠道返回失败。渠道内广告组、重试和缓存策略由广告包文档维护。
 - `RequestAsync()` 在首个渠道成功或全部渠道失败时完成。首个成功后，聚合层会收回本次业务等待，其他渠道仍能完成原厂加载和重试，供后续请求使用。调用方可以取消自己的等待。
 - `ShowAsync()` 发起展示前应先查询 `IsReady()`。开启竞价时，聚合层选择当前可播创意中加载报价最高的渠道。上一条曝光的实收按笔通知业务。关闭竞价时，按配置顺序选择首个就绪渠道。没有就绪渠道时会记录警告并跳过展示。

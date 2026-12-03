@@ -36,7 +36,7 @@ AdPlugin 事件容器，持有 7 个 ObservableEvent 字段，汇聚当前聚合
 
 ### 请求观察、单 ID 事件与线程边界
 
-`InitResult` 不携带渠道 ID，也不是全渠道初始化汇总。一次成功后仍可能收到另一渠道的失败；Sticky 补发最近一次结果。聚合插件 Ready 只代表自身初始化完成，原厂广告可用性由渠道成功门、`RequestAsync` 和 `IsReady` 决定。
+`InitResult` 每次通知一个渠道结果，载荷为 bool。Sticky 补发最近一次结果。MAX 和 AdMob 在各自成功通知后安排全屏预加载。启动请求也会发布 `AdLoaded` 或 `AdLoadFailed`，即使业务没有手动请求。展示前用 `IsReady` 或 `IsChannelReady` 核对当前缓存。 [启动预加载与直接展示](./AdPlugin.md#启动预加载与直接展示)
 
 AdLoaded和AdLoadFailed描述已接受的单个广告ID加载结果。A1失败会发布AdLoadFailed，但同组仍可尝试A2；其他组也继续运行。RequestAsync的await结果由独立批次观察决定：任意可播成功即完成，全体观察轮失败后返回最近实际失败一次。后台新轮可以继续发布新事件，不能再次完成已经失败或取消的旧观察者。Sticky补发是历史最后一条事件，不能用它代替IsReady的原厂真实Ready查询。
 
@@ -189,9 +189,12 @@ async UniTask ShowRewardedAd(CancellationToken ct)
 
     try
     {
-        var requestProps = new Dictionary<string, object> { { "scene", "main_menu" } };
-        var loaded = await m_AdPlugin.RequestAsync(AdFormat.Rewarded, requestProps, ct);
-        if (!loaded.Success || !m_AdPlugin.IsReady(AdFormat.Rewarded)) return;
+        if (!m_AdPlugin.IsReady(AdFormat.Rewarded))
+        {
+            var requestProps = new Dictionary<string, object> { { "scene", "main_menu" } };
+            var loaded = await m_AdPlugin.RequestAsync(AdFormat.Rewarded, requestProps, ct);
+            if (!loaded.Success || !m_AdPlugin.IsReady(AdFormat.Rewarded)) return;
+        }
 
         waitingForThisShow = true;
         var showProps = new Dictionary<string, object> { { "scene", "main_menu" } };

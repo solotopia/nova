@@ -10,11 +10,12 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
-from threading import Lock
+from threading import Condition, Lock
 import time
 
 from protocol import INSPECTOR_OPERATIONS, RETIRED_SDK_ISSUE, VERSION, retired_feedback, validate_issue_attribution
 from registries import package_version
+from snapshot_reasons import snapshot_reasons
 
 
 # 维护台按两种状态读取历史记录，旧版上报和项目查询继续使用原有字段。
@@ -38,6 +39,7 @@ DEVELOPMENT_ENTRIES = ("action", "unity-cli", "nova-cli", "inspector", "unity-mc
 MODULE_ALIASES = {"persist": "persistence", "vibrate": "vibration"}
 RECENT_REPORT_DAYS = 30
 ARCHIVE_REPORT_DAYS = 365
+DATABASE_WAIT_SECONDS = 5
 
 WORKFLOW_GAPS = ("unmatched", "missing_terminal", "missing_execution_receipt")
 
@@ -463,12 +465,12 @@ def select_list_page(db, query, count_query, bindings, page):
     return rows, pagination
 
 
-# 筛选项与实际流水共用取值。缺失版本、公司账号和操作系统以空串作为可选值。
+# 筛选项与实际流水共用取值。缺失版本、Git 名称和操作系统以空串作为可选值。
 TIMELINE_FIELDS = {
     "project": "project_id", "module": "module", "source": "source",
     "entry": "CASE WHEN entry='' THEN 'legacy' ELSE entry END", "operation": "operation", "outcome": "outcome",
     "framework": "COALESCE(NULLIF(framework,'unknown'),'')", "unity": "COALESCE(NULLIF(unity,'unknown'),'')",
-    "reporter": "COALESCE(gitlab_username,'') COLLATE NOCASE", "os": "COALESCE(operating_system,'')",
+    "reporter": "COALESCE(git_user_name,'') COLLATE NOCASE", "os": "COALESCE(operating_system,'')",
 }
 TIMELINE_ENV_FIELDS = ("unity", "reporter", "os")
 
@@ -482,8 +484,6 @@ def usage_filter_conditions(bindings, included, excluded):
             if field == "module":
                 canonical = {MODULE_ALIASES.get(value, value) for value in values}
                 values = sorted(canonical | {old for old, new in MODULE_ALIASES.items() if new in canonical})
-            elif field == "reporter":
-                values = [value.removeprefix("@") for value in values]
             binding = f"{prefix}_{field}"
             bindings[binding] = encoded(values)
             yield field, f"{TIMELINE_FIELDS[field]} {operator} (SELECT value FROM json_each(:{binding}))"
@@ -673,6 +673,9 @@ class Database:
         """初始化服务库，并为历史上报补齐列表使用的接收顺序。"""
         self._timeline_cache = OrderedDict()
         self._timeline_lock = Lock()
+        self._connections = Condition()
+        self._active_connections = 0
+        self._resetting = False
         self.path = Path(path)
         self.dashboard_instance = secrets.token_hex(8)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -893,15 +896,108 @@ class Database:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=5)
-        db.row_factory = sqlite3.Row
-        db.create_function("issue_reaches_fix", 3, report_reaches_fix, deterministic=True)
-        db.execute("PRAGMA foreign_keys=ON")
+        """等待清理提交后打开新连接；普通上报及查询仍可并行。"""
+        with self._connections:
+            if not self._connections.wait_for(lambda: not self._resetting, DATABASE_WAIT_SECONDS):
+                raise sqlite3.OperationalError("历史记录正在清理，请稍后重试。")
+            self._active_connections += 1
         try:
+            with self._open(self.path) as db:
+                yield db
+        finally:
+            with self._connections:
+                self._active_connections -= 1
+                if not self._active_connections:
+                    self._connections.notify_all()
+
+    @staticmethod
+    @contextmanager
+    def _open(path):
+        db = sqlite3.connect(path, timeout=DATABASE_WAIT_SECONDS)
+        try:
+            db.row_factory = sqlite3.Row
+            db.create_function("issue_reaches_fix", 3, report_reaches_fix, deterministic=True)
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
         finally:
             db.close()
+
+    @staticmethod
+    def _retained_database(live, compact):
+        """按现有库的实际结构重建，只复制继续接收上报和维护登录所需的数据。"""
+        page_size = live.execute("PRAGMA page_size").fetchone()[0]
+        compact.execute(f"PRAGMA page_size={page_size}")
+        schema = live.execute("""
+            SELECT type,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'
+            ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 WHEN 'view' THEN 3 ELSE 4 END
+            """).fetchall()
+        for entry in schema:
+            if entry["type"] != "trigger":
+                compact.execute(entry["sql"])
+        # 先保留登记，再启用登记触发器，避免把旧项目标为新到。
+        for table, cols in (("projects", "id,name,team,token_hash,created_at"),
+                            ("automatic_workspaces", "workspace,project_id,token_hash"),
+                            ("issue_sequence", "singleton,last_id"),
+                            ("database_maintenance", "id,last_success"),
+                            ("sqlite_sequence", "name,seq")):
+            placeholders = ",".join("?" for _ in cols.split(","))
+            compact.executemany(f"INSERT INTO {table}({cols}) VALUES ({placeholders})",
+                                live.execute(f"SELECT {cols} FROM {table}"))
+        compact.executemany("INSERT INTO sessions(token_hash,username,csrf,expires_at,account_version) VALUES (?,?,?,?,?)",
+                            live.execute("""SELECT token_hash,username,csrf,expires_at,account_version FROM sessions
+                                 WHERE expires_at>? OR (expires_at=0 AND account_version IS NOT NULL)""", (now(),)))
+        compact.execute("INSERT INTO dashboard_clock(id,revision,projects,issues,usage,history_edits) VALUES (?,?,?,?,?,?)",
+                        tuple(live.execute("""SELECT id,revision+1,projects+1,issues+1,usage+1,history_edits+1
+                                              FROM dashboard_clock WHERE id=1""").fetchone()))
+        for entry in schema:
+            if entry["type"] == "trigger":
+                compact.execute(entry["sql"])
+        version = live.execute("PRAGMA user_version").fetchone()[0]
+        compact.execute(f"PRAGMA user_version={version}")
+        compact.commit()
+
+    def reset_history(self):
+        """原子清空所有项目历史。仅最终回收文件空间失败时返回已提交的警告。"""
+        with self._connections:
+            if self._resetting:
+                raise Conflict("历史记录正在清理，请稍后重试。")
+            self._resetting = True
+        try:
+            with self._connections:
+                if not self._connections.wait_for(lambda: self._active_connections == 0, DATABASE_WAIT_SECONDS):
+                    raise Conflict("还有查询或上报正在使用数据库，请稍后重试清理。")
+            with self._open(self.path) as live, self._open(":memory:") as compact:
+                # SQLite 独占模式在 COMMIT 后仍持锁，其他进程也不能在复制凭据与写回之间插入记录。
+                live.execute("PRAGMA locking_mode=EXCLUSIVE")
+                live.execute("BEGIN EXCLUSIVE")
+                if live.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                    raise Conflict("数据库未使用 WAL 模式，请重启服务后重试清理。")
+                self._retained_database(live, compact)
+                live.commit()
+                # WAL 只写入保留内容所占的页面。进程中断由 SQLite 恢复整笔事务。
+                compact.backup(live)
+                self.dashboard_instance = secrets.token_hex(8)
+                with self._timeline_lock:
+                    self._timeline_cache.clear()
+                try:
+                    busy = live.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+                except sqlite3.Error as exc:
+                    return f"历史记录已清空，SQLite 归还文件空间失败（{exc}），请释放可用空间后重试。"
+                if busy:
+                    return "历史记录已清空，数据库正忙，归还文件空间需要稍后重试。"
+        except sqlite3.OperationalError as exc:
+            if str(exc) in ("database is locked", "database table is locked"):
+                raise Conflict("其他数据库连接正在查询或写入，请稍后重试清理。") from exc
+            if str(exc) == "database or disk is full":
+                raise Conflict("数据库磁盘没有足够空间写入清理事务，请先释放少量空间后重试。") from exc
+            if str(exc) == "disk I/O error":
+                raise Conflict("数据库文件读写失败，请检查服务磁盘的可用空间和读写状态后重试。") from exc
+            raise
+        finally:
+            with self._connections:
+                self._resetting = False
+                self._connections.notify_all()
 
     def register(self, project_id, name, team):
         token = secrets.token_urlsafe(36)
@@ -1471,7 +1567,7 @@ class Database:
         number, size = page
         bindings = {"project": project_id, "module": module, "source": source,
                     "entry": entry, "operation": operation, "outcome": outcome, "framework": framework,
-                    "unity": unity, "reporter": reporter.lstrip("@"), "os": os, "through": through}
+                    "unity": unity, "reporter": reporter, "os": os, "through": through}
         scope = USAGE_SCOPE
         if unread is not None:
             bindings.update(unread)
@@ -1483,7 +1579,7 @@ class Database:
         if outcome:
             scope += " AND outcome=:outcome"
         env_filters = []
-        for value, column in (("unity", "unity"), ("reporter", "gitlab_username")):
+        for value, column in (("unity", "unity"), ("reporter", "git_user_name")):
             if bindings[value]:
                 env_filters.append(f"instr(lower({column}),lower(:{value}))>0")
         if os:
@@ -1836,6 +1932,7 @@ class Database:
         """从原始上报读取现场状态，与同工作区前一份快照可展示的字段比较。"""
         item = Database.decode(row)
         snapshot = item["data"]
+        item["diagnosis"] = snapshot_reasons(snapshot)
         mcp = snapshot["tools"].get("unity-mcp") if snapshot.get("point_in_time") else None
         # 兼容已有读取端的字段；连接观察现在属于快照本身。
         item["unity_mcp_report_id"] = None
@@ -1851,12 +1948,13 @@ class Database:
             return {
                 "framework": snapshot.get("editor_framework", snapshot.get("framework")),
                 "unity": snapshot.get("unity"),
-                "reporter": (snapshot.get("gitlab_username"), snapshot.get("git_user_name")),
+                "reporter": snapshot.get("git_user_name"),
                 "system": snapshot.get("operating_system"),
                 "application-identifiers": snapshot.get("application_identifiers"),
                 "hooks": (snapshot.get("codex_hooks"), snapshot.get("codex_hook_counts"), snapshot.get("codex_hook_evidence")),
-                "hook-review": snapshot.get("codex_hook_review"),
-                "hook-script": snapshot.get("codex_hook_script"),
+                "hook-review": (snapshot.get("codex_hook_review"), snapshot.get("codex_hook_events"),
+                                (snapshot.get("codex_hook_evidence") or {}).get("review")),
+                "hook-script": (snapshot.get("codex_hook_script"), (snapshot.get("codex_hook_evidence") or {}).get("script")),
                 "enabled": set(snapshot["enabled"]) if "enabled" in snapshot else None,
                 "packages": {(p["id"], p["version"], p["source"], p.get("latest_compatible")) for p in snapshot["packages"]},
                 **{f"coverage:{name}": state for name, state in snapshot["coverage"].items() if captured},

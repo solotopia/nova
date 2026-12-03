@@ -37,5 +37,10 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
         /// 非 Banner 广告关闭或展示失败后自动续杯补量。
         /// </summary>
         AutoRefill = 3,
+
+        /// <summary>
+        /// 渠道初始化成功后自动预加载全屏广告。
+        /// </summary>
+        StartupPreload = 4,
     }
 }

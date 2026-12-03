@@ -12,7 +12,7 @@
 ```json
 {
   "dependencies": {
-    "com.solotopia.nova.framework.sdk.ad": "1.2.5"
+    "com.solotopia.nova.framework.sdk.ad": "1.2.6"
   }
 }
 ```
@@ -21,8 +21,9 @@
 
 ## 当前行为
 
+- MAX 和独立 AdMob 初始化成功后默认在后台预加载已配置的激励视频、插屏和开屏。业务查询就绪后可以直接播放缓存中的广告。 [全屏广告使用方式](./Nova/Doc/AdPlugin.md#启动预加载与直接展示)
 - AdDemo 登录后的「广告调试器」可独立打开 Google Ad Inspector 或 MAX Mediation Debugger。项目也可通过 `TryOpenChannelDebugger` 在真机上打开已初始化的渠道调试器。[指定渠道调用](Nova/Doc/AdPlugin.md#显式选择广告渠道)
-- 调用 `await Nova.SDK.Get<AdPlugin>().RequestBannerAsync(ct: ct)`，MAX 或 AdMob 加载成功后会自动显示一个 Banner。加载期间可隐藏并保留缓存，也可销毁后重新请求。只预加载可传 `autoShow: false`。[调用示例](./Nova/Doc/AdPlugin.md#一次请求并显示-banner)
+- Banner 由页面按需请求。调用 `await Nova.SDK.Get<AdPlugin>().RequestBannerAsync(ct: ct)` 后，MAX 或 AdMob 在加载成功时自动显示一个 Banner。加载期间可隐藏并保留缓存，也可销毁后重新请求。只加载可传 `autoShow: false`。 [调用示例](./Nova/Doc/AdPlugin.md#一次请求并显示-banner)
 - Banner 首次显示重新选择当前就绪渠道，后台重试或取消等待后加载成功仍可显示。显示后固定实例归属，Hide 保留、Destroy 清除；具体类 `AdPlugin.TryShowBanner()` 可查询是否发出调用，无广告或显示失败记录 Warning，不代表曝光。详见 [Banner 控制](./Nova/Doc/AdPlugin.md)。
 
 - 配置 `AdPluginConfig.RevenueReportCmdName=AdRevenueReport` 后，MAX 在 `TrackMaxAdIlrd` 派发时上报，独立 AdMob 按 Google 的 `OnAdPaid` 回调上报。自定义渠道通过 `AdChannelPluginBase.StartRevenueReport` 发送协议，通过 `RaiseRevenue` 或 `RaiseRevenueImmediately` 逐笔通知业务。
@@ -39,7 +40,7 @@
 - `IAdPlugin.IsUserConsentSet()` 与 `HasUserConsent()` 提供广告隐私授权查询；必须组合判断，以区分“尚未设置”和“明确拒绝”。
 - `IAdPlugin.WaitForPrivacyFlowAsync` 供启动页等待各渠道的隐私流程。MAX 处理自己的隐私等待，独立 AdMob 当前不发起 UMP，继承基类的立即完成行为。授权和广告就绪分别查询。
 
-聚合插件初始化完成只表示渠道列表与桥接已创建；Events.InitResult 转发单个渠道的初始化结果，不能当作全部渠道成功的汇总。实际可用性以 RequestAsync 结果及 IsReady 为准。
+聚合插件初始化完成表示渠道列表与事件桥接已创建。`Events.InitResult` 转发单个渠道的初始化结果，展示前用 `IsReady` 确认可播状态。
 
 正常生命周期由 SDKManager 每轮创建新聚合和新渠道；已释放 AdPlugin 不支持同对象再初始化，重复释放共享同一次清理结果。SDKManager 完整释放后开启新初始化轮时，业务需重新获取新 IAdPlugin / AdPlugin 并重订阅；重复等待组件缓存的 InitializeTask 不会重启 SDK。初始化 ct 仅关联尚未结束的渠道准备与初始化，成功后不长期控制该渠道的事件与业务等待。
 

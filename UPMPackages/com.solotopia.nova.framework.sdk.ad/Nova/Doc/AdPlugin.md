@@ -55,7 +55,7 @@ SDKPluginBase
 ```csharp
 /// 向所有渠道并行发起预加载请求；返回 AdLoadResult，Success=true 表示成功，Success=false 时携带错误详情。
 /// Banner 格式在首个成功结果后更新预加载候选，不改变已显示实例的归属。
-public async UniTask<AdLoadResult> RequestAsync(AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
+public UniTask<AdLoadResult> RequestAsync(AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
 
 /// 查询是否有任意渠道的指定格式广告已就绪可立即展示。
 public bool IsReady(AdFormat format);
@@ -79,7 +79,7 @@ public async UniTask<string> GetCountryCodeAsync(CancellationToken ct = default)
 /// 展示指定格式广告；开启比价时选最高收益渠道，否则按配置序选第一个就绪渠道。
 /// 已有任一全屏占用时发布 Busy；无就绪渠道时 Log.Warning 并跳过。
 /// AdFormat.Banner 不适用此方法，Banner 展示请使用 ShowBanner()。
-public async UniTask ShowAsync(AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
+public UniTask ShowAsync(AdFormat format, Dictionary<string, object> customProps = null, CancellationToken ct = default);
 ```
 
 ### 显式选择广告渠道
@@ -103,6 +103,14 @@ Banner 只由一个渠道显示。切换前先调用 `DestroyChannelBanner(oldCh
 在 Unity 主线程调用 `TryOpenChannelDebugger` 可打开指定渠道的原厂诊断界面。Android 或 iOS 上，`AdChannelType.MAX` 打开 MAX Mediation Debugger，`AdChannelType.AdMob` 打开 Google Ad Inspector，后者需要 AdMob 测试设备。调试器独立于广告请求和展示，无需先加载广告。
 
 返回 `true` 表示打开请求已发给原厂。渠道未启用、尚未成功初始化、已释放、不支持调试器或调用抛出异常时返回 `false`。AdMob 若在请求发出后报告错误，会在主线程调用可选的 `onError`；正常关闭时不触发。MAX 原厂接口只提供打开请求。
+
+### 启动预加载与直接展示
+
+启用的 MAX 和独立 AdMob 各自初始化成功后，默认在后台预加载有效配置的激励视频、插屏和开屏。渠道按现有广告组规则请求，成功的广告进入缓存。Banner 由页面按需请求。 [广告组与重试配置](./AdPluginConfig.md) · [Banner 请求与展示](#一次请求并显示-banner)
+
+业务需要展示全屏广告时，先查 `IsReady(format)`，就绪后调用 `ShowAsync(format)`。固定渠道时用 `IsChannelReady(channel, format)` 和 `ShowChannelAsync(channel, format)`。未就绪时可等到 `Events.AdLoaded` 再查一次，也可以按需调用 `RequestAsync` 或 `RequestChannelAsync`。请求与正在进行的预加载重叠时会观察已有加载轮，沿用该轮的请求原因与属性。
+
+启动预加载使用空业务属性，实际渠道请求日志带 `reason=StartupPreload`，对应的 `nova_ad_request` 上报 `nova_ad_reason=4`。填充结果以加载回调和展示前的就绪查询为准。 [请求原因](./AdRequestReason.md) · [广告事件](./AdPluginEvents.md#请求观察单-id-事件与线程边界)
 
 ### 一次请求并显示 Banner
 
@@ -146,7 +154,7 @@ public void SetBannerBackgroundColor(Color color);
 
 ### SDKPluginBase 生命周期
 
-初始化按配置构造渠道，构造成功后立即登记释放所有权，再应用全局参数、桥接事件和登记业务列表，最后通过可选 `IAdChannelLifecycle` 启动渠道 SDK。聚合初始化不自动预载；渠道原厂初始化完成后发 InitResult，单渠道构造、准备或初始化异常不阻塞其他渠道，失败实例退出业务列表但保留释放所有权。
+初始化按配置构造渠道，构造成功后立即登记释放所有权，再应用全局参数、桥接事件和登记业务列表，最后通过可选 `IAdChannelLifecycle` 启动渠道 SDK。首轮加载策略由渠道决定。MAX 和独立 AdMob 各自初始化成功后，默认在后台预加载已有效配置的激励视频、插屏和开屏。Banner 由业务按需请求。渠道原厂初始化完成后发 InitResult，单渠道构造、准备或初始化异常不阻塞其他渠道，失败实例退出业务列表但保留释放所有权。
 
 释放先保存共享完成源，回到主线程关闭入口并失效全部记录，冻结所有权快照、清业务列表和 Banner 引用，再取消生命周期。逐渠道等待准备和实际初始化方法退出后，最终准确退订七类桥接并释放；一个事件移除器或一个渠道释放抛错时继续其余清理。最后清事件、配置与取消源。重复释放等待同一次清理完成；调用方令牌已取消也不会跳过必要清理。
 
@@ -159,7 +167,7 @@ public void OnSDKLogin(string userId, long sessionId);
 public IReadOnlyList<SDKInitializationDependency> InitializationDependencies { get; }
 ```
 
-聚合插件初始化完成表示渠道列表与桥接已创建，各原厂渠道仍可能在初始化中。`Events.InitResult` 每次转发一个渠道的结果，Sticky 只保存最后一条；没有渠道 ID，也不是所有渠道成功的汇总门。业务请求是否可用应以 `RequestAsync` 返回值和 `IsReady` 为准。
+聚合插件初始化完成表示渠道列表与桥接已创建，各原厂渠道仍可能在初始化中。`Events.InitResult` 每次转发一个渠道的结果，Sticky 保存最近一条，该事件没有渠道 ID。是否已缓存可播广告以展示前的就绪查询为准。 [启动预加载与直接展示](#启动预加载与直接展示)
 
 ### 关键私有方法
 
@@ -216,7 +224,7 @@ Banner 的预加载候选与显示归属分别保存。首次 `ShowBanner` / `Tr
 | 日志阶段 | 内容与判断边界 |
 |---|---|
 | 准备请求 | 业务 `RequestAsync` 入口记录 `format` 和渠道数 |
-| 实际调用渠道请求 | 基类调用渠道加载入口前记录渠道名及 `format / group / round / reason / placement / item`，其中 `placement` 是本次真实广告 ID |
+| 实际调用渠道请求 | 基类调用渠道加载入口前记录渠道名及 `format / group / round / reason / placement / item`。启动预加载在这里记录 `reason=StartupPreload`，`placement` 是本次真实广告 ID |
 | 准备展示 | 业务 `ShowAsync` 入口记录 `format`；Banner 正常发出调用后记录归属渠道，无就绪渠道或调用失败记录 Warning |
 | 发起原厂展示与回调 | MAX 实际 `Show*` 调用前记录 `format / placement`，原厂加载、展示、点击、奖励、关闭、收益及过期重载回调由渠道记录 |
 | 广告组准备新一轮加载 | 仅展示后补量（`reason=AutoRefill`）和自动重试（`reason=Retry`）时记录渠道名及 `format / group / round / reason / placement / items`，新轮从本组首项开始；手动或默认业务请求不额外记录新轮 |
@@ -330,9 +338,12 @@ async UniTask ShowRewardedAd(CancellationToken ct)
 
     try
     {
-        var requestProps = new Dictionary<string, object> { { "scene", "main_menu" } };
-        var loaded = await m_AdPlugin.RequestAsync(AdFormat.Rewarded, requestProps, ct);
-        if (!loaded.Success || !m_AdPlugin.IsReady(AdFormat.Rewarded)) return;
+        if (!m_AdPlugin.IsReady(AdFormat.Rewarded))
+        {
+            var requestProps = new Dictionary<string, object> { { "scene", "main_menu" } };
+            var loaded = await m_AdPlugin.RequestAsync(AdFormat.Rewarded, requestProps, ct);
+            if (!loaded.Success || !m_AdPlugin.IsReady(AdFormat.Rewarded)) return;
+        }
 
         waitingForThisShow = true;
         var showProps = new Dictionary<string, object> { { "scene", "main_menu" } };

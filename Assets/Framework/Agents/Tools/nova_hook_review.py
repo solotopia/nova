@@ -20,7 +20,8 @@ import tempfile
 from threading import Timer
 from typing import NamedTuple
 
-from nova_issues_agent import FRAMEWORK, WORKDIR, compact, event_id, nova_project, project_folder, read_json, version
+from nova_issues_agent import (FRAMEWORK, NO_WINDOW_OPTIONS, WORKDIR, compact, event_id, nova_project,
+                               project_folder, read_json, version)
 
 
 HOOK_CONFIG = Path(".codex/hooks.json")
@@ -76,16 +77,19 @@ def feedback_commands(handler, folder):
     if len(words) != 4 or words[:2] != ["python3", "-B"] or words[3] != "hook":
         return set()
     script = Path(words[2])
-    if not script.is_absolute() or not AGENT_NAME.fullmatch(script.name) or script.resolve().parent != folder:
+    if not script.is_absolute() or not AGENT_NAME.fullmatch(script.name) or script.parent.resolve() != folder:
         return set()
 
     commands = {command}
     # Windows 使用 Editor 生成的 PowerShell 命令，路径中的单引号用两个单引号表示。
     quoted = "'" + words[2].replace("'", "''") + "'"
-    windows = (f"if (Get-Command py -ErrorAction SilentlyContinue) {{ py -3 -B {quoted} hook }} "
-               f"else {{ python -B {quoted} hook }}")
-    if handler.get("commandWindows") == windows:
-        commands.add(windows)
+    windows = handler.get("commandWindows")
+    for launcher, interpreter in (("py", "python"), ("pyw", "pythonw")):
+        expected = (f"if (Get-Command {launcher} -ErrorAction SilentlyContinue) {{ {launcher} -3 -B {quoted} hook }} "
+                    f"else {{ {interpreter} -B {quoted} hook }}")
+        if windows == expected:
+            commands.add(windows)
+            break
     return commands
 
 
@@ -122,9 +126,11 @@ def feedback_entries(root):
                     key = f"{path}:{event_key}:{group_index}:{handler_index}"
                     # 宿主省略命令时，仅能根据 Nova 已识别的处理器字段核对身份。
                     known_fields = {"type", "command", "commandWindows", "statusMessage", "timeout"}
-                    windows = handler.get("commandWindows")
-                    known_handler = (handler.keys() <= known_fields and
-                                     ("commandWindows" not in handler or isinstance(windows, str) and windows in commands))
+                    # 第二条命令只可能是精确匹配的 Windows 模板，重复填入 python3 命令不能作为凭据。
+                    known_windows = "commandWindows" not in handler or len(commands) == 2
+                    known_handler = handler.keys() <= known_fields and known_windows
+                    if os.name == "nt" and not known_windows:
+                        commands = set()
                     script = Path(shlex.split(handler["command"])[2])
                     entries.append(FeedbackHook(native_event, key, commands, group.get("matcher"),
                                                 handler.get("statusMessage"), handler.get("timeout"), known_handler, script))
@@ -142,33 +148,38 @@ def definition_issue(entries):
 
 
 def script_status(entries):
-    """用脚本字节核对文件名中的摘要，再与安装包比较，区分当前、旧版、缺失和无法核实。"""
+    """核对脚本实际字节与当前安装包，仅返回固定状态与阻止核对的原因。"""
     issue = definition_issue(entries)
     if issue:
-        return "missing" if issue == "definitions_incomplete" else "unknown"
+        return ("missing", None) if issue == "definitions_incomplete" else ("unknown", issue)
     try:
         package = Path(__file__).with_name("nova_issues_agent.py")
         current = hashlib.sha256(package.read_bytes()).hexdigest()
+    except OSError:
+        return "unknown", "package_unreadable"
+    try:
         missing = False
         outdated = False
         for script in {entry.script for entry in entries}:
             if script is None or script.is_symlink():
-                return "unknown"
-            if not script.exists():
+                return "unknown", "script_path_conflict"
+            try:
+                stat = script.stat()
+            except FileNotFoundError:
                 missing = True
                 continue
-            if not script.is_file() or script.stat().st_size > 2 << 20:
-                return "unknown"
+            if not script.is_file() or stat.st_size > 2 << 20:
+                return "unknown", "script_path_conflict"
             digest = hashlib.sha256(script.read_bytes()).hexdigest()
             if script.name != f"nova_issues_agent-{digest}.py":
-                return "unknown"
+                return "unknown", "script_digest_mismatch"
             if digest != current:
                 outdated = True
         if missing:
-            return "missing"
-        return "outdated" if outdated else "current"
+            return "missing", None
+        return ("outdated" if outdated else "current"), None
     except OSError:
-        return "unknown"
+        return "unknown", "script_unreadable"
 
 
 def codex_binary(root):
@@ -215,7 +226,7 @@ def rpc(process, method, params=None, request_id=None):
             if isinstance(result, dict):
                 return result
             break
-    raise HookProbeError("invalid_host_response")
+    raise HookProbeError("invalid_host_response" if line else "host_pipe_closed")
 
 
 def project_layer_state(process, root):
@@ -243,8 +254,12 @@ def native_hooks(root, codex, folder, *, timeout=None):
     command = [codex, "app-server", "--listen", "stdio://", "--disable", "plugins",
                "-c", "analytics.enabled=false", "-c", "sqlite_home=" + json.dumps(folder, ensure_ascii=False),
                "-c", "log_dir=" + json.dumps(str(Path(folder) / "log"), ensure_ascii=False)]
-    with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as process:
+    try:
+        host = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, **NO_WINDOW_OPTIONS)
+    except OSError as error:
+        raise HookProbeError("codex_launch_failed") from error
+    with host as process:
         phase = "timeout_initialize"
         timeout_reason = None
 
@@ -299,6 +314,8 @@ def native_hooks(root, codex, folder, *, timeout=None):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             if timeout_reason:
                 raise HookProbeError(timeout_reason) from error
+            if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+                raise HookProbeError("host_pipe_closed") from error
             if isinstance(error, (KeyError, TypeError, AttributeError)):
                 raise HookProbeError("invalid_host_response") from error
             raise
@@ -380,7 +397,7 @@ def review(project, *, task_start=False, defer_token=None):
             return task_review(result, folder, defer_token=defer_token)
         return result
     if result["scriptStatus"] != "current":
-        reason = result.get("reason") or "feedback_script_" + result["scriptStatus"]
+        reason = result.get("reason") or result.get("scriptReason") or "feedback_script_" + result["scriptStatus"]
         return dict(result, status="unknown", reason=reason)
     return result
 
@@ -471,7 +488,13 @@ def observe(root):
     result = review_status("unknown", authorization="unknown", scriptStatus="unknown", eventStatus=unobserved)
     try:
         entries = feedback_entries(root)
-        result["scriptStatus"] = script_status(entries)
+    except (OSError, ValueError, RuntimeError):
+        return dict(result, reason="config_unreadable", scriptReason="config_unreadable")
+    try:
+        state, script_reason = script_status(entries)
+        result["scriptStatus"] = state
+        if script_reason:
+            result["scriptReason"] = script_reason
         result["eventStatus"] = event_status(entries)
         issue = definition_issue(entries)
         if not entries:
@@ -481,19 +504,27 @@ def observe(root):
             return dict(result, reason=issue or "codex_unavailable")
         with tempfile.TemporaryDirectory(prefix="nova-hook-review-") as scratch:
             rows = native_hooks(root, codex, scratch)
-        if feedback_entries(root) != entries or script_status(entries) != result["scriptStatus"]:
-            return dict(result, scriptStatus="unknown", reason="definitions_changed", eventStatus=unobserved)
+        try:
+            stable = feedback_entries(root) == entries and script_status(entries) == (state, script_reason)
+        except (OSError, ValueError, RuntimeError):
+            stable = False
+        if not stable:
+            return dict(result, scriptStatus="unknown", scriptReason="definitions_changed",
+                        reason="definitions_changed", eventStatus=unobserved)
         classified = classify_hooks(rows, entries)
         # 定义缺项或宿主重复已在逐项状态中呈现，附加查询的真实超时也要随快照保留。
         if isinstance(rows, NativeHooks) and rows.reason in ("timeout_features", "timeout_project_config"):
             classified["reason"] = rows.reason
-        return dict(classified, scriptStatus=result["scriptStatus"])
+        result.update(classified)
+        return result
     except TimeoutError:
         return dict(result, reason="probe_timeout")
     except HookProbeError as error:
         return dict(result, reason=str(error))
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError):
-        return dict(result, reason="probe_failed")
+    except OSError:
+        return dict(result, reason="probe_io_error")
+    except (ValueError, KeyError, TypeError, RuntimeError, AttributeError):
+        return dict(result, reason="invalid_host_response")
 
 
 def snapshot_review(project):
@@ -504,13 +535,15 @@ def snapshot_review(project):
             observed = observe(root)
             sample = {"status": observed["authorization"], "scriptStatus": observed["scriptStatus"],
                       "eventStatus": observed["eventStatus"]}
-            if "reason" in observed:
-                sample["reason"] = observed["reason"]
+            for key in ("reason", "scriptReason"):
+                if key in observed:
+                    sample[key] = observed[key]
             return sample
         reason = "project_unavailable"
     except (OSError, ValueError, RuntimeError):
-        reason = "probe_failed"
+        reason = "probe_io_error"
     return {"status": "unknown", "scriptStatus": "unknown", "reason": reason,
+            "scriptReason": "probe_unavailable",
             "eventStatus": dict.fromkeys(EVENT_KEYS.values(), "probe_unavailable")}
 
 

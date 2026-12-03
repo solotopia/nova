@@ -72,26 +72,6 @@ const hookPreparationFacts = {
   not_ignored: "准备后 Git 仍会显示钩子配置。请核对该文件的忽略规则。",
   ledger_unavailable: "本地反馈记录目录未就绪。请在该工程的 Unity Console 查看目录检查结果。",
 };
-const hookReviewFacts = {
-  definitions_incomplete: "五个反馈事件中有缺项。请先核对工程钩子配置。",
-  definitions_ambiguous: "同一反馈事件匹配到多条项目定义。请核对重复配置。",
-  ambiguous_native_entry: "Codex 返回多条匹配同一事件的记录。请在该工程查看 Hooks 审查列表。",
-  not_discovered: "Codex 返回的信息不足以核实全部反馈条目。请在同一工程查看 Hooks 审查列表。",
-  codex_unavailable: "未找到可用于查询的 Codex 程序。请核对该工作站的安装位置。",
-  definitions_changed: "查询期间反馈配置或脚本发生变化。请在变更结束后复查。",
-  probe_timeout: "授权查询超时。请在同一工程复查 Codex Hooks 状态。",
-  timeout_initialize: "与 Codex 宿主建立握手时超时。",
-  timeout_hooks_list: "读取该工程的钩子列表时超时。",
-  timeout_features: "查询宿主钩子总开关时超时。",
-  timeout_project_config: "读取项目信任或配置层状态时超时。",
-  probe_failed: "授权查询执行失败。请在同一工程运行反馈审查检查，查看本机结果。",
-  python_unavailable: "未能启动用于查询的 Python。请核对该工作站的 Python 3。",
-  invalid_response: "查询返回的内容无法识别。请检查该工作站使用的反馈审查脚本。",
-  project_unavailable: "查询未能确认当前 Nova 工程。请核对工程根目录和 Framework 包。",
-  workspace_missing: "宿主没有返回当前工作区的钩子信息。",
-  host_rpc_error: "Codex 宿主查询返回错误。",
-  invalid_host_response: "Codex 宿主返回的钩子信息格式无法识别。",
-};
 const hookEventLabels = {
   SessionStart: "会话开始", UserPromptSubmit: "任务开始", PostToolUse: "框架功能使用",
   Stop: "任务收尾", Interrupt: "任务中断", UnityMcp: "Unity MCP 调用",
@@ -105,7 +85,7 @@ const hookEventFacts = {
   access_denied: "校验脚本时读取被拒绝，请检查文件权限",
   io_error: "校验脚本时发生读写错误，请检查该工作区的反馈文件",
 };
-const titles = { overview: "总览", projects: "项目", issues: "问题", analysis: "使用分析", usage: "使用记录" };
+const titles = { overview: "总览", projects: "项目", issues: "问题", analysis: "使用分析", usage: "使用记录", disk: "磁盘清理" };
 const sortOptions = [["latest", "最新时间"], ["count", "触发次数"]];
 const pageSizes = [10, 50, 100, 200];
 const listPages = new Map();
@@ -130,6 +110,19 @@ const displayedUsageCalls = new Map();
 let view = "overview";
 let loadCounter = 0;
 let refreshing = false;
+const diskCleanupPath = "/api/maintainer/disk-cleanup";
+const diskConfirmation = "清空全部历史数据";
+const diskScopes = {
+  routine: {
+    name: "日常清理",
+    description: "保留最近一份可用的自动备份，删除其余自动备份和临时备份文件，并清空服务日志。项目历史数据会保留。",
+  },
+  all: {
+    name: "清空全部历史数据",
+    description: "永久删除所有项目的上报历史、问题、使用统计、归档和自动备份，并清空本服务日志。保留项目登记、上报凭据、团队设置和维护台账号。",
+  },
+};
+let disk = {};
 let days = 14;
 let paintLists = null;
 let paintUnreadList = null;
@@ -502,6 +495,7 @@ function setSession(value) {
   displayedUsageCalls.clear();
   session = value;
   data = null;
+  disk = {};
   readProgress = {};
   unreadRows = {};
   unreadOnly.clear();
@@ -1057,12 +1051,9 @@ function issuesPage() {
 }
 
 function usageReporter(record, snapshotAt = record.snapshot_at) {
-  const username = record.gitlab_username;
-  const reporter = node("span", username ? `@${username}` : (snapshotAt ? "本次未取得公司账号" : "待上报"));
-  const details = [snapshotAt ? `环境快照 · ${preciseStamp(snapshotAt)}` : "暂无对应环境快照"];
-  if (snapshotAt && !username) details.push("这份快照未记录公司 GitLab 用户名。请在上报电脑核对个人 SSH 认证。新版支持两台公司 GitLab，任意一台认证成功即可。Framework 0.7.21 和 0.7.22 只查询与维护台设置一致的工程远端。");
-  if (record.git_user_name) details.push(`历史 Git 签名 · ${record.git_user_name}`);
-  reporter.title = details.join("\n");
+  const name = record.git_user_name;
+  const reporter = node("span", name || (snapshotAt ? "未上报 Git 名称" : "暂无对应环境快照"));
+  if (snapshotAt) reporter.title = `工程的 Git user.name · 环境快照 ${preciseStamp(snapshotAt)}`;
   return reporter;
 }
 
@@ -1545,7 +1536,7 @@ function timelineLabel(key, value) {
     case "source": return usageSources[value] || value;
     case "outcome": return outcomeNames[value] || value;
     case "os": return operatingSystemNames[value] || value || "待上报";
-    case "reporter": return value ? `@${value}` : "未取得公司账号";
+    case "reporter": return value || "未上报 Git 名称";
     default: return reportedVersion(value);
   }
 }
@@ -1788,15 +1779,179 @@ function usagePage() {
   return [controls.element, records];
 }
 
-/** 根据当前栏目更新标题、侧栏、操作按钮和内容。 */
-function render() {
-  if (!session || !data) return;
-  byId("updated").textContent = `最近刷新 ${stamp(data.server_time)}`;
+function pageHeading() {
   byId("page-title").textContent = titles[view];
   for (const item of byId("nav").querySelectorAll("button")) {
     if (item.dataset.view === view) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
   }
+}
+
+function diskSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "未知";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit++;
+  }
+  return `${size.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} ${units[unit]}`;
+}
+
+function diskUsage(stats) {
+  const backupCount = Number.isInteger(stats.backup_count) ? `自动备份 ${stats.backup_count} 份` : "自动备份份数未知";
+  return fields([
+    ["磁盘可用空间", `${diskSize(stats.volume_free_bytes)} / 共 ${diskSize(stats.volume_total_bytes)}`],
+    ["数据库", diskSize(stats.database_bytes)],
+    ["数据库辅助文件", diskSize(stats.wal_bytes)],
+    ["备份及临时文件", `${diskSize(stats.backup_bytes)}（${backupCount}）`],
+    ["服务日志（macOS 后台服务）", diskSize(stats.log_bytes)],
+    ["日常清理预计可释放", diskSize(stats.routine_reclaimable_bytes)],
+  ]);
+}
+
+function renderDisk() {
+  pageHeading();
+  byId("updated").textContent = disk.updated ? `最近刷新 ${stamp(disk.updated)}` : "";
+  const refreshButton = button("刷新", () => refresh(true));
+  const busy = refreshing || disk.previewing || disk.running;
+  refreshButton.disabled = Boolean(busy);
+  byId("page-actions").replaceChildren(refreshButton);
+  showError(byId("page-error"), disk.error);
+  const content = byId("content");
+  content.replaceChildren();
+  if (disk.receipt) {
+    const result = disk.receipt;
+    const details = fields([
+      ["服务文件实际释放空间", diskSize(result.reclaimed_bytes)],
+      ["清理前磁盘可用", diskSize(result.before.volume_free_bytes)],
+      ["清理后磁盘可用", diskSize(result.after.volume_free_bytes)],
+    ]);
+    const receipt = panel(`${diskScopes[disk.lastScope].name}${result.complete ? "已完成" : "部分完成"}`, details);
+    receipt.setAttribute("role", "status");
+    if (result.notes?.length) {
+      const notes = node("ul");
+      for (const note of result.notes) notes.append(node("li", note));
+      receipt.append(notes);
+    }
+    content.append(receipt);
+  }
+  if (!disk.stats) {
+    if (refreshing) content.append(node("p", "正在读取磁盘占用…", "empty"));
+    return;
+  }
+  content.append(panel("磁盘占用", diskUsage(disk.stats)));
+  const choices = node("div", null, "disk-choices");
+  for (const [scope, option] of Object.entries(diskScopes)) {
+    const preview = button("预览" + option.name, () => previewDisk(scope), scope === "all" ? "danger" : "secondary");
+    preview.disabled = Boolean(busy);
+    choices.append(panel(option.name, node("p", option.description), preview));
+  }
+  if (disk.running || disk.previewing) {
+    const status = node("p", disk.running ? "正在清理，请稍候…" : "正在核对清理范围…");
+    status.setAttribute("role", "status");
+    content.append(status);
+  }
+  content.append(choices);
+}
+
+async function loadDisk(run) {
+  if (disk.running) {
+    refreshing = false;
+    renderDisk();
+    return;
+  }
+  disk.error = "";
+  refreshing = true;
+  renderDisk();
+  try {
+    const stats = await request(diskCleanupPath);
+    if (run !== loadCounter) return;
+    disk.stats = stats;
+    disk.updated = Date.now() / 1000;
+  } catch (error) {
+    if (run === loadCounter) disk.error = error.message;
+  } finally {
+    if (run === loadCounter) {
+      refreshing = false;
+      renderDisk();
+    }
+  }
+}
+
+async function previewDisk(scope) {
+  if (view !== "disk" || refreshing || disk.previewing || disk.running) return;
+  const run = loadCounter;
+  disk.previewing = true;
+  disk.error = "";
+  renderDisk();
+  try {
+    const preview = await request(diskCleanupPath + "/preview", { scope });
+    if (run !== loadCounter) return;
+    if (preview.scope !== scope || !preview.token) throw new Error("未取得所选范围的清理预览，请重新预览。");
+    disk.stats = preview;
+    disk.updated = Date.now() / 1000;
+    confirmDisk(preview, run);
+  } catch (error) {
+    if (run === loadCounter) disk.error = error.message;
+  } finally {
+    if (run === loadCounter) {
+      disk.previewing = false;
+      renderDisk();
+    }
+  }
+}
+
+function confirmDisk(preview, run) {
+  const { scope, token } = preview;
+  const option = diskScopes[scope];
+  const parts = [node("p", option.description), diskUsage(preview)];
+  let input;
+  if (scope === "all") {
+    const label = node("label", `请输入“${diskConfirmation}”以确认永久删除`);
+    input = node("input");
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    label.append(input);
+    parts.push(label);
+  }
+  const submit = button(scope === "all" ? "确认永久删除" : "确认日常清理", async () => {
+    const confirmation = input?.value || "";
+    if (run !== loadCounter || disk.running || (scope === "all" && confirmation !== diskConfirmation)) return;
+    const owner = disk;
+    disk.running = true;
+    disk.receipt = null;
+    byId("details").close();
+    renderDisk();
+    try {
+      const result = await request(diskCleanupPath, { scope, token, confirmation });
+      if (disk !== owner) return;
+      disk.receipt = result;
+      disk.lastScope = scope;
+      disk.stats = result.after;
+      disk.updated = Date.now() / 1000;
+    } catch (error) {
+      if (disk === owner) disk.error = `${error.message}。请刷新磁盘占用，重新预览后再操作。`;
+    } finally {
+      owner.running = false;
+      if (view === "disk" && disk === owner) renderDisk();
+    }
+  }, scope === "all" ? "danger" : "primary");
+  if (input) {
+    submit.disabled = true;
+    input.addEventListener("input", () => { submit.disabled = input.value !== diskConfirmation; });
+  }
+  const actions = node("div", null, "actions disk-confirm");
+  actions.append(button("取消", closeDialog), submit);
+  openDialog(option.name + "预览", [...parts, actions]);
+}
+
+/** 根据当前栏目更新标题、侧栏、操作按钮和内容。 */
+function render() {
+  if (!session || !data || view === "disk") return;
+  byId("updated").textContent = `最近刷新 ${stamp(data.server_time)}`;
+  pageHeading();
   const actions = byId("page-actions");
   actions.replaceChildren(button("刷新", () => refresh(true)));
   if (unreadSections.includes(view)) {
@@ -1819,7 +1974,9 @@ function render() {
 /** 定时轮询只同步上报。主动刷新或重新进入使用记录时，才确认此前展示过的行。 */
 async function refresh(refreshPage = false) {
   if (!session || (!refreshPage && refreshing)) return;
+  if (view === "disk" && !refreshPage) return;
   const run = ++loadCounter;
+  if (view === "disk") return loadDisk(run);
   const displayed = refreshPage && view === "usage" ? [...displayedUsageCalls.values()] : [];
   refreshing = true;
   try {
@@ -2024,9 +2181,9 @@ function hookStatus(snapshot) {
 /** 将同一次采样的文件、最近准备和逐项校验结果分开显示，相同故障合并列出受影响事件。 */
 function hookEvidence(snapshot) {
   const evidence = snapshot.data.codex_hook_evidence;
-  if (!evidence) return "这份快照未记录原因。";
-  const facts = node("div", null, "hook-evidence");
-  facts.append(node("div", `本地工程 ${snapshot.workspace.slice(0, 8)} · ${preciseStamp(snapshot.observed_at)}`, "muted"));
+  if (!evidence?.config) return null;
+  const facts = node("details", null, "hook-evidence");
+  facts.append(node("summary", "查看配置和准备记录"));
   if (evidence.config) facts.append(node("div", hookConfigFacts[evidence.config]));
   if (evidence.prepare) facts.append(node("div", `最近一次准备检查　${hookPreparationFacts[evidence.prepare]}`));
   const failures = new Map();
@@ -2036,10 +2193,10 @@ function hookEvidence(snapshot) {
     if (!failures.has(code)) failures.set(code, []);
     failures.get(code).push(label);
   }
+  facts.open = failures.size > 0 || evidence.config !== "ready";
   for (const [code, labels] of failures) {
     facts.append(node("div", `${labels.join("、")} · ${hookEventFacts[code]}。`));
   }
-  if (evidence.review) facts.append(node("div", `授权查询　${hookReviewFacts[evidence.review]}`));
   return facts;
 }
 
@@ -2405,45 +2562,6 @@ function moduleUseStatus(evidence, registeredAt) {
   return evidence?.last_use ? statusPill("待验证", false) : node("span", "暂无上报", "muted");
 }
 
-/** 每个工作区取最近一次采样。同一时刻优先使用单列 SDK 的实施快照。 */
-function sdkWorkspaceSamples(result) {
-  const samples = new Map();
-  for (const row of result.implementation || []) {
-    if (row.data.stage !== "workspace") continue;
-    const d = row.data;
-    samples.set(row.workspace, { workspace: row.workspace, at: row.observed_at,
-      scope: [d.platform, d.channel, d.mode].filter(Boolean).join(" / "), installed: d.sdk_packages?.length,
-      configs: d.tools?.config === "configured" ? d.sdk_configs : null });
-  }
-  for (const row of result.snapshots || []) {
-    if ((samples.get(row.workspace)?.at ?? -1) >= row.observed_at) continue;
-    const d = row.data;
-    // 合并清单只在所有类型均已知时拆分 SDK/Kit，自定义类型保留未确认状态。
-    const configs = Array.isArray(d.enabled) && d.enabled.every(t => enabledModuleNames.has(t))
-      ? d.enabled.filter(t => t.startsWith("NovaFramework.SDK.")) : null;
-    samples.set(row.workspace, { workspace: row.workspace, at: row.observed_at, scope: "",
-      installed: d.packages?.filter(p => p.id.startsWith("com.solotopia.nova.framework.sdk.")).length, configs });
-  }
-  return [...samples.values()].sort((a, b) => b.at - a.at || a.workspace.localeCompare(b.workspace));
-}
-
-/** 折叠时显示最近工作区的启用情况，展开后列出各采样的配置。 */
-function sdkConfigurationStatus(samples) {
-  function enabled(sample) {
-    return Array.isArray(sample.configs) ? `已启用 ${sample.configs.length} 项` : "启用情况未确认";
-  }
-  const details = node("details", "", "sdk-configuration");
-  const summary = node("summary", enabled(samples[0]));
-  summary.title = "显示最近上报的工作区，展开可查看各工作区的采集时间和配置。";
-  details.append(summary);
-  for (const sample of samples) {
-    const packages = sample.installed != null ? `已安装 ${sample.installed} 个 SDK 包` : "包清单未采集";
-    details.append(node("p", [sample.workspace.slice(0, 8), sample.scope, stamp(sample.at), packages, enabled(sample)].filter(Boolean).join(" · ")));
-    if (sample.configs?.length) details.append(enabledModuleList(sample.configs));
-  }
-  return details;
-}
-
 /** 按本次生成的最后一次验证归类，重复验证不会增加开发调用数。 */
 function tracksVerificationStatus(groups) {
   const labels = { success: "已验证", partial: "验证部分完成", failed: "验证失败", blocked: "验证受阻",
@@ -2459,7 +2577,7 @@ function tracksVerificationStatus(groups) {
 }
 
 /** 显示各模块的状态和两类调用次数，最近时间在末列统一显示。 */
-function moduleUsagePanel(usage, hasWorkspaceReport, configuredTools, outcomes, unityCli, unityMcp, sdkSamples, tracksVerification, changes) {
+function moduleUsagePanel(usage, hasWorkspaceReport, configuredTools, outcomes, unityCli, unityMcp, tracksVerification, changes) {
   const modules = new Set([...Object.keys(implementationModules), ...usage.keys()]);
   if (unityCli) modules.add("unity-cli");
   if (unityMcp) modules.add("unity-mcp");
@@ -2474,8 +2592,8 @@ function moduleUsagePanel(usage, hasWorkspaceReport, configuredTools, outcomes, 
     let configuration;
     if (tool) {
       configuration = toolConfigurationStatus(hasWorkspaceReport, configuredTools?.has(tool));
-    } else if (id === "sdk" && sdkSamples.length) {
-      configuration = sdkConfigurationStatus(sdkSamples);
+    } else if (id === "sdk" && !evidence?.last_success) {
+      configuration = node("span", "暂无成功记录", "muted");
     } else if (id === "tracks" && tracksVerification.length) {
       configuration = tracksVerificationStatus(tracksVerification);
     } else if (isUnityCli) {
@@ -2494,7 +2612,7 @@ function moduleUsagePanel(usage, hasWorkspaceReport, configuredTools, outcomes, 
       configuration = moduleUseStatus(evidence, registeredAt);
     }
 
-    const latest = Math.max(evidence?.last_use || 0, registeredAt, id === "sdk" ? sdkSamples[0]?.at || 0 : 0,
+    const latest = Math.max(evidence?.last_use || 0, registeredAt,
       id === "tracks" ? tracksVerification[0]?.last_at || 0 : 0,
       isUnityCli ? unityCli?.observedAt || 0 : 0, isUnityMcp ? unityMcp?.observedAt || 0 : 0);
     return [implementationModules[id] || usageModuleName(id), configuration,
@@ -2518,8 +2636,7 @@ function implementationPanel(result, changes) {
   const unityCli = latestUnityCliStatus(result.snapshots);
   const unityMcp = latestUnityMcpStatus(result);
   const hasWorkspaceReport = workspaces.length > 0;
-  const sdkSamples = sdkWorkspaceSamples(result);
-  if (!hasWorkspaceReport && !outcomes.length && !usage.size && !issue && !unityCli && !unityMcp && !sdkSamples.length) {
+  if (!hasWorkspaceReport && !outcomes.length && !usage.size && !issue && !unityCli && !unityMcp && !result.snapshots?.length) {
     return panel("工程实施", node("p", "等待项目首次上报实施记录。", "empty"));
   }
   const configuredTools = Array.isArray(result.configured_tools) ? new Set(result.configured_tools) : null;
@@ -2541,7 +2658,7 @@ function implementationPanel(result, changes) {
       return [label, configuration, implementationVerification(success),
         recent ? timedImplementationResult(recent, implementationLabel(recent)) : "暂无记录"];
     })),
-    moduleUsagePanel(usage, hasWorkspaceReport, configuredTools, outcomes, unityCli, unityMcp, sdkSamples, result.tracks_verification || [], changes),
+    moduleUsagePanel(usage, hasWorkspaceReport, configuredTools, outcomes, unityCli, unityMcp, result.tracks_verification || [], changes),
     projectBuildPanel(result.project.id, outcomes, changes));
   markProjectChange(box.firstElementChild, changes.size > 0);
   return box;
@@ -2550,7 +2667,7 @@ function implementationPanel(result, changes) {
 /** 提取会影响工程实施面板的上报，工具状态变化时同样刷新。 */
 function implementationEvidence(result) {
   return JSON.stringify([result.implementation, result.configured_tools, result.implementation_outcomes,
-    result.project_module_evidence, sdkWorkspaceSamples(result), result.tracks_verification, result.archived_play_at,
+    result.project_module_evidence, Boolean(result.snapshots?.length), result.tracks_verification, result.archived_play_at,
     result.upgrade_issues, latestUnityCliStatus(result.snapshots),
     latestUnityMcpStatus(result)]);
 }
@@ -2561,7 +2678,9 @@ function snapshotPanel(snapshot) {
   const missing = "本次未采集";
   const nova = reportedVersion(snap.editor_framework ?? snap.framework, missing);
   const unity = reportedVersion(snap.unity, missing);
+  const reasons = snapshot.diagnosis || {};
   const reporter = usageReporter(snap, snapshot.observed_at);
+  const configEvidence = hookEvidence(snapshot);
   const section = node("details");
   const packageSection = node("section", null, "snapshot-packages");
   const packages = node("div", null, "snapshot-package-groups");
@@ -2577,8 +2696,7 @@ function snapshotPanel(snapshot) {
   const coverage = snap.point_in_time ? snap.coverage : {};
   const tools = snap.point_in_time ? snap.tools : {};
   const review = snap.codex_hook_review;
-  const reviewValue = review && review !== "unknown" ? statusPill(reviewLabels[review], review === "ready")
-    : reviewLabels[review] || missing;
+  const reviewValue = reasons.review || (review ? statusPill(reviewLabels[review], review === "ready") : missing);
   const mcp = tools["unity-mcp"]?.state;
   const toolNames = new Set([...Object.keys(tools), ...(snapshot.changed_fields || [])
     .filter((key) => key.startsWith("tool:")).map((key) => key.slice(5))]);
@@ -2587,12 +2705,13 @@ function snapshotPanel(snapshot) {
   section.append(heading);
   if (!snap.point_in_time) section.append(node("p", "以下为旧版客户端当时提交的内容，无法逐项核实采样时间。", "muted"));
   section.append(fields([["Framework版本", nova, "framework"], ["Unity", unity, "unity"], ["上报人", reporter, "reporter"],
+      ["本地工作区", snapshot.workspace.slice(0, 8)],
       ["操作系统", operatingSystemNames[snap.operating_system] || missing, "system"],
       ["游戏包名", gamePackageNames(snap.application_identifiers), "application-identifiers"],
-      ["钩子追加", snap.codex_hooks ? hookStatus(snap) : (snap.codex_hook_evidence?.config ? "本次未能核实" : missing), "hooks"],
-      ["钩子核对依据", hookEvidence(snapshot), "hooks"],
+      ["钩子追加", snap.codex_hooks ? hookStatus(snap) : (snap.codex_hook_evidence?.config ? hookConfigFacts[snap.codex_hook_evidence.config] : missing), "hooks"],
       ["Codex 钩子授权", reviewValue, "hook-review"],
-      ["任务反馈脚本", scriptLabels[snap.codex_hook_script] || missing, "hook-script"],
+      ["任务反馈脚本", reasons.script || scriptLabels[snap.codex_hook_script] || missing, "hook-script"],
+      ...(configEvidence ? [["钩子核对依据", configEvidence, "hooks"]] : []),
       ["已启用", snap.enabled ? enabledModuleList(snap.enabled) : missing, "enabled"],
       ...["agent", "codex", "editor"].map((name) => {
         const state = coverage[name];
@@ -2692,8 +2811,6 @@ async function refreshProjectDetail() {
     const evidence = implementationEvidence(result);
     if (evidence !== current.evidence || changedFields.size !== current.implementationChanges.size) {
       const next = implementationPanel(result, changedFields);
-      const sdk = next.querySelector(".sdk-configuration");
-      if (sdk && current.implementation.querySelector(".sdk-configuration[open]")) sdk.open = true;
       current.implementation.replaceWith(next);
       current.implementation = next;
       current.evidence = evidence;
@@ -2923,9 +3040,15 @@ detailDialog.addEventListener("click", (event) => {
 /** 从侧栏或总览打开栏目，保留各条目的未读状态。 */
 function openView(next) {
   rememberDisplayedUsage();
+  if (view === "disk") {
+    disk.previewing = false;
+    if (byId("details").open) byId("details").close();
+  }
+  showError(byId("page-error"), "");
   view = next;
   paintLists = paintUnreadList = null;
-  byId("page-title").textContent = titles[next];
+  pageHeading();
+  byId("page-actions").replaceChildren();
   byId("content").replaceChildren(node("p", "正在读取…", "empty"));
   void refresh(true);
 }

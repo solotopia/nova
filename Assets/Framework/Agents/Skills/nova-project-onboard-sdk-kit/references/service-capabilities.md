@@ -20,6 +20,8 @@
 
 ## 广告与支付
 
+当前 MAX 和独立 AdMob 在各自初始化成功后预加载已配置的激励视频、插屏和开屏。要直接播放，先查 `IAdPlugin.IsReady(format)`，就绪后调用 `ShowAsync`。指定渠道时用 `AdPlugin.IsChannelReady` 和 `ShowChannelAsync`。首次未就绪时按业务需要等待加载事件或主动请求。Banner 通过 `AdPlugin.RequestBannerAsync` 按需加载。 [SDK 广告接口](../../../../Docs/Runtime/Modules/SDK/Plugins/Ad/IAdPlugin.md)
+
 需要在手机上检查广告渠道时，待目标渠道启用并成功初始化，在 Unity 主线程调用 `Nova.SDK.Get<AdPlugin>().TryOpenChannelDebugger(channel, onError)`。MAX 打开 Mediation Debugger，AdMob 在测试设备上打开 Google Ad Inspector。返回值表示是否发出打开请求，AdMob 的异步错误通过 `onError` 返回。调试器独立于当前请求或展示的广告渠道。
 
 包前缀为 `com.solotopia.nova.framework.`。

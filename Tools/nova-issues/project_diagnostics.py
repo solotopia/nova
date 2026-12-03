@@ -6,7 +6,8 @@ import json
 
 from database import (RECENT_REPORT_DAYS, USAGE_ENTRIES_SELECT, action_key_sql, current_usage_select,
                       implementation_events_sql, workflow_traces_sql)
-from protocol import GENERATED_ACTIONS, HOST_EVENTS
+from protocol import GENERATED_ACTIONS, HOOK_EVENTS, HOST_EVENTS
+from snapshot_reasons import HOST_EVENT_NAMES, HOST_STATE_NAMES, snapshot_reasons
 
 
 # 旧快照只有解析包版本，实施报告中的 requested_framework 与升级目标都不能代替已载入版本。
@@ -26,6 +27,7 @@ WITH recent AS (
 
 # 每项为显示名、没有证据时的状态、维护者在服务端可核对的下一份记录。
 CHECKS = {
+    "reporter": ("上报人 Git 名称", "unknown", "核对该工作区环境快照中的 Git 名称。"),
     "version": ("Framework 版本依据", "unknown", "对照同工作区的 Editor 环境或实施采样，以及升级加载回执。"),
     "upgrade": ("Framework 升级", "unobserved", "查看同一工作区原版本到目标版本的加载或编译回执。"),
     "hooks": ("反馈钩子追加", "unknown", "查看该工作区下一份环境快照的追加数量和逐项检查。"),
@@ -75,25 +77,6 @@ PREPARE = {"current": "已有入口通过检查", "updated": "Editor 已写入�
            "script_path_conflict": "脚本路径冲突", "script_modified": "绑定脚本摘要不符", "package_script_missing": "包内脚本缺失",
            "config_changed": "检查期间配置改变", "explicit_include": "Git 规则显式保留配置", "exclude_unverified": "未核实 Git 排除文件",
            "exclude_link": "Git 排除文件路径使用链接", "not_ignored": "配置仍被 Git 列出", "ledger_unavailable": "本地记录目录未就绪"}
-PROBE = {"definitions_incomplete": "基础事件有缺项", "definitions_ambiguous": "事件有重复定义",
-         "ambiguous_native_entry": "宿主返回重复条目", "not_discovered": "宿主未返回足够的条目",
-         "codex_unavailable": "未取得 Codex 程序", "definitions_changed": "查询期间定义发生变化",
-         "probe_timeout": "探针超时", "probe_failed": "探针失败", "python_unavailable": "Python 不可用",
-         "timeout_initialize": "与宿主建立握手时超时", "timeout_hooks_list": "读取宿主钩子列表时超时",
-         "timeout_features": "查询宿主钩子总开关时超时", "timeout_project_config": "读取项目信任或配置层状态时超时",
-         "invalid_response": "探针返回格式无法识别", "project_unavailable": "未能核实当前工程",
-         "workspace_missing": "宿主没有返回当前工作区", "host_rpc_error": "宿主查询返回错误",
-         "invalid_host_response": "宿主返回的数据格式无法识别"}
-HOST_EVENT_NAMES = {"session_start": "会话开始", "user_prompt_submit": "提交请求", "post_tool_use": "工具调用后",
-                    "stop": "任务收尾", "interrupt": "任务中断"}
-HOST_STATE_NAMES = {
-    "ready": "已启用且获授权", "disabled": "已停用", "unapproved": "尚未获授权", "disabled_unapproved": "已停用且未授权",
-    "trust_unknown": "宿主未能确认授权", "host_missing": "宿主未列出事件", "entry_mismatch": "宿主条目与项目定义不匹配",
-    "host_duplicate": "宿主返回重复条目", "definition_missing": "缺少项目定义", "definition_duplicate": "项目定义重复",
-    "probe_unavailable": "未取得逐项查询结果", "global_disabled": "宿主总开关已关闭",
-    "project_untrusted": "宿主未信任该工程", "project_layer_disabled": "宿主未启用该工程配置层",
-    "project_config_error": "宿主报告工程配置错误",
-}
 OPPORTUNITY_NAMES = {"action_request": "Codex 申请执行 Nova Action", "unity_mcp_receipt": "Unity MCP 真实工具回执"}
 QUEUE_ERRORS = {"none": "当前待发项无留存错误", "service-unavailable": "服务不可用",
                 "server-upgrade-required": "服务尚未支持此类记录", "transport": "网络传输失败",
@@ -142,6 +125,11 @@ def remember(group, key, status, evidence, at):
 def snapshot_checks(group, row, since):
     at = row["observed_at"]
     details = json.loads(row["details"] or "{}")
+    events = json.loads(row["host_events"] or "{}")
+    reasons = snapshot_reasons({"codex_hook_review": row["review"], "codex_hook_script": row["script"],
+                                "codex_hook_evidence": details, "codex_hook_events": events})
+    remember(group, "reporter", "observed" if row["has_git_name"] else "limited",
+             "已上报工程的 Git 名称。" if row["has_git_name"] else "本次快照未上报工程的 Git 名称。", at)
     counts = json.loads(row["counts"] or "{}")
     install = row["install"]
     summary = {"complete": "定义齐全", "incomplete": "定义未齐全", "pending": "尚未追加"}.get(install, "未取得追加状态")
@@ -153,7 +141,7 @@ def snapshot_checks(group, row, since):
         if details["prepare"] in PREPARE:
             facts.append("最近一次准备检查记录" + PREPARE[details["prepare"]])
         for event, result in details.items():
-            if result in EVENT and event not in ("review", "prepare", "config"):
+            if result in EVENT and event in HOOK_EVENTS:
                 facts.append(event + " " + EVENT[result])
     else:
         facts.append("这份快照没有逐项原因")
@@ -162,8 +150,7 @@ def snapshot_checks(group, row, since):
     if details and status == "limited":
         config = CONFIG.get(details.get("config"))
         prepare = PREPARE.get(details.get("prepare"))
-        issue = next((EVENT[value] for key, value in details.items() if key not in ("review", "prepare", "config")
-                      and value in EVENT), None)
+        issue = next((EVENT[value] for key, value in details.items() if key in HOOK_EVENTS and value in EVENT), None)
         summary = "，".join(part for part in (config, prepare, issue) if part)
         if summary:
             group["checks"]["hooks"]["cause"] = summary
@@ -171,13 +158,13 @@ def snapshot_checks(group, row, since):
         value = row[key] if row["captured"] else None
         state = "unknown" if value in (None, "unknown") else "observed" if value == good else "limited"
         fact = labels.get(value, "该快照未采集此项")
-        if key == "review" and details.get("review"):
-            fact += "，查询结果为" + PROBE.get(details["review"], details["review"])
+        reason = reasons.get(key)
+        if reason:
+            fact = reason.rstrip("。")
         remember(group, key, state, "环境快照记录" + fact + "。", at)
         group["checks"][key]["cause"] = fact
-        if key == "review" and details.get("review") in PROBE:
-            group["checks"][key]["probe_reason"] = PROBE[details["review"]]
-    events = json.loads(row["host_events"] or "{}")
+        if key == "review" and details.get("review"):
+            group["checks"][key]["probe_reason"] = fact
     if events:
         by_state = defaultdict(list)
         for event in HOST_EVENTS:
@@ -193,6 +180,7 @@ def snapshot_checks(group, row, since):
     group["last_snapshot"] = {"id": row["id"], "observed_at": at, "host_events": bool(events),
                               "callbacks": "callbacks" in runtime, "opportunities": "opportunities" in runtime,
                               "queue": "queue" in runtime, "prompt_delivery": "prompt_delivery" in runtime}
+    group["last_snapshot"]["diagnosis"] = reasons
     if "pending_prompts" in runtime:
         group["last_snapshot"]["pending_prompts"] = runtime["pending_prompts"]
     prompt = runtime.get("prompt_delivery")
@@ -330,6 +318,7 @@ def project_conclusions(groups, sources):
            for key, title in OUTCOMES.items()},
         **{key: (f"{name} 的配置尚未得到确认", "复核同一工作区的下一次工具配置检查和实际使用结果。")
            for key, name in TOOLS.items()},
+        "reporter": ("有工作区未上报 Git 名称", "在该工程目录运行 git config --get user.name 可核对当前名称，再与升级后的新快照对照。"),
         "mcp-connection": ("有工作区在最近检查时未连上 Unity MCP", "复核该工作区之后的桥接连接状态及实际工具调用。"),
     }
     for key, (title, next_step) in problems.items():
@@ -348,17 +337,24 @@ def project_conclusions(groups, sources):
         if affected:
             findings.append(finding(key, title, f"涉及 {len(affected)} 个工作区。" + "".join(affected), next_step))
 
+    for group, item, _ in current["script"]:
+        if item["status"] == "unknown" and group.get("last_snapshot", {}).get("diagnosis", {}).get("script"):
+            findings.append(finding("script-check", "任务反馈脚本版本未取得比对结果", workspace_fact(group, item),
+                                    "查看后续同工作区对本地绑定脚本和已安装 Framework 的独立比对。"))
     for group, item, _ in current["host-events"]:
         review = group["checks"]["review"]
-        if item["status"] == "unknown" and not item.get("states"):
+        states = item.get("states", {})
+        if not states or set(states.values()) == {"probe_unavailable"}:
             if review.get("probe_reason"):
                 findings.append(finding("host-probe", "宿主授权查询未能完成", workspace_fact(group, review),
-                                        "此样本只支持定位到探测阶段。后续逐事件采样可区分具体缺项。"))
+                                        "在同一工作区的下一份快照核对宿主是否已返回授权结果。"))
             continue
         if item["status"] != "observed":
-            if review.get("probe_reason"):
-                item = {**item, "evidence": item["evidence"] + "宿主查询结果为" + review["probe_reason"] + "。"}
-            findings.append(finding("host-events", "已定位宿主逐事件状态", workspace_fact(group, item),
+            # 附件首页与维护台共用同一次采样中最具体的判定。
+            detail = group.get("last_snapshot", {}).get("diagnosis", {}).get("review")
+            if detail:
+                item = {**item, "evidence": detail}
+            findings.append(finding("host-events", "宿主上报了反馈事件的状态", workspace_fact(group, item),
                                     "复核下一份同工作区快照中这些事件的宿主状态。"))
     for group, item, _ in current["runtime"]:
         if not item["measured"]:
@@ -506,6 +502,7 @@ def read_project_diagnostics(db, project_id, through):
                json_extract(payload,'$.codex_hooks') AS install,json_extract(payload,'$.codex_hook_counts') AS counts,
                json_extract(payload,'$.codex_hook_evidence') AS details,json_extract(payload,'$.codex_hook_review') AS review,
                json_extract(payload,'$.codex_hook_script') AS script,json_extract(payload,'$.coverage.codex') AS codex,
+               json_extract(payload,'$.git_user_name') IS NOT NULL AS has_git_name,
                json_extract(payload,'$.codex_hook_events') AS host_events,json_extract(payload,'$.codex_runtime') AS runtime,
                json_extract(payload,'$.tools."unity-mcp".state') AS bridge,
                (SELECT w.received_at FROM reports w

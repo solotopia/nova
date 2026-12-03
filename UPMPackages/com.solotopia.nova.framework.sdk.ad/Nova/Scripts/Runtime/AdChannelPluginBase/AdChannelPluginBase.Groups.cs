@@ -18,6 +18,56 @@ namespace NovaFramework.SDK.AdPlugin.Runtime
 {
     public abstract partial class AdChannelPluginBase
     {
+        private static readonly AdFormat[] s_StartupFullscreenFormats =
+        {
+            AdFormat.Rewarded,
+            AdFormat.Interstitial,
+            AdFormat.AppOpen,
+        };
+
+        /// <summary>
+        /// 渠道初始化成功后先通知业务，再独立调度已注册的全屏广告预加载。
+        /// 两项分别入队，使通知中的业务请求能够建立首轮，且通知异常不截断后续加载。
+        /// </summary>
+        /// <param name="ct">取消尚未发出的预加载；已发出的请求随渠道生命周期管理。</param>
+        protected void RaiseInitResultAndPreloadFullscreen(CancellationToken ct)
+        {
+            PostAdCallbackToMainThread(() => RaiseInitResult(true));
+            if (!ct.IsCancellationRequested)
+                PostAdCallbackToMainThread(() => StartInitialPreload(ct));
+        }
+
+        /// <summary>在主线程启动已注册全屏格式的加载，跳过无效广告组。</summary>
+        /// <param name="ct">执行排队动作前核对的初始化令牌。</param>
+        private void StartInitialPreload(CancellationToken ct)
+        {
+            if (m_IsDisposed || !IsChannelInitialized || ct.IsCancellationRequested) return;
+
+            foreach (var format in s_StartupFullscreenFormats)
+            {
+                if (m_AdGroups.ContainsKey(format) && !m_AdConfigFailures.ContainsKey(format))
+                    ObserveInitialPreloadAsync(format).Forget();
+            }
+        }
+
+        /// <summary>复用广告组的缓存和重试，并隔离启动预加载的异步异常。</summary>
+        /// <param name="format">已配置的全屏广告格式。</param>
+        private async UniTask ObserveInitialPreloadAsync(AdFormat format)
+        {
+            try
+            {
+                await RequestAsync(format, AdRequestReason.StartupPreload, ct: ChannelLifetimeToken);
+            }
+            catch (OperationCanceledException) when (ChannelLifetimeToken.IsCancellationRequested)
+            {
+                // 渠道释放会结束本次等待并清理广告组。
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(LogTag.AD, $"[{Name}] {format} 启动预加载异常：{ex.Message}");
+            }
+        }
+
         /// <summary>
         /// 解析并累加注册广告组；先完成配置和 ID 归属校验，再创建组与槽位。
         /// </summary>

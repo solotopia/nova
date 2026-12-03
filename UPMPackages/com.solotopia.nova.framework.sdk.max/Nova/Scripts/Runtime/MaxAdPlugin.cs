@@ -22,7 +22,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
   
         /// <summary>
         /// 初始化 AppLovin MAX 渠道 SDK，注册广告组、缓存真实 ID、初始化 Facebook GDPR 并等待 MAX SDK 回调。
-        /// 完成、取消或异常后解绑本次初始化委托并结束隐私等待；不自动预载。
+        /// 成功后安排全屏广告预加载；完成、取消或异常后解绑初始化委托并结束隐私等待。
         /// </summary>
         /// <param name="config">渠道配置，须为 MaxAdChannelConfig 实例。</param>
         /// <param name="ct">初始化等待的取消令牌；不能取消已经发出的原厂初始化。</param>
@@ -59,7 +59,7 @@ namespace NovaFramework.SDK.MaxAdPlugin.Runtime
                 MaxSdk.InitializeSdk();
                 MaxSdkBase.SdkConfiguration sdkConfig = await initTcs.Task.AttachExternalCancellation(ct);
                 await UniTask.SwitchToMainThread(ct);
-                OnSdkInitializedCallback(sdkConfig, cfg);
+                OnSdkInitializedCallback(sdkConfig, cfg, ct);
             }
             finally
             {

@@ -25,10 +25,11 @@
 | `Manual` | 1 | 渠道调用方主动标记业务请求；区别于默认自动请求 |
 | `Retry` | 2 | 整组本轮全部 ID 失败并等待当前间隔后，由 `RetryGroupAsync` 通过 `ReserveGroupRound` 启动新的组轮 |
 | `AutoRefill` | 3 | 非 Banner 真实关闭或展示失败后，由 `RefillAfterShow` 检查该格式全部组并启动空闲组补量 |
+| `StartupPreload` | 4 | 渠道初始化成功后自动发起全屏广告首轮加载，当前由 MAX 和独立 AdMob 用于激励视频、插屏和开屏 |
 
 新轮保存启动者的原因与自定义属性，组内从 a1 切到 a2、a3 时沿用本轮原因；单个 ID 失败不会立即把后项原因改为 `Retry`。加入已有 Loading 轮的重叠请求只观察，不覆盖该轮的原因或属性。
 
-后台重试和展示后补量的新轮使用空自定义属性。`nova_ad_reason` 只用于 `nova_ad_request`；fill / fill_fail 使用请求属性，但不另加该原因字段。已有缓存返回、仅观察已有轮、等待间隔或展示中跳过的组，不因一次业务调用而重复上报 request。
+启动预加载、后台重试和展示后补量的新轮使用空自定义属性。`nova_ad_reason` 只用于 `nova_ad_request`；fill / fill_fail 使用请求属性，但不另加该原因字段。已有缓存返回、仅观察已有轮、等待间隔或展示中跳过的组，不因一次业务调用而重复上报 request。
 
 ---
 

@@ -22,6 +22,7 @@ import uuid
 
 
 FRAMEWORK = "com.solotopia.nova.framework"
+NO_WINDOW_OPTIONS = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 WORKDIR = Path("Library/Nova/Issues")
 REPORT_SERVER = "http://172.16.22.175:8787"
 HOOK_ACTIVITY_REPORT_KEY = "codex_hook_activity_report"
@@ -35,9 +36,6 @@ MINIMUM_RECLAIM_BYTES = 1 << 20
 MAX_INPUT = 4 << 20
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}\Z")
 VERSION = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9.\-+]{0,79}\Z")
-GITLAB_SSH_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z")
-COMPANY_GITLAB_HOSTS = ("git.solotopia.net", "gitlab.int.nbt.ren")
-GITLAB_WELCOME = re.compile(rb"^Welcome to GitLab, @([A-Za-z0-9_.-]{1,255})!\r?$", re.MULTILINE)
 APPLICATION_IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+\Z")
 PRIVATE = re.compile(
     r"(?i)(\b(?:https?|ssh|file)://|\b[A-Z]:[\\/]|/(?:Users|home|private|tmp)/|"
@@ -140,7 +138,15 @@ HOOK_PREPARE_CODES = {
     "script_modified", "package_script_missing", "config_changed", "explicit_include", "exclude_unverified",
     "exclude_link", "not_ignored", "ledger_unavailable",
 }
-HOOK_PROBE_CODES = {
+HOOK_DETAILED_PROBE_CODES = {
+    "probe_script_missing", "python_incompatible", "probe_exit_nonzero", "probe_launch_denied", "config_unreadable",
+    "codex_launch_failed", "host_pipe_closed", "probe_io_error", "python_sqlite_unavailable", "probe_agent_missing",
+}
+HOOK_SCRIPT_REASONS = {
+    "definitions_ambiguous", "definitions_changed", "config_unreadable", "package_unreadable",
+    "script_path_conflict", "script_digest_mismatch", "script_unreadable", "probe_unavailable",
+}
+HOOK_PROBE_CODES = HOOK_DETAILED_PROBE_CODES | {
     "definitions_incomplete", "definitions_ambiguous", "ambiguous_native_entry", "not_discovered", "codex_unavailable",
     "definitions_changed", "probe_timeout", "probe_failed", "python_unavailable", "invalid_response", "project_unavailable",
     "workspace_missing", "host_rpc_error", "invalid_host_response",
@@ -278,7 +284,8 @@ def text_field(value, limit):
 
 def run_readonly(command, root, timeout=1):
     try:
-        return subprocess.run(command, cwd=root, capture_output=True, timeout=timeout, check=False)
+        return subprocess.run(command, cwd=root, capture_output=True, timeout=timeout, check=False,
+                              **NO_WINDOW_OPTIONS)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -335,63 +342,76 @@ def issue_action_driver(project, action, plan):
     return token
 
 
-def gitlab_username(root):
-    """按公司主站、备用站的顺序查询，取得个人账号后即停止。"""
-    health = automatic_report_health()
-    host = health.get("gitlab_ssh_host")
-    if health.get("gitlab_username_reporting") is not True or not isinstance(host, str) or not GITLAB_SSH_HOST.fullmatch(host):
-        return ""
-    hosts = COMPANY_GITLAB_HOSTS if host.lower() in COMPANY_GITLAB_HOSTS else (host.lower(),)
-    origin_host = None
-    port = None
-    result = run_readonly(["git", "--no-optional-locks", "remote", "get-url", "origin"], root)
-    if result is not None and result.returncode == 0:
-        try:
-            remote = urllib.parse.urlsplit(result.stdout.decode("utf-8").strip())
-            if remote.scheme == "ssh":
-                origin_host = remote.hostname
-                port = remote.port
-        except ValueError:
-            pass  # 缺失或无法解析的工程远端不影响公司账号查询。
-    for candidate in hosts:
-        username = gitlab_ssh_username(root, candidate, port if candidate == origin_host else None)
-        if username:
-            return username
-    return ""
+GITLAB_CHECK_REASONS = {"health_unavailable", "reporting_unsupported", "reporting_disabled", "host_invalid", "probe_error"}
+GITLAB_SSH_REASONS = {"verified", "client_unavailable", "start_failed", "timeout", "host_key_changed",
+                      "host_key_untrusted", "dns_failed", "connection_refused", "connection_unreachable",
+                      "publickey_denied", "no_personal_greeting", "ssh_failed"}
 
 
-def gitlab_ssh_username(root, host, port):
-    """在一台主机上按现有 SSH 配置验证个人用户名。"""
-    arguments = ["-nT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
-                 "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "PermitLocalCommand=no",
-                 "-o", "PreferredAuthentications=publickey", "-o", "ConnectTimeout=3", "-o", "ConnectionAttempts=1"]
-    if port:
-        arguments.extend(("-p", str(port)))
-    arguments.append(f"git@{host}")
-    ssh = shutil.which("ssh")
-    result = run_readonly([ssh, *arguments], root, timeout=4) if ssh else None
-    # Windows 的系统 SSH 与 Git 自带 SSH 可能使用不同的认证代理；主机校验失败或超时均不重试。
-    denied = result is not None and result.returncode == 255 and b"Permission denied (publickey" in result.stderr
-    if sys.platform == "win32" and (not ssh or denied):
-        location = run_readonly(["git", "--no-optional-locks", "--exec-path"], root)
-        if location is not None and location.returncode == 0:
-            try:
-                exec_path = Path(location.stdout.decode("utf-8").strip())
-                if exec_path.is_absolute() and len(exec_path.parents) >= 3:
-                    bundled = exec_path.parents[2] / "usr" / "bin" / "ssh.exe"
-                    if bundled.is_file() and (not ssh or bundled != Path(ssh)):
-                        result = run_readonly([str(bundled), *arguments], root, timeout=4)
-            except (OSError, ValueError):
-                pass
-    if result is None or result.returncode != 0:
+def git_executable():
+    """Unity Hub 的 PATH 可能早于 Git 安装；同时识别当前平台常用的安装位置。"""
+    if sys.platform == "win32":
+        candidates = [Path(entry.strip('"')) / "git.exe" for entry in os.get_exec_path() if entry]
+        for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+            if os.environ.get(variable):
+                candidates.append(Path(os.environ[variable]) / "Git/cmd/git.exe")
+        if os.environ.get("LOCALAPPDATA"):
+            candidates.append(Path(os.environ["LOCALAPPDATA"]) / "Programs/Git/cmd/git.exe")
+    else:
+        found = shutil.which("git")
+        if found and Path(found).is_absolute():
+            return found
+        candidates = map(Path, ("/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git") if sys.platform == "darwin" else ())
+    # 相对路径可能指向消费工程里的同名文件。
+    return next((str(path) for path in candidates if path.is_absolute() and path.is_file() and os.access(path, os.X_OK)), None)
+
+
+def safe_git_user_name(value):
+    """仅保留可展示的单行 Git 名称，沿用上报协议的文本和凭据过滤。"""
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f-\x9f]", value):
         return ""
-    welcome = GITLAB_WELCOME.search(result.stdout + b"\n" + result.stderr)
-    return welcome[1].decode("ascii") if welcome else ""
+    return text_field(value.strip(), 100)
+
+
+def git_user_name(root):
+    """读取工程生效的 user.name；Git 自行处理项目覆盖、全局配置和条件包含。"""
+    git = git_executable()
+    if not git:
+        return ""
+    result = run_readonly([git, "--no-optional-locks", "config", "--get", "user.name"], root)
+    if result is None or result.returncode:
+        return ""
+    try:
+        return safe_git_user_name(result.stdout.decode("utf-8").removesuffix("\n").removesuffix("\r"))
+    except UnicodeDecodeError:
+        return ""
+
+
+def valid_gitlab_identity(evidence, username):
+    """旧 Editor 及外部输入只保留允许的结果，并核对账号和成功记录一致。"""
+    if not isinstance(evidence, dict) or not evidence:
+        return False
+    if "check" in evidence:
+        return (len(evidence) == 1 and not username and isinstance(evidence["check"], str)
+                and evidence["check"] in GITLAB_CHECK_REASONS)
+    steps = ("primary_system", "primary_git", "alternate_system", "alternate_git")
+    if "primary_system" not in evidence or evidence.keys() - set(steps):
+        return False
+    verified = False
+    for key in steps:
+        if key not in evidence:
+            continue
+        value = evidence[key]
+        if (verified or not isinstance(value, str) or (key.endswith("_git") and key[:-4] + "_system" not in evidence)
+                or not (value in GITLAB_SSH_REASONS or (key.endswith("_git") and value == "same_client"))):
+            return False
+        verified = value == "verified"
+    return verified == bool(username)
 
 
 def git_safe(root):
     """写入前核对 Git 忽略和跟踪状态，已见仓库标记时直接查这两项。"""
-    git = shutil.which("git")
+    git = git_executable()
     git_present = any((parent / ".git").exists() for parent in (root, *root.parents))
     if not git:
         return not git_present
@@ -748,8 +768,13 @@ def report_editor_environment(root, db, data, stamp, observation_id=None):
         fields.extend((data.get("editor_framework"),
                        str(hook_counts["added"]) if hook_counts else None,
                        str(hook_counts["expected"]) if hook_counts else None))
+    if "git_user_name" in data:
+        fields.extend(("git_user_name", data["git_user_name"]))
     if "gitlab_username" in data:
         fields.extend(("gitlab_username", data["gitlab_username"]))
+    if "gitlab_identity" in data:
+        evidence = data["gitlab_identity"]
+        fields.extend(("gitlab_identity", "\n".join(f"{key}={evidence[key]}" for key in sorted(evidence))))
     fields.extend(("point_in_time", data.get("codex_hook_review", "unknown"),
                    "enabled" if "enabled" in data else "",
                    "application_identifiers" if "application_identifiers" in data else "",
@@ -1733,28 +1758,56 @@ def handle_hook(root, db, event, response=None):
 
 def snapshot_hook_review(root, db):
     """一次探测分别采集宿主授权及已绑定脚本与当前包的一致性，旧探针缺项保留缺失。"""
-    unknown = {"codex_hook_review": "unknown", "codex_hook_script": "unknown"}
+    def failed(reason, exit_code=None):
+        evidence = {"review": reason, "script": "probe_unavailable"}
+        if exit_code is not None:
+            # Windows 进程状态是无符号 32 位，统一为与 Editor 一致的有符号十进制。
+            evidence["exit"] = str((exit_code + 2**31) % 2**32 - 2**31)
+        return {"codex_hook_review": "unknown", "codex_hook_script": "unknown", "codex_hook_evidence": evidence}
+
     _, package = resolved_framework(root, db, current_only=True)
     if package is None:
-        return unknown
+        return failed("project_unavailable")
     script = package / "Agents/Tools/nova_hook_review.py"
-    if not script.is_file():
-        return unknown
-    probe = run_readonly([sys.executable, "-B", str(script), "--project", str(root), "--snapshot"], root, timeout=35)
-    if probe is None or probe.returncode != 0:
-        return unknown
+    try:
+        if not script.is_file():
+            return failed("probe_script_missing")
+        probe = subprocess.run([sys.executable, "-B", str(script), "--project", str(root), "--snapshot"],
+                               cwd=root, capture_output=True, timeout=35, check=False, **NO_WINDOW_OPTIONS)
+    except subprocess.TimeoutExpired:
+        return failed("probe_timeout")
+    except PermissionError:
+        return failed("probe_launch_denied")
+    except FileNotFoundError:
+        return failed("python_unavailable")
+    except OSError:
+        return failed("probe_io_error")
+    if probe.returncode != 0:
+        if sys.version_info[:2] < (3, 9):
+            return failed("python_incompatible")
+        errors = (probe.stderr or b"").splitlines()
+        if b"ModuleNotFoundError: No module named 'nova_issues_agent'" in errors:
+            return failed("probe_agent_missing")
+        if any(error in (b"ModuleNotFoundError: No module named 'sqlite3'", b"ModuleNotFoundError: No module named '_sqlite3'")
+               or error.startswith(b"ImportError: DLL load failed while importing _sqlite3:") for error in errors):
+            return failed("python_sqlite_unavailable")
+        return failed("probe_exit_nonzero", probe.returncode)
     try:
         result = json.loads(probe.stdout)
     except (ValueError, RecursionError):
-        return unknown
-    if not isinstance(result, dict):
-        return unknown
-    sample = {"codex_hook_review": result["status"] if result.get("status") in HOOK_REVIEW_STATES else "unknown"}
+        return failed("invalid_response")
+    if not isinstance(result, dict) or not isinstance(result.get("status"), str) or result["status"] not in HOOK_REVIEW_STATES:
+        return failed("invalid_response")
+    sample = {"codex_hook_review": result["status"]}
     reason = result.get("reason")
     if sample["codex_hook_review"] == "unknown" and isinstance(reason, str) and reason in HOOK_PROBE_CODES:
         sample["codex_hook_evidence"] = {"review": reason}
     if "scriptStatus" in result:
-        sample["codex_hook_script"] = result["scriptStatus"] if result["scriptStatus"] in HOOK_SCRIPT_STATES else "unknown"
+        state = result["scriptStatus"]
+        sample["codex_hook_script"] = state if isinstance(state, str) and state in HOOK_SCRIPT_STATES else "unknown"
+        script_reason = result.get("scriptReason")
+        if state == "unknown" and isinstance(script_reason, str) and script_reason in HOOK_SCRIPT_REASONS:
+            sample.setdefault("codex_hook_evidence", {})["script"] = script_reason
     if valid_hook_events(result.get("eventStatus")):
         sample["codex_hook_events"] = result["eventStatus"]
     return sample
@@ -1939,13 +1992,20 @@ def valid_hook_evidence(evidence, snapshot):
     """仅接受已知的现场原因码，并核对同一份报告中的配置、六项检查与数量。"""
     if not isinstance(evidence, dict) or any(not isinstance(value, str) for value in evidence.values()):
         return False
-    if evidence.keys() == {"review"}:
-        return evidence["review"] in HOOK_PROBE_CODES and snapshot.get("codex_hook_review") == "unknown"
-    if evidence.get("prepare") not in HOOK_PREPARE_CODES:
+    if "script" in evidence and (evidence["script"] not in HOOK_SCRIPT_REASONS or snapshot.get("codex_hook_script") != "unknown"):
         return False
     if "review" in evidence and (evidence["review"] not in HOOK_PROBE_CODES or snapshot.get("codex_hook_review") != "unknown"):
         return False
-    entries = evidence.keys() - {"prepare", "review", "config"}
+    if "exit" in evidence:
+        code = evidence["exit"]
+        if (evidence.get("review") != "probe_exit_nonzero" or not re.fullmatch(r"-?[1-9][0-9]{0,9}", code)
+                or not -2**31 <= int(code) < 2**31):
+            return False
+    if evidence and evidence.keys() <= {"review", "script", "exit"}:
+        return True
+    if evidence.get("prepare") not in HOOK_PREPARE_CODES:
+        return False
+    entries = evidence.keys() - {"prepare", "review", "config", "script", "exit"}
     config = evidence.get("config")
     counts, status = snapshot.get("codex_hook_counts"), snapshot.get("codex_hooks")
     if config == "ready":
@@ -1961,7 +2021,7 @@ def valid_hook_evidence(evidence, snapshot):
     return config in HOOK_UNREADABLE_CONFIG and counts is None and status is None
 
 
-def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
+def editor_snapshot(root, db, payload, *, host_sample=None):
     """以本次 Editor 事件生成快照。带采集时间的事件可延迟送达，因此只信任原有字段。"""
     captured_at = payload.get("observed_at")
     if "observed_at" in payload and (type(captured_at) is not int or captured_at <= 0):
@@ -2032,9 +2092,16 @@ def editor_snapshot(root, db, payload, *, gitlab_name="", host_sample=None):
             if version(item.get("version")) != "unknown":
                 tool["version"] = item["version"]
             result["tools"][name] = tool
-    username = payload.get("gitlab_username") or (gitlab_name if captured_at is None else "")
+    name = safe_git_user_name(payload.get("git_user_name", local.get("git_user_name")))
+    if name:
+        result["git_user_name"] = name
+    # 延迟到达的旧 Editor 事件沿用该次已经采过的 GitLab 字段。
+    username = payload.get("gitlab_username")
     if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,255}", username):
         result["gitlab_username"] = username
+    account_evidence = payload.get("gitlab_identity") if direct else None
+    if valid_gitlab_identity(account_evidence, result.get("gitlab_username")):
+        result["gitlab_identity"] = account_evidence
     identifiers = payload.get("application_identifiers")
     if isinstance(identifiers, dict) and len(identifiers) <= 3:
         result["application_identifiers"] = {name: value for name, value in identifiers.items()
@@ -2082,10 +2149,10 @@ def editor_environment_trigger(payload):
             and isinstance(payload.get("tools"), dict))
 
 
-def editor_event(root, db, payload, *, gitlab_name="", host_sample=None):
+def editor_event(root, db, payload, *, host_sample=None):
     """接收旧 Editor 的现场快照，单独的编译完成事件没有环境观察值。"""
     if editor_environment_trigger(payload):
-        editor_snapshot(root, db, payload, gitlab_name=gitlab_name, host_sample=host_sample)
+        editor_snapshot(root, db, payload, host_sample=host_sample)
 
 
 def inspect_pending(db):
@@ -2283,7 +2350,8 @@ def detached(args, folder):
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                "cwd": folder}
     if os.name == "nt":
-        options["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        options["creationflags"] = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP |
+                                    NO_WINDOW_OPTIONS["creationflags"])
     else:
         options["start_new_session"] = True
     return subprocess.Popen(args, **options)
@@ -2389,6 +2457,9 @@ def work(root, folder, worker_id, *, single=False):
                        json_type(payload,'$.data.point_in_time') IS NOT NULL AS point_in_time_snapshot,
                        json_type(payload,'$.data.codex_hook_script') IS NOT NULL AS has_hook_script,
                        json_type(payload,'$.data.codex_hook_evidence') IS NOT NULL AS has_hook_evidence,
+                       (json_type(payload,'$.data.codex_hook_evidence.script') IS NOT NULL OR
+                        json_extract(payload,'$.data.codex_hook_evidence.review') IN
+                        ({','.join('?' for _ in HOOK_DETAILED_PROBE_CODES)})) AS has_hook_failure_details,
                        (json_extract(payload,'$.data.codex_hook_evidence.review') IS NOT NULL AND
                         (json_type(payload,'$.data.codex_hook_evidence.config') IS NULL OR
                          json_extract(payload,'$.data.codex_hook_evidence.review') GLOB 'timeout_*')) AS has_probe_stage,
@@ -2401,6 +2472,7 @@ def work(root, folder, worker_id, *, single=False):
                        json_type(payload,'$.data.failure_reason') IS NOT NULL AS has_pipify_failure_reason,
                        json_type(payload,'$.data.git_user_name') IS NOT NULL AS has_git_user_name,
                        json_type(payload,'$.data.gitlab_username') IS NOT NULL AS has_gitlab_username,
+                       json_type(payload,'$.data.gitlab_identity') IS NOT NULL AS has_gitlab_identity,
                        json_type(payload,'$.data.operating_system') IS NOT NULL AS has_operating_system,
                        (json_extract(payload,'$.kind')='snapshot'
                             AND COALESCE(json_type(payload,'$.data.editor_framework'),
@@ -2427,7 +2499,7 @@ def work(root, folder, worker_id, *, single=False):
                 FROM outbox WHERE accepted IS NULL AND ready_at<=?
                 AND {SENDABLE_REPORT_FILTER}
                 ORDER BY json_extract(payload,'$.kind')!='issue',ready_at,rowid LIMIT 8
-                """, (now(),)).fetchall()
+                """, (*sorted(HOOK_DETAILED_PROBE_CODES), now())).fetchall()
             pending = has_pending_reports(db)
         health = automatic_report_health() if ready else {}
         compact_reports = health.get(COMPACT_REPORTS_KEY) is True
@@ -2467,6 +2539,8 @@ def work(root, folder, worker_id, *, single=False):
                 received, error = None, "server-upgrade-required"
             elif item["has_hook_evidence"] and health.get("snapshot_hook_evidence") is not True:
                 received, error = None, "server-upgrade-required"
+            elif item["has_hook_failure_details"] and health.get("snapshot_hook_failure_details") is not True:
+                received, error = None, "server-upgrade-required"
             elif item["has_probe_stage"] and health.get("snapshot_hook_probe_stage") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_hook_events"] and health.get("snapshot_hook_events") is not True:
@@ -2480,6 +2554,8 @@ def work(root, folder, worker_id, *, single=False):
             elif item["has_project_details"] and health.get("project_snapshot_details") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_git_user_name"] and health.get("git_user_name_reporting") is not True:
+                received, error = None, "server-upgrade-required"
+            elif item["has_gitlab_identity"] and health.get("snapshot_gitlab_identity") is not True:
                 received, error = None, "server-upgrade-required"
             elif item["has_gitlab_username"] and health.get("gitlab_username_reporting") is not True:
                 received, error = None, "server-upgrade-required"
@@ -2611,17 +2687,16 @@ def main():
         should_wake = False
         report = None
         with ledger(folder) as db:
-            gitlab_name = ""
             host_sample = None
             if args.command == "editor" and editor_environment_trigger(payload) and "observed_at" not in payload:
-                # 只在当次采样查询宿主，避免 SSH 和授权探针占用账本写事务。
+                # 只在当次采样读取工作区，延迟事件不补入后来取得的名称或授权状态。
                 previous = state(db, ENVIRONMENT_REPORT_KEY, {})
                 started = now()
                 if started - previous.get("checked_at", 0) >= ENVIRONMENT_CHECK_INTERVAL:
                     host_sample = {"capture_started_at": started}
                     before = snapshot_hook_counter(db)
-                    if not payload.get("gitlab_username"):
-                        gitlab_name = gitlab_username(root)
+                    if "git_user_name" not in payload:
+                        host_sample["git_user_name"] = git_user_name(root)
                     if payload.get("point_in_time") is not True or not {
                             "codex_hook_review", "codex_hook_script", "codex_hook_events"} <= payload.keys():
                         host_sample.update(snapshot_hook_review(root, db))
@@ -2648,7 +2723,7 @@ def main():
                 source = string(payload.get("framework_root"), 2000)
                 if source and Path(source).is_absolute():
                     save(db, "editor_source", source)
-                editor_event(root, db, payload, gitlab_name=gitlab_name, host_sample=host_sample)
+                editor_event(root, db, payload, host_sample=host_sample)
                 should_wake = True
             elif args.command == "finding":
                 report_id = finding(root, db, payload)
@@ -2684,4 +2759,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     sys.exit(main())

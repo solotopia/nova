@@ -30,7 +30,7 @@ from database import (
     ACTIVITY_SECTIONS, RECENT_REPORT_DAYS, TIMELINE_FIELDS, WORKFLOW_GAPS,
     Conflict, Database, EnrollmentLimit,
 )
-from maintenance import DatabaseMaintenance, backup
+from maintenance import DatabaseMaintenance, DiskCleanupBusy, backup, database_file_status, error_code, error_location, service_log
 from diagnostic_export import ExportError, write_diagnostics
 from protocol import (
     InvalidInput, MAINTAINER_ISSUE_STATES, UUID, enum, int_range, key, label, obj, records, validate_event,
@@ -88,7 +88,7 @@ def runtime_revision(assets=None, descriptions=None, modules=None):
     """用服务端源码和实际加载的 Web 内容生成可核对的版本标识。"""
     digest = hashlib.sha256()
     for name in ("serve.py", "database.py", "maintenance.py", "project_diagnostics.py", "diagnostic_export.py",
-                 "protocol.py", "registries.py", "usage_analysis.py", "automation_diagnostics.py"):
+                 "protocol.py", "snapshot_reasons.py", "registries.py", "usage_analysis.py", "automation_diagnostics.py"):
         digest.update(hashlib.sha256((ROOT / name).read_bytes()).digest())
     if assets is None:
         assets = load_web_assets()
@@ -278,7 +278,24 @@ class NovaIssuesServer(HTTPServer):
         self.usage_modules = load_usage_modules()
         self.revision = runtime_revision(self.assets, self.usage_descriptions, self.usage_modules)
         self.maintenance = DatabaseMaintenance(database)
+        # 每个维护账号只保留最近一次确认，确认仅对发起预览的会话和范围有效。
+        self.cleanup_previews = {}
+        self.cleanup_lock = threading.Lock()
+        self.db_error_times = {}
+        self.db_error_lock = threading.Lock()
         super().__init__(address, Handler)
+
+    def log_database_failure(self, operation, code, error=None):
+        """同类请求持续遇到同一数据库错误时，每分钟最多记录一次。"""
+        key = (operation, code)
+        stamp = time.monotonic()
+        with self.db_error_lock:
+            previous = self.db_error_times.get(key)
+            if previous is not None and stamp - previous < 60:
+                return
+            self.db_error_times[key] = stamp
+        location = f"，出错位置 {error_location(error)}" if error is not None else ""
+        service_log(f"{operation}返回 HTTP 503，数据库错误 {code}{location}。", sys.stderr)
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -449,7 +466,13 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(429, {"error": "自动登记请求过多，请稍后重试。"})
         except PermissionError:
             self.reply(401, {"error": "项目凭据无效。"})
-        except sqlite3.Error:
+        except sqlite3.Error as error:
+            path = urlsplit(self.path).path
+            default_operation = "维护台请求" if path.startswith("/api/maintainer/") else "数据库请求"
+            operation = {"/api/v1/reports": "项目上报", "/api/v1/auto-reports": "项目自动上报",
+                         "/api/session": "账号登录" if method == "POST" else "读取登录状态",
+                         "/api/session/logout": "退出登录"}.get(path, default_operation)
+            self.server.log_database_failure(operation, error_code(error), error)
             self.reply(503, {"error": "数据库暂时不可用。"})
 
     def route(self, method, url):
@@ -460,20 +483,26 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, content, content_type)
         elif method == "GET" and path == "/health":
             automatic = self.allows_automatic_reporting()
+            maintenance = self.server.maintenance.status()
+            if "status_read_error" in maintenance:
+                self.server.log_database_failure("健康检查", maintenance["status_read_error"])
+                self.reply(503, {"error": "数据库暂时不可用。", "status": "degraded", "service": "nova-issues-server",
+                                 "revision": self.server.revision, "database_maintenance": maintenance})
+                return
             self.reply(200, {"status": "ok", "service": "nova-issues-server", "protocol": 1,
                              "automatic_reporting": automatic, "codex_telemetry": True,
                              "project_snapshot_details": True, "git_user_name_reporting": True,
-                             "gitlab_username_reporting": True,
+                             "gitlab_username_reporting": True, "snapshot_gitlab_identity": True,
                              "gitlab_ssh_host": self.server.gitlab_ssh_host if automatic else "",
                              "snapshot_operating_system": True, "snapshot_version_and_hook_counts": True,
                              "point_in_time_snapshots": True, "snapshot_hook_script": True, "snapshot_hook_evidence": True,
                              "snapshot_hook_events": True, "snapshot_codex_runtime": True, "snapshot_prompt_delivery": True,
-                             "snapshot_hook_probe_stage": True, "pipify_failure_reason": True,
+                             "snapshot_hook_failure_details": True, "snapshot_hook_probe_stage": True, "pipify_failure_reason": True,
                              "hook_activity": True, "implementation_tracking": True,
                              "execution_evidence": True, "feedback_timings": True, "play_call_counts": True,
                              "play_call_times": True, "usage_drivers": True,
                              "compact_reports": True, "unity_mcp_monitoring": True,
-                             "workflow_monitoring": True, "database_maintenance": self.server.maintenance.status(),
+                             "workflow_monitoring": True, "database_maintenance": maintenance,
                              "revision": self.server.revision})
         elif method == "POST" and path == "/api/session":
             self.login()
@@ -573,10 +602,59 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(409, "所选问题已不存在，请刷新列表后重试。")
         self.reply(200, {"count": count})
 
+    def disk_cleanup(self, method, path, actor):
+        """查看占用，或由预览该范围的维护者一次性确认清理。"""
+        preview = path == "disk-cleanup/preview"
+        maintenance = self.server.maintenance
+        try:
+            if method == "GET" and not preview:
+                return maintenance.disk_status()
+            if method != "POST":
+                raise HttpError(405, "此入口不支持该请求方式。")
+            fields = ("scope",) if preview else ("scope", "token", "confirmation")
+            data = obj(self.body(), fields)
+            scope = enum(data["scope"], ("routine", "all"))
+            session_key = self.headers["X-Nova-CSRF"]
+            previews = self.server.cleanup_previews
+            if preview:
+                status = maintenance.disk_status()
+                token = secrets.token_urlsafe(32)
+                with self.server.cleanup_lock:
+                    previews[actor] = (session_key, scope, token, time.monotonic() + 300)
+                return {**status, "scope": scope, "token": token}
+            if data["confirmation"] != ("清空全部历史数据" if scope == "all" else ""):
+                raise InvalidInput("清理范围与确认文字不符。")
+            token = data["token"]
+            with self.server.cleanup_lock:
+                pending = previews.get(actor)
+                if (not isinstance(token, str) or not TOKEN.fullmatch(token) or not pending
+                        or pending[:2] != (session_key, scope) or not hmac.compare_digest(pending[2], token)
+                        or time.monotonic() >= pending[3]):
+                    raise HttpError(409, "本次确认已失效，请重新查看清理范围。")
+                previews.clear()
+            result = maintenance.clean_disk(scope)
+            mode = "日常清理" if scope == "routine" else "清空全部历史数据"
+            status = "完成" if result["complete"] else "部分完成"
+            released = result["reclaimed_bytes"]
+            remaining = result["after"]["volume_free_bytes"]
+            receipt = (f"磁盘清理回执：{mode}{status}，维护账号={actor}，服务文件释放字节数={released if released is not None else '未知'}，"
+                       f"数据盘剩余字节数={remaining if remaining is not None else '未知'}。")
+            if not result["complete"]:
+                receipt += " ".join(result["notes"])
+            service_log(receipt, sys.stdout)
+            return result
+        except DiskCleanupBusy as error:
+            raise HttpError(409, str(error)) from error
+        except OSError as error:
+            raise HttpError(503, f"无法访问服务数据文件。系统提示：{error.strerror or error}") from error
+
     def maintainer(self, method, url, actor):
         """处理使用维护账号会话授权的查询和修改。"""
         db = self.server.database
         path = url.path.removeprefix("/api/maintainer/")
+        if path in ("disk-cleanup", "disk-cleanup/preview"):
+            self.reply(200, self.disk_cleanup(method, path, actor))
+            return
         if method == "GET" and path in ("changes", "page"):
             query = parse_qs(url.query)
             view = "changes" if path == "changes" else enum(query.get("view", [""])[0],
@@ -766,9 +844,9 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "找不到请求的入口。")
 
 
-def stop_on_signal(_signum, _frame):
+def stop_on_signal(signum, _frame):
     """退出请求循环，让服务关闭监听并等待已开始的请求。"""
-    raise KeyboardInterrupt
+    raise KeyboardInterrupt(signal.Signals(signum).name)
 
 
 def main():
@@ -783,16 +861,24 @@ def main():
     parser.add_argument("--tls-key", type=Path)
     parser.add_argument("--gitlab-ssh-host", help="公司 GitLab 的 SSH 主机名，默认取内部 Nova 源码仓库的远端。")
     args = parser.parse_args()
+    started = time.monotonic()
+    stage = "读取启动配置"
+    db_path = args.data_dir / "nova-issues.sqlite3"
     try:
         if args.init_accounts:
+            stage = "初始化维护账号"
             seed_accounts(args.accounts)
             print("两个账号的密码摘要已保存。")
             return 0
-        db_path = args.data_dir / "nova-issues.sqlite3"
         if args.backup:
+            stage = "手动备份"
             backup(db_path, args.backup)
             print("数据库备份完成。")
             return 0
+        signal.signal(signal.SIGTERM, stop_on_signal)
+        signal.signal(signal.SIGINT, stop_on_signal)
+        service_log(f"启动 nova-issues-server，数据库={db_path.absolute()}，监听={args.host}:{args.port}，"
+                    f"Python={sys.version.split()[0]}，SQLite={sqlite3.sqlite_version}。", sys.stdout)
         tls = None
         if bool(args.tls_cert) != bool(args.tls_key):
             raise ValueError("TLS 证书与私钥路径需同时提供。")
@@ -804,18 +890,38 @@ def main():
             raise ValueError("缺少部署用账号文件。请复制预置账号文件，或使用 --init-accounts。")
         accounts = read_accounts(args.accounts)
         gitlab_ssh_host = source_gitlab_ssh_host() if args.gitlab_ssh_host is None else args.gitlab_ssh_host
-        with NovaIssuesServer((args.host, args.port), Database(db_path), accounts, tls,
+        stage = "打开并初始化数据库"
+        database = Database(db_path)
+        stage = "加载维护台并绑定监听端口"
+        with NovaIssuesServer((args.host, args.port), database, accounts, tls,
                               gitlab_ssh_host=gitlab_ssh_host) as server:
             try:
-                signal.signal(signal.SIGTERM, stop_on_signal)
-                print(f"nova-issues-server listening on {server.server_address[0]}:{server.server_port}", flush=True)
+                stage = "启动后台维护线程"
                 server.maintenance.start()
+                service_log(f"nova-issues-server listening on {server.server_address[0]}:{server.server_port} "
+                            f"revision={server.revision[:12]}", sys.stdout)
+                stage = "处理服务请求"
                 server.serve_forever()
-            except KeyboardInterrupt:
-                pass
+                reason = "服务循环正常结束"
+            except KeyboardInterrupt as stop:
+                reason = str(stop) or "键盘中断"
+                service_log(f"收到停止请求（{reason}），正在结束服务。", sys.stdout)
+            stage = "关闭监听并等待维护和请求结束"
+        service_log(f"服务已退出，原因={reason}，运行 {time.monotonic() - started:.1f} 秒。", sys.stdout)
         return 0
-    except (OSError, ValueError, TypeError) as exc:
-        print(str(exc), file=sys.stderr)
+    except KeyboardInterrupt as stop:
+        if args.init_accounts or args.backup:
+            raise
+        service_log(f"服务在「{stage}」期间被中断，原因={str(stop) or '键盘中断'}，"
+                    f"运行 {time.monotonic() - started:.1f} 秒。", sys.stdout)
+        return 0
+    except Exception as exc:
+        stage = getattr(exc, "maintenance_step", stage)
+        storage = ""
+        if stage == "打开并初始化数据库" or isinstance(exc, sqlite3.Error):
+            storage, _ = database_file_status(db_path)
+        service_log(f"服务命令失败，步骤「{stage}」，{error_code(exc)}：{exc}。"
+                    f"{storage}出错位置 {error_location(exc)}。退出码 1。", sys.stderr)
         return 1
 
 
